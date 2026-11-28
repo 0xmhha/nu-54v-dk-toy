@@ -285,6 +285,10 @@ const screen = () => JSON.stringify(tree?.toJSON());
 // The words a customer reads: the text of every line and button, without test ids and accessibility ids.
 const words = () => (tree?.root.findAllByType(Text) ?? []).map(node => [node.props.children].flat(9)
   .filter(part => typeof part === 'string' || typeof part === 'number').join('')).join('\n');
+// What a customer reads or hears: the words, and the label and the hint a screen reader says for every element.
+const read = () => words() + '\n' + (tree?.root.findAll(node => typeof node.type === 'string') ?? [])
+  .flatMap(node => [node.props.accessibilityLabel, node.props.accessibilityHint]).filter(part => typeof part === 'string').join('\n');
+const uuidShaped = /[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/;
 
 beforeEach(() => {
   jest.spyOn(Date, 'now').mockReturnValue(now * 1000);
@@ -376,13 +380,15 @@ test.each(['active','removed','unconfigured','replaced-after-board','expired','r
   expect(screen()).toContain('이 요청 다시 확인');
   await Renderer.act(async () => release());
   expect(screen()).toContain('발급 여부 미확인');
-  expect(screen()).toContain(sale);
+  expect(words()).toContain('여울 커피 성수점 · 매장 단말 BLE 중계');
+  expect(read()).not.toMatch(uuidShaped);
   expect(mockApprove).not.toHaveBeenCalled();
   await Renderer.act(async () => tree?.unmount());
   await openShop();
   await press('원래 요청 재조회');
   expect(screen()).toContain('원견적 상세');
-  expect(screen()).toContain(sale);
+  expect(words()).toContain('검토한 주문 · 금액 0.00 TestUSDC');
+  expect(read()).not.toMatch(uuidShaped);
   expect(screen()).toContain('커피 · iced ×1');
   const requests = mockNearbyRequests.filter(req => 'key' in req);
   expect(requests.map(req => req.op)).toEqual(['reserve', 'checkout', 'status', 'checkout']);
@@ -428,7 +434,8 @@ test.each(['active','removed','unconfigured','replaced-after-board','expired','r
     mockOrder = {...order, state: 'checking', revision: 2, orderKey: undefined, quoteDigest: undefined,
       payment: {stage: 'received', chainId: 8283}};
     await press('지급 요청 제출');
-    expect(screen()).toContain(`${sale} 지급 결과 확인 중`);
+    expect(words()).toContain('0.00 TestUSDC 주문의 지급 결과 확인 중');
+    expect(read()).not.toMatch(uuidShaped);
     expect(screen()).not.toContain('주문번호');
     expect(mockCalls).toContain('order.status');
     expect(mockNearbyRequests.filter(request => request.op === 'forward')).toEqual([]);
@@ -460,7 +467,8 @@ test.each(['active','removed','unconfigured','replaced-after-board','expired','r
   expect(screen()).toContain('보드가 원견적을 검증했습니다');
   await Renderer.act(async () => decline());
   expect(screen()).toContain('보드에서 결제를 거절했습니다');
-  expect(screen()).toContain(sale);
+  expect(words()).toContain('검토한 주문 · 금액 0.00 TestUSDC');
+  expect(read()).not.toMatch(uuidShaped);
   expect(screen()).not.toContain('보드가 원견적을 검증했습니다');
   expect(screen()).not.toContain('지급 요청 제출');
   expect(mockForwardRequests).toHaveLength(0);
@@ -749,6 +757,30 @@ test('the card of an order shows no reference of the order on the route with a r
   expect(words()).not.toMatch(/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/);
 });
 
+test('the payments screen shows no order reference while a payment is pending, unreachable or unpaid', async () => {
+  mockJournals.set('customer-payment-v2', JSON.stringify({...pending, route: 'nearby', relayKey: sale}));
+  const checking: CommerceOrder = {...order, state: 'checking', revision: 2, orderKey: undefined,
+    quoteDigest: undefined, payment: {stage: 'received', chainId: 8283}};
+  mockOrder = checking;
+  await open(undefined, sale, jest.fn());
+  await press('같은 주문의 지급 결과 확인');
+  expect(words()).toContain('0.00 TestUSDC 주문의 지급 결과 확인 중');
+  expect(words()).toContain('지점 여울 커피 성수점');
+  expect(read()).not.toMatch(uuidShaped);
+  mockStatusOffline = true;
+  await press('같은 주문의 지급 결과 확인');
+  expect(words()).toContain('네트워크 응답을 기다립니다. 같은 원주문을 조회하세요.');
+  expect(read()).not.toMatch(uuidShaped);
+  mockStatusOffline = false;
+  mockOrder = {...checking, state: 'closed', revision: 3, payment: undefined};
+  await press('같은 주문의 지급 결과 확인');
+  mockOrder = {...mockOrder, payment: {stage: 'unpaid', chainId: 8283, nearbyUnpaid: true}};
+  await press('같은 주문의 지급 결과 확인');
+  expect(words()).toContain('0.00 TestUSDC 주문의 미지급 확인');
+  expect(words()).toContain('지급 0건');
+  expect(read()).not.toMatch(uuidShaped);
+});
+
 test.each([true, false])('W11 pending reopens the original without another approval or submission (branch lookup %s)', async validBranch => {
   const verified = preparePresentedPayment(quote, order, {...policy, chain: 8283}, now, pending.scope);
   const authorization = bytesToHex(signDigest(hexToBytes(verified.approvalDigest), payerKey), false);
@@ -761,7 +793,7 @@ test.each([true, false])('W11 pending reopens the original without another appro
   const paymentList = jest.fn();
   await open(undefined, sale, paymentList);
   await press('같은 주문의 지급 결과 확인');
-  expect(screen()).toContain(`${sale} 지급 결과 확인 중`);
+  expect(words()).toContain('0.00 TestUSDC 주문의 지급 결과 확인 중');
   expect(screen()).toContain(relayTxHash);
   expect(screen()).toContain(validBranch ? '지점 여울 커피 성수점' : `지점 ${branch}`);
   if (!validBranch) expect(screen()).not.toContain('여울 커피 성수점');
@@ -777,11 +809,11 @@ test.each([true, false])('W11 pending reopens the original without another appro
   await open(undefined, sale, paymentList);
   await press(`매장 주문 ${sale}`);
   expect(screen()).toContain(relayTxHash);
-  expect(screen()).toContain(`${sale} 지급 결과 확인 중`);
+  expect(words()).toContain('0.00 TestUSDC 주문의 지급 결과 확인 중');
   mockStatusOffline = true;
   await press('같은 주문의 지급 결과 확인');
-  expect(screen()).toContain('원주문 ');
-  expect(screen()).toContain(sale);
+  expect(words()).toContain('네트워크 응답을 기다립니다. 같은 원주문을 조회하세요.');
+  expect(words()).not.toContain('주문의 지급 결과 확인 중');
   expect(screen()).not.toContain(relayTxHash);
   expect(screen()).not.toContain('지급 요청 제출');
   expect(screen()).not.toContain('검증한 보드 찾기');
@@ -830,7 +862,7 @@ test('W11 nearby unpaid needs its original owner evidence and survives a fresh p
   expect(screen()).not.toContain('지급 0건');
   mockOrder = unpaid;
   await press('같은 주문의 지급 결과 확인');
-  expect(screen()).toContain(`${sale} 미지급 확인`);
+  expect(words()).toContain('0.00 TestUSDC 주문의 미지급 확인');
   expect(screen()).toContain('지급 0건');
   expect(screen()).not.toContain('주문번호');
   await press('내 결제');
@@ -838,7 +870,7 @@ test('W11 nearby unpaid needs its original owner evidence and survives a fresh p
   await Renderer.act(async () => {tree?.unmount();});
   await open(undefined, sale, paymentList);
   await press(`매장 주문 ${sale}`);
-  expect(screen()).toContain(`${sale} 미지급 확인`);
+  expect(words()).toContain('0.00 TestUSDC 주문의 미지급 확인');
   expect(screen()).toContain('지급 0건');
   expect(mockForwardRequests).toHaveLength(0);
   expect(mockApprove).not.toHaveBeenCalled();
@@ -1016,7 +1048,8 @@ test.each([['QR', 'SW1'], ['W09', 'SW2']])('W10 direct cafe %s reviews the origi
     expect(mockForwardRequests).toHaveLength(0);
   }
   await press('같은 주문의 지급 결과 확인');
-  expect(screen()).toContain(sale);
+  expect(words()).toContain('검토한 주문 · 금액 0.00 TestUSDC');
+  expect(read()).not.toMatch(uuidShaped);
   expect(mockApprove).toHaveBeenCalledTimes(1);
   if (decision === 'SW1') expect(screen()).toContain('매장이 지급 요청을 받았습니다.');
 });

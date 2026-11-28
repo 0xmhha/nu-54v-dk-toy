@@ -3574,7 +3574,8 @@ export function CustomerOrders({
               <Text accessibilityRole="header" style={s.text}>{busy
                 ? '결제 견적을 확인하고 있습니다'
                 : '같은 견적을 조회하고 있습니다'}</Text>
-              <Text style={s.text} selectable>{point.order ? `개인 주문 · ${point.order}` : `원래 요청 · ${point.key}`}</Text>
+              {/* A request no order answers yet keeps its own key; an order is told by the store named below. */}
+              {!point.order && <Text style={s.text} selectable>{`원래 요청 · ${point.key}`}</Text>}
               {shop && <Text style={s.text}>{shop.identity.branchLabel} · 매장 단말 BLE 중계</Text>}
               {!busy && <Text style={s.text}>발급 여부 미확인</Text>}
             </View>
@@ -3600,12 +3601,12 @@ export function CustomerOrders({
           {order && (
             <View style={s.line}>
               {nearbyPending && <>
-                <Text accessibilityRole="header" style={s.text}>{`${order.id} 지급 결과 확인 중`}</Text>
+                <Text accessibilityRole="header" style={s.text}>{`${orderMoney(order.amount, order.asset, policy, 'charge')} 주문의 지급 결과 확인 중`}</Text>
                 <Text style={s.text}>{`지점 ${nearbyPending.label ?? nearbyPending.branch}`}</Text>
                 <Text style={s.text}>이 원주문의 결합 견적과 네트워크 결과를 조회합니다. 중복 제출은 차단됩니다.</Text>
               </>}
               {nearbyUnpaid && <>
-                <Text accessibilityRole="header" style={s.text}>{`${order.id} 미지급 확인`}</Text>
+                <Text accessibilityRole="header" style={s.text}>{`${orderMoney(order.amount, order.asset, policy, 'charge')} 주문의 미지급 확인`}</Text>
                 <Text style={s.text}>원 견적 미소비와 유효 범위를 확인했습니다.</Text>
                 <Text style={s.text}>지급 0건</Text>
                 {openPayments && <Button variant="secondary" label="내 결제" disabled={busy} run={() => openPayments()} />}
@@ -3717,7 +3718,6 @@ export function CustomerOrders({
           )}
           {!nearbyPending && !invoiceDetail && (!approved || pendingReadOnly || travelPayment && !visibleReview) && (order || lookupOrder) && (
             <View style={s.line}>
-              {!order && <Text style={s.text} selectable>원주문 {lookupOrder}</Text>}
               <Button label="같은 주문의 지급 결과 확인" disabled={busy}
                 run={() => work(() => readHistoryOrder(order?.id ?? lookupOrder!),
                   '네트워크 응답을 기다립니다. 같은 원주문을 조회하세요.')} />
@@ -3726,7 +3726,7 @@ export function CustomerOrders({
           {approved && !approved.confirmer && visibleReview && !pendingReadOnly && (
             <View style={s.line}>
               <Text style={s.text}>
-                검토한 주문 {approved.order.id} · 금액{' '}
+                검토한 주문 · 금액{' '}
                 {orderMoney(
                   approved.order.amount,
                   approved.order.asset,
