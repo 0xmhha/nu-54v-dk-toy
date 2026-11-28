@@ -1,18 +1,24 @@
-import React, {useEffect, useSyncExternalStore} from 'react';
+import React, {useEffect, useState, useSyncExternalStore} from 'react';
 import {StyleSheet, Text, View} from 'react-native';
 import {color, font, radius} from '../ui/theme.ts';
-import {boardClockNotice, boardClockSentences, sayBoardClock, watchBoardClock} from './boardClock.ts';
+import {boardClockSaid, boardClockSentences, boardClockVisit, leaveBoardClock, stayBoardClock, watchBoardClock, type BoardClockPlace} from './boardClock.ts';
 
 /**
- * The one sentence a customer reads when the board's clock could not be set without them (boardClock.ts). It stands
- * where the board operation is shown and is empty while there is nothing to do; leaving the page forgets it.
+ * The one sentence a customer reads when the board's clock could not be set without them (boardClock.ts). It stands on
+ * every screen that opens a board session, at the `place` of those sessions, and is empty while there is nothing to
+ * do. `host` names the screen: it shows what was said while it was up, never what another screen left behind.
  */
-export function BoardClockNotice({t = text => text}: {t?: (text: string) => string}) {
-  const notice = useSyncExternalStore(watchBoardClock, boardClockNotice, boardClockNotice);
-  useEffect(() => () => sayBoardClock(undefined), []);
-  if (!notice) return null;
+export function BoardClockNotice({host, place = 'orders', t = text => text}: {host: string; place?: BoardClockPlace; t?: (text: string) => string}) {
+  const screen = `${place}/${host}`;
+  const [since] = useState(() => boardClockVisit(screen));
+  useEffect(() => {
+    stayBoardClock(screen, since);
+    return () => leaveBoardClock(screen);
+  }, [screen, since]);
+  const said = useSyncExternalStore(watchBoardClock, () => boardClockSaid(place), () => boardClockSaid(place));
+  if (!said || said.serial <= since) return null;
   return <View style={styles.notice} testID="board-clock-notice">
-    <Text accessibilityLiveRegion="polite" style={styles.text}>{t(boardClockSentences[notice])}</Text>
+    <Text accessibilityLiveRegion="polite" style={styles.text}>{t(boardClockSentences[said.notice])}</Text>
   </View>;
 }
 

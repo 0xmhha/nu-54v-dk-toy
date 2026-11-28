@@ -158,7 +158,7 @@ export function OrderPayment({view, actions, busy = false, message, storePage = 
   return <View style={styles.screen} testID="order-payment">
     <Text accessibilityRole="header" style={type.title}>{titles[view.kind]}</Text>
     {!!message && <Text accessibilityLiveRegion="polite" style={type.body}>{message}</Text>}
-    <BoardClockNotice t={t} />
+    <BoardClockNotice host="payment" t={t} />
     {view.kind === 'confirm' && <Confirm view={view} actions={actions} busy={busy} storePage={storePage} />}
     {view.kind === 'waiting' && <>
       {summary}

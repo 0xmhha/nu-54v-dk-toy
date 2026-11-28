@@ -57,19 +57,65 @@ export const boardClockSentences: Record<BoardClockNotice, string> = {
   'permit-ended': '이 보드의 운영자 허가 기간이 끝났으니, 운영자에게 새 허가를 받아 주세요.',
 };
 
-let shown: BoardClockNotice | undefined;
+/**
+ * Where a board session is opened and its sentence is read. The order screens and the wallet screens stay mounted side
+ * by side, so each has its own: a sentence is about the request made on that side, and is never shown on the other.
+ */
+export type BoardClockPlace = 'orders' | 'wallet';
+/** A sentence, the session it is about, and its number among everything said. */
+export type BoardClockSaid = {notice: BoardClockNotice; by: object; serial: number};
+
+const said = new Map<BoardClockPlace, BoardClockSaid>();
 const watchers = new Set<() => void>();
-export const boardClockNotice = () => shown;
-export function sayBoardClock(notice?: BoardClockNotice) {
-  if (notice === shown) return;
-  shown = notice;
+let serial = 0;
+function put(place: BoardClockPlace, next?: BoardClockSaid) {
+  if (next) said.set(place, next); else if (!said.delete(place)) return;
   for (const run of [...watchers]) run();
 }
+/** What stands at a place now. */
+export const boardClockSaid = (place: BoardClockPlace) => said.get(place);
+/** The number of the last thing said anywhere: a screen shows only what was said after it came up. */
+export const boardClockSerial = () => serial;
 export function watchBoardClock(run: () => void) {
   watchers.add(run);
   return () => { watchers.delete(run); };
 }
 
-/** What a session needs to tell the time: the comparison with network time, and where to say what the customer must do. */
-export type BoardClock = {agrees: () => Promise<ClockAgreement>; say: (notice?: BoardClockNotice) => void};
-export const boardClock: BoardClock = {agrees: () => phoneClockAgrees(phoneClock.network), say: sayBoardClock};
+// A screen shows what was said at its place while it was up, and nothing older: a sentence left by a request made on
+// another screen of the same side is not its own. A screen that is only drawn anew, without having been left, goes on.
+const visits = new Map<string, {since: number; left: boolean}>();
+/** The number after which screen `host` may show what is said: that of its visit, or of now when it was left. */
+export function boardClockVisit(host: string) {
+  const open = visits.get(host);
+  return open && !open.left ? open.since : serial;
+}
+export function stayBoardClock(host: string, since: number) { visits.set(host, {since, left: false}); }
+export function leaveBoardClock(host: string) {
+  const open = visits.get(host);
+  if (open) open.left = true;
+}
+
+/**
+ * What a session needs to tell the time: the comparison with network time, and where the customer reads what to do.
+ *   begin  a session that tells the time starts at this place: what an earlier one left there is forgotten
+ *   say    what the customer reads about session `by`; without a notice, only what `by` itself said is taken back
+ */
+export type BoardClock = {
+  agrees: () => Promise<ClockAgreement>;
+  begin: (by: object) => void;
+  say: (notice: BoardClockNotice | undefined, by: object) => void;
+};
+export function boardClockAt(place: BoardClockPlace): BoardClock {
+  return {
+    agrees: () => phoneClockAgrees(phoneClock.network),
+    begin: () => put(place),
+    say: (notice, by) => {
+      if (notice) put(place, {notice, by, serial: ++serial});
+      else if (said.get(place)?.by === by) put(place);
+    },
+  };
+}
+/** The order screens. A session that names no place is one of theirs (ownerSession.ts). */
+export const orderClock = boardClockAt('orders');
+/** The wallet screens: the board pages and the device page. */
+export const walletClock = boardClockAt('wallet');

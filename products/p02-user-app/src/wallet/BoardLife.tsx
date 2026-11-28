@@ -20,6 +20,7 @@ import {
   returnRecord, returnStale, serverFailure, settleReturn, submitReturn, verifyReturn, type PendingReset, type ResetBlock, type ReturnRecord,
 } from './boardReturn.ts';
 import {forgetSend, type SendRecord} from './boardSend.ts';
+import {walletClock} from './boardClock.ts';
 import {BoardClockNotice} from './BoardClockNotice.tsx';
 import type {BoardWait} from './boardSteps.ts';
 import {boardTurn} from './boardTurn.ts';
@@ -387,7 +388,8 @@ async function askResetBlock(verified: Pick<NonNullable<WalletStorage['verified'
   // the customer that store issued. The proof opens a connection to the board, so it waits its turn (boardTurn.ts).
   // The board's Bluetooth is loaded only where it is asked: a build of the earlier route never asks here.
   const entrance = ordersWithoutRegistration()
-    ? () => boardTurn(() => accountOpenOrders(configuredEntrance(), (require('../merchant/pickupBoard.ts') as typeof import('../merchant/pickupBoard.ts')).ownerPickupBoard, verified.address))
+    ? () => boardTurn(() => accountOpenOrders(configuredEntrance(), {open: (expected: string) =>
+      (require('../merchant/pickupBoard.ts') as typeof import('../merchant/pickupBoard.ts')).ownerPickupBoard.open(expected, walletClock)}, verified.address))
     : undefined;
   return readResetBlock(Http, orderRecords(Http), {payer: verified.address, generation: String(verified.generation)}, () =>
     credential().then(({client}) => client, error => {
@@ -837,7 +839,7 @@ export function BoardLife(given: BoardLifeProps) {
   const props = {...given, ...useStore(given.store), withBoard};
   const Page = {setup: SetupPage, 'return-address': ReturnAddressPage, deposit: DepositPage, send: SendPage, return: ReturnPage, reset: ResetPage, 'operator-reset': OperatorResetPage}[props.screen];
   return <View style={styles.page} testID={'board-life-' + props.screen}>
-    <BoardClockNotice />
+    <BoardClockNotice place="wallet" host="board" />
     <Page {...props} />
     <KitButton label={props.screen === 'operator-reset' ? '초기화 안내로' : '돌아가기'} run={() => props.go(props.screen === 'operator-reset' ? 'reset' : props.screen === 'return-address' ? 'setup' : 'board')} variant="secondary" />
   </View>;

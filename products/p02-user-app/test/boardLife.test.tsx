@@ -6,7 +6,7 @@ import {
 } from '@nu54/protocol';
 import {orderRecords} from '../src/merchant/orderRecords';
 import {BoardLife, setupSteps, type BoardLifeProps} from '../src/wallet/BoardLife';
-import {boardClockNotice, boardClockSentences, sayBoardClock} from '../src/wallet/boardClock';
+import {boardClockSentences, orderClock, walletClock} from '../src/wallet/boardClock';
 import {followReturn, newReturn, pendingReset, readResetAnswer, renewReturn, resetRequestText, settleReturn, returnRecord, returnStale, verifyReturn, type ReturnRecord} from '../src/wallet/boardReturn';
 import {builtInServers, serverFor} from '../src/wallet/networks';
 import {sendRecord, type SendRecord} from '../src/wallet/boardSend';
@@ -706,16 +706,19 @@ describe('sending to another address', () => {
 });
 
 describe('the board\'s clock', () => {
-  test.each(['return', 'reset', 'send', 'setup'] as const)('the %s page shows what the customer must do about it, and leaving the page forgets it', async screen => {
+  const by = {};
+  afterEach(async () => { await Renderer.act(async () => { walletClock.begin({}); orderClock.begin({}); }); });
+  test.each(['return', 'reset', 'send', 'setup'] as const)('the %s page shows what a session of the wallet side says about it, and nothing an earlier request left', async screen => {
+    await Renderer.act(async () => { walletClock.say('phone-clock', by); });
     await open(screen);
     for (const sentence of Object.values(boardClockSentences)) expect(text()).not.toContain(sentence);
-    await Renderer.act(async () => { sayBoardClock('button'); });
+    await Renderer.act(async () => { walletClock.say('button', by); });
     expect(text().split(boardClockSentences.button)).toHaveLength(2);
-    await Renderer.act(async () => { sayBoardClock('permit-ended'); });
+    await Renderer.act(async () => { walletClock.say('permit-ended', by); });
     expect(text()).not.toContain(boardClockSentences.button);
     expect(text()).toContain(boardClockSentences['permit-ended']);
-    await Renderer.act(async () => { tree!.unmount(); });
-    tree = undefined;
-    expect(boardClockNotice()).toBeUndefined();
+    // What a session of the order screens says is not shown here.
+    await Renderer.act(async () => { walletClock.begin({}); orderClock.say('button', by); });
+    for (const sentence of Object.values(boardClockSentences)) expect(text()).not.toContain(sentence);
   });
 });

@@ -1,5 +1,6 @@
 import OwnerWallet from '../specs/NativeOwnerWallet.ts';
 import Ble from '../specs/NativeRenterBle.ts';
+import type {BoardClock} from '../wallet/boardClock.ts';
 import {OwnerSession} from '../wallet/ownerSession.ts';
 import {OWNER_GATT} from '../wallet/ownerWire.ts';
 import {decodeWalletStorage} from '../wallet/profile.ts';
@@ -27,14 +28,15 @@ async function scan(seconds = 6): Promise<string[]> {
 
 let lastHandle: string | undefined;
 
-export const ownerPickupBoard: PickupBoard = {
-  async open(expected) {
+/** `clock`: where the customer reads what to do about the board's clock; the order screens when not given. */
+export const ownerPickupBoard: PickupBoard & {open(expected: string, clock?: BoardClock): Promise<BoardLink>} = {
+  async open(expected, clock?: BoardClock) {
     if (!OwnerWallet) throw new Error('BOARD_NOT_FOUND');
     const local = decodeWalletStorage(await OwnerWallet.loadProfile());
     if (!local.enrollment) throw new Error('BOARD_NOT_FOUND');
     const enrollment = local.enrollment, native = OwnerWallet;
     const tryHandle = async (handle: string): Promise<BoardLink | undefined> => {
-      const session = new OwnerSession(Ble, native, enrollment, !!local.spendingBoard);
+      const session = new OwnerSession(Ble, native, enrollment, !!local.spendingBoard, clock);
       try {
         await session.connect(handle);
         const status = await session.status();

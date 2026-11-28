@@ -113,6 +113,7 @@ import {
   type PaymentReviewStop,
 } from './paymentCheckpoint.ts';
 
+import {BoardClockNotice} from '../wallet/BoardClockNotice.tsx';
 import {BoardStepPanel} from '../wallet/BoardStepPanel.tsx';
 import {english as walletEnglish} from '../wallet/walletEnglish.ts';
 import {Card, KitButton, Section, TabHeader, type ButtonVariant} from '../ui/kit.tsx';
@@ -2000,7 +2001,7 @@ export function CustomerOrders({
       setOrderBoard({request: entry.request, block: 'wrong-account'});
       return;
     }
-    const session = new OwnerSession(Ble, OwnerWallet, local.enrollment);
+    const session = new OwnerSession(Ble, OwnerWallet, local.enrollment, !!local.spendingBoard);
     ownerConnection.current = session;
     let board;
     try {
@@ -3144,6 +3145,7 @@ export function CustomerOrders({
         </Text>
       )}
       {!!storeBranch && phase === 'locked' && !storeProblem && <Text style={s.text}>매장 주문을 열지 못했습니다. 다시 시도하세요.</Text>}
+      <BoardClockNotice host="store" />
       {storeProblem && <View style={s.line}>
         <Text accessibilityRole="alert" style={s.text}>{accessProblemText(storeProblem)}</Text>
         {(storeProblem.kind === 'no-account' || storeProblem.kind === 'board-changed') && openBoard &&

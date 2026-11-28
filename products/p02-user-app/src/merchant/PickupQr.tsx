@@ -2,6 +2,7 @@ import React, {useEffect, useMemo, useRef, useState} from 'react';
 import {AppState, Image, StyleSheet, Text, View} from 'react-native';
 import {Card, KitButton} from '../ui/kit.tsx';
 import {color, font, radius, type} from '../ui/theme.ts';
+import {BoardClockNotice} from '../wallet/BoardClockNotice.tsx';
 import {receiveQr} from '../wallet/receivePresentation.ts';
 import {shortAccount, type IssuedPickup} from './customerEntrance.ts';
 import type {OpenOrder} from './orderRecords.ts';
@@ -30,7 +31,12 @@ const timeOfDay = (seconds: number) => {
  * The pickup QR of a ready order. Each QR comes from a new account proof of the paying board and lives about a
  * minute; a new one is asked for shortly before the end while the screen is in front.
  */
-export function PickupQrScreen({order, issue, back, contact, now = systemNow}: {
+export function PickupQrScreen(props: React.ComponentProps<typeof PickupQrPage>) {
+  // Each QR asks the board for a proof in a session of its own; what such a session says about the board's clock is read here.
+  return <><BoardClockNotice host="pickup" /><PickupQrPage {...props} /></>;
+}
+
+function PickupQrPage({order, issue, back, contact, now = systemNow}: {
   order: OpenOrder;
   /** One new QR, or what stands in the way. Undefined when this app has no entrance address. */
   issue?: () => Promise<IssuedPickup>;

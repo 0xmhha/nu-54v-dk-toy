@@ -35,6 +35,7 @@ import {decodeWalletStorage, storedWalletConnects, testedBoard, withoutBoardAcco
 import {persistWalletSignature, WalletProfileStore} from './walletStorage.ts';
 import {importRecoveryTrust} from './recoveryProof.ts';
 import {BoardStepPanel} from './BoardStepPanel.tsx';
+import {walletClock} from './boardClock.ts';
 import {boardFailure, forgetReturn, pendingReset} from './boardReturn.ts';
 import {forgetSend} from './boardSend.ts';
 import {recentStores} from '../merchant/storeDirectory.ts';
@@ -540,7 +541,7 @@ export function WalletHome({rental, orders, permission, honorExistingRental, onP
     const scope=maintenanceScope(currentStorage.current);
     if(AppState.currentState!=='active'||!native||!profile||scope.mode!=='personal'||profile.device!==scope.board||
         currentStorage.current?.signing||connection.current)throw new Error('MAINTENANCE_SCOPE');
-    const session=new OwnerSession(Ble,native,profile,!!currentStorage.current?.spendingBoard);
+    const session=new OwnerSession(Ble,native,profile,!!currentStorage.current?.spendingBoard,walletClock);
     connection.current=session;
     try{
       await session.connect(handle);
@@ -561,7 +562,7 @@ export function WalletHome({rental, orders, permission, honorExistingRental, onP
   async function boardRequest<T>(handle: string, run: (session: OwnerSession) => Promise<T>) {
     if (!native || !profile || connection.current || currentStorage.current?.enrollment?.device !== profile.device) throw new Error('PROFILE_REQUIRED');
     // A board this phone already holds as its spending wallet is told the time first: one that was off refuses the rest.
-    const session = new OwnerSession(Ble, native, profile, currentStorage.current?.spendingBoard?.device === profile.device);
+    const session = new OwnerSession(Ble, native, profile, currentStorage.current?.spendingBoard?.device === profile.device, walletClock);
     connection.current = session;
     try {
       await connectBoard(session, handle);
@@ -2414,7 +2415,7 @@ export function WalletHome({rental, orders, permission, honorExistingRental, onP
       </>}
       {stored&&(maintenanceScreen||screen==='rental-maintenance'||screen==='rental-original-payment')&&<WalletMaintenance
         rentalOriginalDetail={screen==='rental-original-payment'} navigateRentalOriginal={navigateRentalOriginal}
-        language={language} scope={maintenanceScreen?maintenanceScope(stored):{mode:'rental'}}
+        language={language} scope={maintenanceScreen?maintenanceScope(stored):{mode:'rental'}} clockPlace="wallet"
         active={homeActive} signing={!!stored.signing} unsettled={!!(stored.pendingEvm||stored.pendingChain)}
         networkBusy={busy} devices={found} scan={()=>scan()}
         read={handle=>maintenanceRequest(handle,session=>session.maintenanceStatus())}
