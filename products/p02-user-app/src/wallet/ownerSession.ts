@@ -3,12 +3,14 @@ import {sha256} from '@noble/hashes/sha256';
 import {
   dollarToken, fromBoard, toBoard, type PaymentToken,
   bigToBytes, bytesToBig, bytesToHex, concat, equalBytes, encodeV2StreamFrame, encodeApprovalProgressOffer, encodePaymentReview, readPaymentReview, fromBase64, hexToBytes, toBase64, V2Journal, V2Link, V2StreamDecoder,
+  clockRequest, clockSettled, readClock, V2_CLOCK_SECONDS, type V2ClockReply,
   orderBoardRequest, orderLockFor, orderTokenName, quoteV2Layout, recoverSigner, verifyOrderLockFor, walletReturnDigestFor,
   verifyCommerceApproval, type VerifiedCommercePayment, type V2Request,
 } from '@nu54/protocol';
 import type {Spec as NativeTLS} from '../specs/NativeOwnerWallet.ts';
 import type {Spec as NativeBLE} from '../specs/NativeRenterBle.ts';
 import {verifyBip48Partial, type Bip48Policy} from './bip48Wallet.ts';
+import {boardClock, type BoardClock, type ClockAgreement} from './boardClock.ts';
 import {readDirectTransfer,verifySignedTransfer,verifyTransferAuthority} from './evmTransfer.ts';
 import {bip48Participant, bitcoinWatchDescriptors, bitcoinXpubCommand, chainPublicCommand, readChainPublic, type ChainAccount} from './chainAccounts.ts';
 import {verifyChainSigned, type ChainTransfer} from './chainTransfer.ts';
@@ -37,6 +39,10 @@ const time = () => BigInt(Math.floor(Date.now() / 1000));
 const ownerTtl = 90, actionTtl = 150, returnTtl = 295;
 // Another firmware profile refuses these short requests when they live longer than 10 seconds.
 const briefTtl = 8;
+// Telling the time (packages/protocol/v2/transport.md, "The `clock` command"). The board answers at once. No build
+// takes the time from a session older than 60 seconds (CONFIG_NU54_CLOCK_SESSION_SECONDS). After its answer the board
+// ends a session whose certificate is not valid at the time it has then; the phone waits this long to see that.
+const clockReplySeconds = 6, clockSessionLimit = 60_000, clockCloseGrace = 400;
 
 /** What a board counts in (a store's token); its wire and limits are in these units. */
 type Counts = Pick<PaymentToken,'decimals'|'boardDecimals'>;
@@ -64,14 +70,143 @@ export class OwnerSession {
     progress?: (active: boolean) => void;
   };
   private approvalProgressGeneration?: bigint;
+  /** The caller closed the session: no further link is opened for it. */
+  private closed = false;
+  /** Counts the links of this session, so that nothing queued for an earlier link runs on a later one. */
+  private life = 0;
+  /** Requests sent on this link. */
+  private asked = 0;
+  /** Settles when the native side has let go of the link that ended last. */
+  private released: Promise<unknown> = Promise.resolve();
+  private onEnd?: () => void;
+  /** The board answered that it took this phone's time, or that it is at that time or past it. */
+  timeTold = false;
 
   constructor(private readonly ble: NativeBLE, private readonly native: NativeTLS, private readonly profile: Enrollment,
-    /** The phone knows this board as a spending wallet; a status reply of one settles it too. */
-    private spending = false) {}
+    /**
+     * The phone knows this board as a spending wallet, which it does once it is the registered owner; a status reply
+     * of one settles it too. Only a session that starts with this knowledge tells the board the time.
+     */
+    private spending = false,
+    private readonly clock: BoardClock = boardClock) {}
 
   async connect(handle: string): Promise<void> {
+    // The comparison with network time runs beside the handshake and is over before the phone reads its clock.
+    const agreed = this.spending ? this.clock.agrees().catch((): ClockAgreement => 'unknown') : undefined;
+    await this.open(handle);
+    if (!agreed) return;
+    try {
+      await this.tellTime(handle, await agreed);
+    } catch (error) {
+      this.fail();
+      throw error;
+    }
+  }
+
+  /**
+   * Tells the board the time, first in its session, and does what its answer asks for (transport.md, "The `clock`
+   * command"). Nothing here ends the session for the clock's sake: where the time cannot be told, the session goes
+   * on as it did before this command existed. It throws only when no link to the board is left.
+   */
+  private async tellTime(handle: string, agreed: ClockAgreement) {
+    this.clock.say(agreed === 'differs' ? 'phone-clock' : undefined);
+    if (agreed !== 'agrees') return;
+    let late = false, pressed = false, reopened = false;
+    for (;;) {
+      const told = await this.sendTime();
+      if (told === 'old') return;
+      if (!told) {
+        // No answer: the board does not take the command, or not now. On as before, in a link without it.
+        await this.reopen(handle);
+        return;
+      }
+      const result = told.answer?.result;
+      if (result === 'button') {
+        if (pressed) {
+          // SW1 did not come in time. The board waits again, and any message would end this link.
+          this.clock.say('button-missed');
+          await this.reopen(handle);
+          return;
+        }
+        pressed = true;
+        this.clock.say('button');
+        // Nothing is sent while the board waits. It says nothing when SW1 comes, so the phone learns the outcome
+        // only by asking again, once the link ended or the request ran out by its own word.
+        await this.ends(Math.max(0, (Number(told.sent + V2_CLOCK_SECONDS) + 2) * 1000 - Date.now()));
+        await this.reopen(handle);
+        continue;
+      }
+      if (result === 'late' && !late) {
+        late = true;
+        await this.reopen(handle);
+        continue;
+      }
+      // A second `late` is a matter of the board's build. The board's times are read for one thing, whether it is
+      // at the time sent, and nothing is decided by them: the session goes on whatever they are.
+      this.timeTold = !!told.answer && clockSettled(told.sent, told.answer);
+      this.clock.say(result === 'past-end' ? 'permit-ended' : undefined);
+      if (!await this.ends(clockCloseGrace)) return;
+      // The link ended after the answer: the certificate was not valid at the board's time, and may be now.
+      if (reopened) throw new Error('OWNER_DISCONNECTED');
+      reopened = true;
+      await this.reopen(handle);
+    }
+  }
+
+  /**
+   * Sends the time once. Undefined when the link ended without an answer, 'old' when this link may not tell the time
+   * any more: after another request, or older than any build accepts.
+   */
+  private async sendTime(): Promise<{sent: bigint; answer?: V2ClockReply} | 'old' | undefined> {
+    if (this.asked || Date.now() - this.opened > clockSessionLimit) return 'old';
+    try {
+      const id = fromBase64(await this.native.randomBytes(16));
+      const sent = time(); // read after the handshake, and after everything else this request waited for
+      const request = clockRequest(sent, id);
+      const {reply} = await this.invoke(request.payload, 0, clockReplySeconds, 'clock', request);
+      try {
+        return {sent, answer: readClock(reply.payload)};
+      } catch {
+        return {sent}; // an answer that is not the protocol says nothing
+      }
+    } catch {
+      return undefined;
+    }
+  }
+
+  /** Whether the link ends within `ms` milliseconds. */
+  private ends(ms: number): Promise<boolean> {
+    if (this.ended) return Promise.resolve(true);
+    return new Promise(resolve => {
+      const timer = setTimeout(() => { this.onEnd = undefined; resolve(false); }, ms);
+      this.onEnd = () => { clearTimeout(timer); resolve(true); };
+    });
+  }
+
+  /** Ends this link and opens the next one to the same board. */
+  private async reopen(handle: string) {
+    this.fail();
+    await this.released;
+    if (this.closed) throw new Error('OWNER_DISCONNECTED');
+    this.ended = false;
+    this.link = undefined;
+    this.decode = new V2StreamDecoder();
+    this.routed = false;
+    this.asked = 0;
+    this.reached = 'none';
+    this.writes = Promise.resolve();
+    await this.open(handle);
+  }
+
+  private async open(handle: string): Promise<void> {
+    this.life++;
     try {
       const mtu = await this.ble.connectOwner(handle, OWNER_GATT.service, OWNER_GATT.input, OWNER_GATT.output);
+      if (this.closed) {
+        // Closed while Bluetooth was connecting: the link that just opened is given back.
+        this.ble.disconnect().catch(() => {});
+        throw new Error('OWNER_DISCONNECTED');
+      }
       if (!Number.isInteger(mtu) || mtu < 23 || mtu > 517) throw new Error('INVALID_MTU');
       this.mtu = Math.min(mtu - 3, 244);
       this.reached = 'bluetooth';
@@ -97,7 +232,9 @@ export class OwnerSession {
   }
 
   private schedule(step: () => Promise<void> | void) {
-    this.writes = this.writes.then(async () => { if (!this.ended) await step(); }).catch(() => this.fail());
+    const life = this.life;
+    this.writes = this.writes.then(async () => { if (!this.ended && life === this.life) await step(); })
+      .catch(() => { if (life === this.life) this.fail(); });
   }
 
   private async accept(serialized: string) {
@@ -160,11 +297,16 @@ export class OwnerSession {
     this.pending = undefined;
     for (const listener of this.listeners) listener.remove();
     this.listeners = [];
-    this.native.stopTls().catch(() => {});
-    this.ble.disconnect().catch(() => {});
+    this.released = Promise.all([this.native.stopTls().catch(() => {}), this.ble.disconnect().catch(() => {})]);
+    const onEnd = this.onEnd;
+    this.onEnd = undefined;
+    onEnd?.();
   }
 
-  close() {this.fail();}
+  close() {
+    this.closed = true;
+    this.fail();
+  }
 
   private async invoke(payload: Uint8Array, ttl = 10, replyTimeout = ttl,
     command:V2Request['command']='manage', fixed?:{id:Uint8Array;expires:bigint},
@@ -174,6 +316,7 @@ export class OwnerSession {
     const expires = fixed?.expires ?? time()+BigInt(ttl);
     if (this.ended || this.pending) throw new Error('OWNER_SESSION_STATE');
     const frames = this.link.send({command, id, expires, payload});
+    this.asked++;
     const result = new Promise<V2Request>((resolve,reject)=>{this.pending={resolve,reject,progress};});
     this.schedule(async () => {
       if (display && this.pending && this.epoch && !this.ended) {

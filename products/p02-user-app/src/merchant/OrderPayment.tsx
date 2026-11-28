@@ -1,5 +1,6 @@
 import React, {useEffect, useState} from 'react';
 import {ActivityIndicator, StyleSheet, Text, View} from 'react-native';
+import {BoardClockNotice} from '../wallet/BoardClockNotice.tsx';
 import {BoardStepPanel} from '../wallet/BoardStepPanel.tsx';
 import {Card, KitButton, Row, Section} from '../ui/kit.tsx';
 import {color, font, radius, type} from '../ui/theme.ts';
@@ -157,6 +158,7 @@ export function OrderPayment({view, actions, busy = false, message, storePage = 
   return <View style={styles.screen} testID="order-payment">
     <Text accessibilityRole="header" style={type.title}>{titles[view.kind]}</Text>
     {!!message && <Text accessibilityLiveRegion="polite" style={type.body}>{message}</Text>}
+    <BoardClockNotice t={t} />
     {view.kind === 'confirm' && <Confirm view={view} actions={actions} busy={busy} storePage={storePage} />}
     {view.kind === 'waiting' && <>
       {summary}

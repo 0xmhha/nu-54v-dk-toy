@@ -560,7 +560,8 @@ export function WalletHome({rental, orders, permission, honorExistingRental, onP
   /** One authenticated session with the enrolled board, whatever its owner state is. */
   async function boardRequest<T>(handle: string, run: (session: OwnerSession) => Promise<T>) {
     if (!native || !profile || connection.current || currentStorage.current?.enrollment?.device !== profile.device) throw new Error('PROFILE_REQUIRED');
-    const session = new OwnerSession(Ble, native, profile);
+    // A board this phone already holds as its spending wallet is told the time first: one that was off refuses the rest.
+    const session = new OwnerSession(Ble, native, profile, currentStorage.current?.spendingBoard?.device === profile.device);
     connection.current = session;
     try {
       await connectBoard(session, handle);

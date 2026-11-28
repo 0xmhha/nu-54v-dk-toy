@@ -20,6 +20,7 @@ import {
   returnRecord, returnStale, serverFailure, settleReturn, submitReturn, verifyReturn, type PendingReset, type ResetBlock, type ReturnRecord,
 } from './boardReturn.ts';
 import {forgetSend, type SendRecord} from './boardSend.ts';
+import {BoardClockNotice} from './BoardClockNotice.tsx';
 import type {BoardWait} from './boardSteps.ts';
 import {boardTurn} from './boardTurn.ts';
 import {normalizeEvmAddress, readEvmReceiveBalance} from './evmTransfer.ts';
@@ -836,6 +837,7 @@ export function BoardLife(given: BoardLifeProps) {
   const props = {...given, ...useStore(given.store), withBoard};
   const Page = {setup: SetupPage, 'return-address': ReturnAddressPage, deposit: DepositPage, send: SendPage, return: ReturnPage, reset: ResetPage, 'operator-reset': OperatorResetPage}[props.screen];
   return <View style={styles.page} testID={'board-life-' + props.screen}>
+    <BoardClockNotice />
     <Page {...props} />
     <KitButton label={props.screen === 'operator-reset' ? '초기화 안내로' : '돌아가기'} run={() => props.go(props.screen === 'operator-reset' ? 'reset' : props.screen === 'return-address' ? 'setup' : 'board')} variant="secondary" />
   </View>;

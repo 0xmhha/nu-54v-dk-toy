@@ -6,6 +6,7 @@ import {
 } from '@nu54/protocol';
 import {orderRecords} from '../src/merchant/orderRecords';
 import {BoardLife, setupSteps, type BoardLifeProps} from '../src/wallet/BoardLife';
+import {boardClockNotice, boardClockSentences, sayBoardClock} from '../src/wallet/boardClock';
 import {followReturn, newReturn, pendingReset, readResetAnswer, renewReturn, resetRequestText, settleReturn, returnRecord, returnStale, verifyReturn, type ReturnRecord} from '../src/wallet/boardReturn';
 import {builtInServers, serverFor} from '../src/wallet/networks';
 import {sendRecord, type SendRecord} from '../src/wallet/boardSend';
@@ -701,5 +702,20 @@ describe('sending to another address', () => {
     await press('다음');
     expect(text()).not.toContain('처음 보내는 주소입니다');
     expect(text()).toContain('지영');
+  });
+});
+
+describe('the board\'s clock', () => {
+  test.each(['return', 'reset', 'send', 'setup'] as const)('the %s page shows what the customer must do about it, and leaving the page forgets it', async screen => {
+    await open(screen);
+    for (const sentence of Object.values(boardClockSentences)) expect(text()).not.toContain(sentence);
+    await Renderer.act(async () => { sayBoardClock('button'); });
+    expect(text().split(boardClockSentences.button)).toHaveLength(2);
+    await Renderer.act(async () => { sayBoardClock('permit-ended'); });
+    expect(text()).not.toContain(boardClockSentences.button);
+    expect(text()).toContain(boardClockSentences['permit-ended']);
+    await Renderer.act(async () => { tree!.unmount(); });
+    tree = undefined;
+    expect(boardClockNotice()).toBeUndefined();
   });
 });
