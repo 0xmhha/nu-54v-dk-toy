@@ -1,5 +1,6 @@
 import React from 'react';
 import {AppState} from 'react-native';
+import type {AppStateStatus} from 'react-native';
 import Renderer from 'react-test-renderer';
 import {
   bigToBytes as mockBig, bindServiceRequestV2 as mockBind, decodeNearbyRequest as mockDecode, encodeOrderLocator, packNearbyPresentation as mockPack,
@@ -274,6 +275,12 @@ test('losing the kiosk during the wait ends it: the review does not open on a st
   expect(mockVerifiedAt).toEqual([]);
   expect(keptPayment()).toEqual([]);
   expect(mockBoard).toEqual([]);
+  // The page stays on the request it had sent through the kiosk. The order the kiosk handed over with the quote was
+  // never checked, so its page, with the way from there to a review, does not open.
+  expect(screen()).toContain('같은 견적을 조회하고 있습니다');
+  expect(button('원래 요청 재조회')).toBeDefined();
+  expect(screen()).not.toContain('주문이 연결되었습니다');
+  expect(button('이 주문의 결제 내용 검토')).toBeUndefined();
 });
 
 test('a quote that has really ended is refused as before, with no wait and no word about the phone clock', async () => {
@@ -356,4 +363,46 @@ test('a quote issued at the phone clock or before it opens at once, as before', 
     await Renderer.act(async () => { tree!.unmount(); });
     mockJournals.clear();
   }
+});
+
+beforeEach(() => { mockProfile.pin = 'a'.repeat(64); });
+
+test('a registration that changed is read again during the wait: the wait ends with the page it belonged to', async () => {
+  // The app is told that it is in front, with no word before that it had left, and reads its registration. The
+  // answer comes late, after the customer asked for the review, and it is another registration: the page is read
+  // again for it. Told first that it had left, the page would have ended the wait then (the store page's test).
+  let appState: ((state: AppStateStatus) => void) | undefined;
+  jest.spyOn(AppState, 'addEventListener').mockImplementation((_type, listener) => {
+    appState = listener as (state: AppStateStatus) => void;
+    return {remove() {}} as ReturnType<typeof AppState.addEventListener>;
+  });
+  const Http = (jest.requireMock('../src/specs/NativeCommerceHttp.ts') as {default: {loadProfile: (slot: string) => Promise<string>}}).default;
+  mockAhead = 4;
+  await openOrder();
+  let answer: (raw: string) => void = () => {};
+  jest.spyOn(Http, 'loadProfile').mockImplementationOnce(() => new Promise<string>(resolve => { answer = resolve; }));
+  await Renderer.act(async () => { appState!('active'); });
+  await tick(0);
+  const timersBefore = jest.getTimerCount();
+  await press('이 주문의 결제 내용 검토');
+  expect(screen()).toContain(checking);
+  expect(jest.getTimerCount()).toBe(timersBefore + 1);
+  mockProfile.pin = 'b'.repeat(64);
+  await Renderer.act(async () => { answer(JSON.stringify(mockProfile)); });
+  await tick(0);
+  // The wait's timer went with the page that was read again, at once and not when its seconds were over.
+  expect(jest.getTimerCount()).toBe(timersBefore);
+  expect(screen()).not.toContain(checking);
+  await tick(20_000);
+  expect(screen()).not.toContain(reviewTitle);
+  expect(screen()).not.toContain(checking);
+  // The new registration's page shows its list. The order of the page before, whose quote was never checked, is
+  // not put back on it.
+  expect(button('매장 주문 ' + mockSale)).toBeDefined();
+  expect(screen()).not.toContain('주문이 연결되었습니다');
+  expect(button('이 주문의 결제 내용 검토')).toBeUndefined();
+  expect(mockVerifiedAt).toEqual([]);
+  expect(keptPayment()).toEqual([]);
+  expect(mockBoard).toEqual([]);
+  expect(mockQuotes).toBe(1);
 });

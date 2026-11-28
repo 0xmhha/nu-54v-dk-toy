@@ -9,6 +9,7 @@ import {
 import {CustomerOrders} from '../src/merchant/CustomerOrders';
 import {forgetEntranceWaits} from '../src/merchant/customerEntrance';
 import {customerSubject, forgetOrderRefusals} from '../src/merchant/storeAccess';
+import {storeVisits} from '../src/merchant/storeVisit';
 import {journalStore} from './fixtures/journal';
 import {
   branch as mockBranch, generation as mockGeneration, now, now as mockNow, order as mockIssued, payer as mockPayer, payerKey as mockPayerKey,
@@ -315,5 +316,57 @@ test('a quote issued at the phone clock or before it opens at once, as before', 
   expect(screen()).toContain(reviewTitle);
   expect(screen()).not.toContain(checking);
   expect(button('내 보드 확인')).toBeDefined();
+  expect(mockBoard).toEqual([]);
+});
+
+test('the app says it is in front again during the wait, with no word before that it had left: the wait ends there as well', async () => {
+  mockAhead = 4;
+  await toOrder();
+  const timersBefore = jest.getTimerCount();
+  await press('이 주문의 결제 내용 검토');
+  expect(screen()).toContain(checking);
+  expect(jest.getTimerCount()).toBe(timersBefore + 1);
+  await Renderer.act(async () => { appState!('active'); });
+  await tick(0);
+  // The wait's timer is gone at once, the page no longer says that it is checking, and the order can be asked again.
+  expect(jest.getTimerCount()).toBe(timersBefore);
+  expect(screen()).not.toContain(checking);
+  expect(button('이 주문의 결제 내용 검토')?.props.disabled).toBe(false);
+  const sent = mockSent.length;
+  await tick(20_000);
+  expect(screen()).not.toContain(reviewTitle);
+  expect(screen()).not.toContain(checking);
+  expect(mockVerifiedAt).toEqual([]);
+  expect(keptPayment()).toEqual([]);
+  expect(mockSent).toHaveLength(sent);
+  expect(mockBoard).toEqual([]);
+});
+
+test('the page is read again during the wait: the wait ends, and the order whose quote was never checked is not put back', async () => {
+  mockAhead = 4;
+  await toOrder();
+  const timersBefore = jest.getTimerCount();
+  await press('이 주문의 결제 내용 검토');
+  expect(screen()).toContain(checking);
+  expect(jest.getTimerCount()).toBe(timersBefore + 1);
+  // The app hands the page its record of store visits anew, and the page reads its store again from the start.
+  await Renderer.act(async () => {
+    tree!.update(<CustomerOrders back={() => {}} openBoard={() => {}} initialLocator="" shopEntry store={store} permission={async () => true} storeVisits={storeVisits()} />);
+  });
+  await tick(0);
+  expect(jest.getTimerCount()).toBe(timersBefore);
+  expect(screen()).not.toContain(checking);
+  const quotes = quotesAsked();
+  await tick(20_000);
+  expect(screen()).not.toContain(reviewTitle);
+  expect(screen()).not.toContain(checking);
+  // The page that was read again holds the request it had kept, to be looked up again by hand. The order that came
+  // back with the unchecked quote is not shown on it, and neither is the way from there to a review.
+  expect(button('저장한 주문 다시 확인')).toBeDefined();
+  expect(screen()).not.toContain('주문이 연결되었습니다');
+  expect(button('이 주문의 결제 내용 검토')).toBeUndefined();
+  expect(mockVerifiedAt).toEqual([]);
+  expect(keptPayment()).toEqual([]);
+  expect(quotesAsked()).toBe(quotes);
   expect(mockBoard).toEqual([]);
 });
