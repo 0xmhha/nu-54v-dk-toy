@@ -4,7 +4,7 @@
 
 ## CI 입력
 
-[CI 잠금 파일](../../../.github/inputs.json)은 GitHub Actions commit SHA, 빌드 도구 버전, Nordic 실행 파일, Gradle wrapper JAR·distribution, bundletool의 SHA-256을 기록한다. [CI](../../../.github/workflows/ci.yml)는 런타임 버전과 다운로드 지문을 빌드 전에 검사한다. 펌웨어 검증은 해석된 west manifest와 도구·산출물 지문을 남긴다. 호스팅된 runner의 OS 패치 전체와 SDK 공급자 전송 전체의 digest는 별도 범위다.
+[CI 잠금 파일](../../../.github/inputs.json)은 GitHub Actions commit SHA, 빌드 도구 버전, Nordic 실행 파일, Gradle wrapper JAR·distribution, bundletool의 SHA-256을 기록한다. [CI](../../../.github/workflows/ci.yml)는 런타임 버전과 다운로드 지문을 빌드 전에 검사한다. Android 서명 작업은 Gradle이 받은 플러그인과 의존성을 실행 사이에 보관한다. 이 파일들은 지문 검사 대상이 아니며, 보관분은 입력 파일이 같았던 이전 실행에서 받은 사본이다. Gradle distribution은 보관분을 지우고 실행마다 새로 받아 지문을 검사한다. 펌웨어 검증은 해석된 west manifest와 도구·산출물 지문을 남긴다. 호스팅된 runner의 OS 패치 전체와 SDK 공급자 전송 전체의 digest는 별도 범위다.
 
 PR은 Android 커스텀 테스트 키 서명, 펌웨어 cross-build 및 임시 커스텀 키로 서명한 이미지, iOS simulator를 검증한다. 후보 산출물의 운영 승격, 공식 키 서명과 Apple 기기 설치는 별도 승인과 증거가 필요하다. [Android runtime 재검사](../patches/android/README.md)
 
