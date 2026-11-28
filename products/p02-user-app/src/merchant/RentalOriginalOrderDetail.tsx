@@ -18,7 +18,6 @@ export function RentalOriginalOrderDetail({language,order,token,back}:{
     scaled.slice(0,-token.decimals)+'.'+scaled.slice(-token.decimals) : '';
   return <View style={{gap:8}}>
     <Text accessibilityRole="header">{t('원래 미결 지급','Original pending payment')}</Text>
-    <Text>{t('원거래 참조','Original order reference')} · {order.origin}</Text>
     {token&&<Text>{t('금액','Amount')} · {formatted} {token.symbol}</Text>}
     <Text>{t('금액 (최소 단위)','Amount (base units)')} · {order.amount}</Text>
     <Text>{t('토큰 주소','Token address')} · {order.asset}</Text>

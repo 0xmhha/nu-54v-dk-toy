@@ -3700,11 +3700,8 @@ export function CustomerOrders({
                     }
                   />
                 )}
-              {/* The order's reference is no word for a customer: an order from a store page is known by its store, its
-                  amount and its number. The earlier route keeps it, where staff may ask for it. */}
-              {!order.escrow && !storeAccess && <Text style={s.text} selectable>
-                {order.id}
-              </Text>}
+              {/* The order's reference is no word for a customer on either route: an order is known by its store, its
+                  amount and its number. */}
               {invoiceDetail && approved?.order.id !== order.id && (
                 <Button label="기존 회차 재조회" disabled={busy}
                   run={() => work(() => readInvoice(order.id), '회차의 현재 상태를 확인할 수 없습니다.')} />
@@ -3807,7 +3804,6 @@ export function CustomerOrders({
                   {!travelPayment && <Button label={reviewDetails ? '견적 확인으로' : '원견적 상세'}
                     run={() => setReviewDetails(!reviewDetails)} />}
                   {(reviewDetails || travelPayment) && <>
-                    <Text style={s.text} selectable>원주문 {approved.order.id}</Text>
                     {approved.order.subscription && <>
                       <Text style={s.text} selectable>청구서 {approved.order.subscription.invoiceRef}</Text>
                       <Text style={s.text}>회차 {approved.order.subscription.cycle} · 약관 {approved.order.subscription.termsVersion}</Text>

@@ -620,7 +620,6 @@ export function TravelHome({back, backLabel, permission, bookingScope}: {
         {cancellationAvailable ? <>
           <Text>이 예약을 취소할 때의 예상 환불액입니다.</Text>
           {cancellation.preview.legs.map(leg => <View key={leg.saleRef}>
-            <Text selectable>원주문 {leg.saleRef}</Text>
             <Text>{leg.kind === 'deposit' ? '예약금' : '잔금'} {leg.refundExpected === undefined ?
               '지급이 확정되지 않아 예상 환불액을 표시할 수 없습니다.' : `예상 환불 ${amount(leg.refundExpected, item.asset, 'refund')}`}</Text>
           </View>)}

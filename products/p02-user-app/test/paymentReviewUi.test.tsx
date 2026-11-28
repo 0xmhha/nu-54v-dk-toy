@@ -1,5 +1,5 @@
 import React from 'react';
-import {AppState, type AppStateStatus} from 'react-native';
+import {AppState, Text, type AppStateStatus} from 'react-native';
 import Renderer from 'react-test-renderer';
 import {readFileSync} from 'node:fs';
 import {resolve as resolvePath} from 'node:path';
@@ -282,6 +282,9 @@ async function press(label: string) {
   await Renderer.act(async () => {(button?.props.run ?? button?.props.onPress)();});
 }
 const screen = () => JSON.stringify(tree?.toJSON());
+// The words a customer reads: the text of every line and button, without test ids and accessibility ids.
+const words = () => (tree?.root.findAllByType(Text) ?? []).map(node => [node.props.children].flat(9)
+  .filter(part => typeof part === 'string' || typeof part === 'number').join('')).join('\n');
 
 beforeEach(() => {
   jest.spyOn(Date, 'now').mockReturnValue(now * 1000);
@@ -724,7 +727,9 @@ test.each(['checking', 'paid'] as const)('T05 reads an earlier deposit checkpoin
   });
   await open({...travelPayment, kind: 'balance'}, balanceSale);
   expect(mockCalls).toEqual(['order.status', 'order.status']);
-  expect(screen()).toContain(balanceSale);
+  // The balance order is on the screen by its state and no longer by its reference.
+  expect(screen()).toContain('원주문 연결 · 견적 요청 전');
+  expect(screen()).not.toContain(balanceSale);
   if (state === 'paid') {
     expect(screen()).toContain('이 원주문의 서명 견적 요청');
     expect(screen()).not.toContain('먼저 다른 주문의 보류된 지급을 확인하세요.');
@@ -732,6 +737,16 @@ test.each(['checking', 'paid'] as const)('T05 reads an earlier deposit checkpoin
     expect(screen()).not.toContain('이 원주문의 서명 견적 요청');
     expect(screen()).toContain('먼저 다른 주문의 보류된 지급을 확인하세요.');
   }
+});
+
+test('the card of an order shows no reference of the order on the route with a registration', async () => {
+  mockJournals.clear();
+  await open();
+  await press(`매장 주문 ${sale}`);
+  expect(words()).toContain('주문이 연결되었습니다. 보드 승인 대기 중입니다.');
+  expect(words()).toContain('이 주문의 결제 내용 검토');
+  expect(words()).not.toContain(sale);
+  expect(words()).not.toMatch(/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/);
 });
 
 test.each([true, false])('W11 pending reopens the original without another approval or submission (branch lookup %s)', async validBranch => {
