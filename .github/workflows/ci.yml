@@ -212,6 +212,17 @@ jobs:
         with:
           distribution: temurin
           java-version: "17.0.17+10"
+          # Keep the Gradle distribution and the plugins fetched below between runs, so a run whose
+          # dependency inputs are unchanged does not ask the plugin repositories again. The key is the
+          # hash of these files and only an exact match is restored. A pull request saves under its own
+          # merge ref, which runs on main cannot read.
+          cache: gradle
+          cache-dependency-path: |
+            pnpm-lock.yaml
+            products/${{ matrix.product }}-*/android/**/*.gradle
+            products/${{ matrix.product }}-*/android/**/*.properties
+            packages/protocol/platform/android/*.gradle
+            scripts/android/*.gradle
       - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
         with:
           python-version: "3.12.12"
