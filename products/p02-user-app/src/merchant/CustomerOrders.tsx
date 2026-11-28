@@ -632,12 +632,19 @@ export function CustomerOrders({
         setEntrancePending(false);
         setPhase('active');
         registration.current = access.id;
-        if (OwnerWallet) OwnerWallet.loadProfile().then(wallet => {
-          if (current()) setBoardAccount(decodeWalletStorage(wallet).verified ?? null);
+        // The baskets the app remembers are those of the board account the phone holds. Another account, or none
+        // after a reset, forgets them before this page takes one back or writes its own down. A wallet that could
+        // not be read says nothing about the account, and they stay.
+        const named = OwnerWallet?.loadProfile().then(wallet => {
+          const account = decodeWalletStorage(wallet).verified;
+          storeVisits?.holder(account);
+          if (current()) setBoardAccount(account ?? null);
         }).catch(() => {});
         // An order with a session of its own is read again; the others keep what the phone last wrote down.
         void refreshOpenOrders(actor).then(rows => { if (current()) setOpenOrders(rows); }).catch(() => {});
         void access.balance().then(value => { if (current()) setBoardBalance(value ?? null); });
+        await named;
+        if (!current()) return;
         if (pending) setBasketOf(access);
         else {
           try {
@@ -1836,7 +1843,7 @@ export function CustomerOrders({
     await keepPayment({...refreshed, quote: privateQuote});
     if (current() && expiresAt > now()) {
       setRentalBoardReview({...next, verified: true, receipt, authority});
-      setMessage('앱에서 원주문, 매장과 금액을 확인한 뒤 보드 SW1로 승인하거나 SW2로 거절하세요.');
+      setMessage('앱에서 매장과 금액을 확인한 뒤 보드 SW1로 승인하거나 SW2로 거절하세요.');
     }
   }
 
@@ -3567,7 +3574,8 @@ export function CustomerOrders({
               <Text accessibilityRole="header" style={s.text}>{busy
                 ? '결제 견적을 확인하고 있습니다'
                 : '같은 견적을 조회하고 있습니다'}</Text>
-              <Text style={s.text} selectable>{point.order ? `개인 주문 · ${point.order}` : `원래 요청 · ${point.key}`}</Text>
+              {/* A request no order answers yet keeps its own key; an order is told by the store named below. */}
+              {!point.order && <Text style={s.text} selectable>{`원래 요청 · ${point.key}`}</Text>}
               {shop && <Text style={s.text}>{shop.identity.branchLabel} · 매장 단말 BLE 중계</Text>}
               {!busy && <Text style={s.text}>발급 여부 미확인</Text>}
             </View>
@@ -3593,12 +3601,12 @@ export function CustomerOrders({
           {order && (
             <View style={s.line}>
               {nearbyPending && <>
-                <Text accessibilityRole="header" style={s.text}>{`${order.id} 지급 결과 확인 중`}</Text>
+                <Text accessibilityRole="header" style={s.text}>{`${orderMoney(order.amount, order.asset, policy, 'charge')} 주문의 지급 결과 확인 중`}</Text>
                 <Text style={s.text}>{`지점 ${nearbyPending.label ?? nearbyPending.branch}`}</Text>
                 <Text style={s.text}>이 원주문의 결합 견적과 네트워크 결과를 조회합니다. 중복 제출은 차단됩니다.</Text>
               </>}
               {nearbyUnpaid && <>
-                <Text accessibilityRole="header" style={s.text}>{`${order.id} 미지급 확인`}</Text>
+                <Text accessibilityRole="header" style={s.text}>{`${orderMoney(order.amount, order.asset, policy, 'charge')} 주문의 미지급 확인`}</Text>
                 <Text style={s.text}>원 견적 미소비와 유효 범위를 확인했습니다.</Text>
                 <Text style={s.text}>지급 0건</Text>
                 {openPayments && <Button variant="secondary" label="내 결제" disabled={busy} run={() => openPayments()} />}
@@ -3700,11 +3708,8 @@ export function CustomerOrders({
                     }
                   />
                 )}
-              {/* The order's reference is no word for a customer: an order from a store page is known by its store, its
-                  amount and its number. The earlier route keeps it, where staff may ask for it. */}
-              {!order.escrow && !storeAccess && <Text style={s.text} selectable>
-                {order.id}
-              </Text>}
+              {/* The order's reference is no word for a customer on either route: an order is known by its store, its
+                  amount and its number. */}
               {invoiceDetail && approved?.order.id !== order.id && (
                 <Button label="기존 회차 재조회" disabled={busy}
                   run={() => work(() => readInvoice(order.id), '회차의 현재 상태를 확인할 수 없습니다.')} />
@@ -3713,7 +3718,6 @@ export function CustomerOrders({
           )}
           {!nearbyPending && !invoiceDetail && (!approved || pendingReadOnly || travelPayment && !visibleReview) && (order || lookupOrder) && (
             <View style={s.line}>
-              {!order && <Text style={s.text} selectable>원주문 {lookupOrder}</Text>}
               <Button label="같은 주문의 지급 결과 확인" disabled={busy}
                 run={() => work(() => readHistoryOrder(order?.id ?? lookupOrder!),
                   '네트워크 응답을 기다립니다. 같은 원주문을 조회하세요.')} />
@@ -3722,7 +3726,7 @@ export function CustomerOrders({
           {approved && !approved.confirmer && visibleReview && !pendingReadOnly && (
             <View style={s.line}>
               <Text style={s.text}>
-                검토한 주문 {approved.order.id} · 금액{' '}
+                검토한 주문 · 금액{' '}
                 {orderMoney(
                   approved.order.amount,
                   approved.order.asset,
@@ -3807,7 +3811,6 @@ export function CustomerOrders({
                   {!travelPayment && <Button label={reviewDetails ? '견적 확인으로' : '원견적 상세'}
                     run={() => setReviewDetails(!reviewDetails)} />}
                   {(reviewDetails || travelPayment) && <>
-                    <Text style={s.text} selectable>원주문 {approved.order.id}</Text>
                     {approved.order.subscription && <>
                       <Text style={s.text} selectable>청구서 {approved.order.subscription.invoiceRef}</Text>
                       <Text style={s.text}>회차 {approved.order.subscription.cycle} · 약관 {approved.order.subscription.termsVersion}</Text>

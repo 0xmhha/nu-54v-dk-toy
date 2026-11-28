@@ -307,7 +307,7 @@ test('W09 opens the sole rental original in common wallet navigation and clears 
     await tap(tree,'대여 보드 반납 상태');
     await Renderer.act(async()=>tree.root.findAllByType(TextInput).find(node=>node.props.accessibilityLabel==='대여 인도 참조')!.props.onChangeText(ref));
     await tap(tree,'같은 대여 상태 조회');
-    await tap(tree,'미결 원거래 '+origin);
+    await tap(tree,'미결 원거래 · 2.00 tUSDC');
     expect(JSON.stringify(tree.toJSON())).toContain('원래 미결 지급');
     expect(JSON.stringify(tree.toJSON())).toContain('2.000000');
     expect(action(tree,'같은 대여 상태 조회')).toBeUndefined();
@@ -328,8 +328,8 @@ test('W09 opens the sole rental original in common wallet navigation and clears 
     await tap(tree,'같은 대여 상태 조회');
     expect(mockRenterExchange).toHaveBeenCalledTimes(beforeExit+1);
     expect(mockRenterExchange.mock.lastCall).toEqual(mockRenterExchange.mock.calls[0]);
-    expect(action(tree,'미결 원거래 '+origin)).toBeDefined();
-    await tap(tree,'미결 원거래 '+origin);
+    expect(action(tree,'미결 원거래 · 2.00 tUSDC')).toBeDefined();
+    await tap(tree,'미결 원거래 · 2.00 tUSDC');
     mockRenterProfile.mockResolvedValue('replaced-renter');
     await Renderer.act(async()=>{jest.advanceTimersByTime(1001);});
     expect(JSON.stringify(tree.toJSON())).not.toContain(origin);
