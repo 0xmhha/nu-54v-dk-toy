@@ -950,9 +950,60 @@ func TestPostgresCustomerAccountProof(t *testing.T) {
 	}
 	// The session of an order is for that order alone, ended or not.
 	command(orderSession, "order.status", shop, fresh(), map[string]string{}, nil, 404)
+	// Another order of the same account at the same store, which the account's checkout session reads, is not found
+	// through it either: the session's own check refuses it, where an order nobody has is refused by the ledger too.
+	if own := command(session, "order.status", shop, firstCart, map[string]string{}, nil, 200)["order"].(map[string]any); own["id"] != firstCart {
+		t.Fatalf("the account's checkout session does not read its other order: %v", own)
+	}
+	command(orderSession, "order.status", shop, firstCart, map[string]string{}, nil, 404)
 	command(orderSession, "catalog.read", shop, shop, map[string]string{"page": "0"}, nil, 404)
 	order(orderSession, 404)
 	cancelHold(orderSession, sale, 404)
+	// An order that ended takes no answer, "받았어요" or a contest. The answer is the payment forwarder's to take,
+	// and the entrance of this test has none, so a second entrance over the same store hands it to the ledger as the
+	// forwarder does after the phone's signature (ledgerAnswers). The store's delivery is on record and its window is
+	// open: nothing but the end of the order stands in the way of either answer.
+	claimable := time.Now().Add(time.Hour).Unix()
+	execute("SET session_replication_role=replica")
+	execute(`INSERT INTO ledger.order_escrow_event(evidence_id,sale_id,kind,due_at,tx_hash,log_index,inclusion_hash,included_at)
+		VALUES(gen_random_uuid(),$1,'delivered',$2,'0x'||repeat('a1',32),0,'0x'||repeat('b2',32),now())`, sale, claimable)
+	execute("SET session_replication_role=origin")
+	answering := h
+	answering.Payment = ledgerAnswers{store: store}
+	answerRoutes := http.NewServeMux()
+	answering.RegisterCustomer(answerRoutes)
+	answerEntrance := httptest.NewServer(answerRoutes)
+	defer answerEntrance.Close()
+	sendAnswer := func(session, object, action string, want int) map[string]any {
+		t.Helper()
+		envelope := map[string]any{"approvalSignature": strings.Repeat("ab", 65), "command": service.Request{Version: 2, Contract: "C3",
+			Operation: "order.answer", RequestID: fresh(), Domain: shop, Object: object, ExpiresAt: time.Now().Unix() + 30, IdempotencyKey: fresh(),
+			Body: map[string]string{"action": action, "claimableAt": strconv.FormatInt(claimable, 10)}}}
+		return call(customer, answerEntrance.URL+"/v2/customer/commerce", map[string]string{"Authorization": "Bearer " + session}, envelope, want)
+	}
+	answered := func() string {
+		t.Helper()
+		var text string
+		if err := admin.QueryRow(ctx, `SELECT concat_ws('/',(SELECT count(*) FROM ledger.escrow_action WHERE sale_id=$1),
+			(SELECT count(*) FROM ledger.escrow_action WHERE sale_id=$1 AND kind IN ('receipt','dispute','withdraw')),
+			(SELECT count(*) FROM ledger.command_receipt WHERE branch_id=$2 AND operation='order_answer'),
+			(SELECT count(*) FROM ledger.order_escrow_event WHERE sale_id=$1),
+			(SELECT settled::text||check_at::text FROM ledger.order_escrow WHERE sale_id=$1),
+			(SELECT state||revision::text FROM ledger.sale WHERE id=$1))`, sale, shop).Scan(&text); err != nil {
+			t.Fatal(err)
+		}
+		return text
+	}
+	atEnd := answered()
+	for _, action := range []string{"receipt", "dispute"} {
+		if got := sendAnswer(orderSession, sale, action, 409); got["error"] != string(service.CheckoutConflict) {
+			t.Fatalf("an order that ended answered %q with %v", action, got)
+		}
+	}
+	sendAnswer(orderSession, firstCart, "receipt", 404) // and none for another order of the account
+	if after := answered(); after != atEnd || !strings.HasPrefix(atEnd, "1/0/0/1/true") {
+		t.Fatalf("a refused answer left a mark on an order that ended: %s, was %s", after, atEnd)
+	}
 	settle("23 hours 59 minutes")
 	command(orderSession, "order.status", shop, sale, map[string]string{}, nil, 200)
 	// A day after the end the session that was there is over, like any session that ended.
@@ -983,6 +1034,33 @@ func TestPostgresCustomerAccountProof(t *testing.T) {
 	execute("SET session_replication_role=origin")
 	command(orderSession, "order.status", shop, sale, map[string]string{}, nil, 404)
 	command(afterEnd, "order.status", shop, sale, map[string]string{}, nil, 404)
+}
+
+// ledgerAnswers is the part of the payment forwarder that an order.answer reaches after the phone's signature was
+// checked against the sealed quote: what it asks of the ledger, and how the ledger's refusal reads to the customer
+// (settlement.Forwarder.Answer; both packages read P1060 as a checkout conflict). The signature check is the
+// settlement package's to test. Nothing else of a forwarder is asked of it.
+type ledgerAnswers struct {
+	PaymentForwarder
+	OrderLocker
+	store *Store
+}
+
+func (a ledgerAnswers) Answer(ctx context.Context, bound service.Bound, signature []byte) (string, error) {
+	req := bound.Request
+	at, err := strconv.ParseInt(req.Body["claimableAt"], 10, 64)
+	if err != nil {
+		return "", service.BadRequest
+	}
+	intent, err := hex.DecodeString(bound.IntentDigest)
+	if err != nil {
+		return "", service.BadRequest
+	}
+	sealed := append(signature, make([]byte, 28)...) // the ledger keeps the signature sealed: its 65 bytes and the seal's 28
+	var result string
+	err = a.store.db.QueryRow(ctx, "SELECT ledger.store_order_answer($1,$2,$3,$4,$5,$6,$7,$8,$9)::text", bound.Tenant, req.Domain, bound.Subject,
+		req.Object, req.IdempotencyKey, intent, req.Body["action"], at, sealed).Scan(&result)
+	return result, domainError(err)
 }
 
 func mustKey(t *testing.T) *ecdsa.PrivateKey {
