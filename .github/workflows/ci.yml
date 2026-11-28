@@ -212,6 +212,22 @@ jobs:
         with:
           distribution: temurin
           java-version: "17.0.17+10"
+          # Keep the plugins and dependencies fetched below between runs, so a run whose dependency inputs
+          # are unchanged does not ask the plugin repositories again. The key is the hash of these files and
+          # only an exact match is restored. A pull request saves under its own merge ref: its later runs
+          # read that copy, runs on main cannot. These files were never checked against a pinned hash; what
+          # changes is that a restored copy comes from an earlier run instead of a fresh download.
+          cache: gradle
+          cache-dependency-path: |
+            pnpm-lock.yaml
+            products/${{ matrix.product }}-*/android/**/*.gradle
+            products/${{ matrix.product }}-*/android/**/*.properties
+            packages/protocol/platform/android/*.gradle
+            scripts/android/*.gradle
+      - name: Drop the restored Gradle distribution
+        # The wrapper compares a distribution with its pinned SHA-256 only when it downloads it and runs an
+        # unpacked copy unchecked. Without the copy, every run downloads the distribution and checks it.
+        run: rm -rf "$HOME/.gradle/wrapper/dists"
       - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
         with:
           python-version: "3.12.12"
