@@ -1,4 +1,4 @@
-import {AppState, Image, TextInput, View, type AppStateStatus} from 'react-native';
+import {AppState, Image, Text, TextInput, View, type AppStateStatus} from 'react-native';
 import Renderer from 'react-test-renderer';
 import {TravelHome} from '../src/travel/TravelHome.tsx';
 
@@ -17,6 +17,7 @@ let mockCancellationPreview: object | undefined;
 let mockCancellationDelay: Promise<void> | undefined;
 let mockBookingCutoff: string | undefined;
 let mockDepositCancellation: 'held'|'cancelling'|'cancelled'|undefined;
+let mockLegs: object[] | undefined;
 const mockBookingExpiry = Math.floor(Date.now() / 1000) + 300;
 const mockReadProfile = jest.fn();
 const mockPrivateTravel = jest.fn<Promise<string>, [string, string, string]>();
@@ -68,6 +69,9 @@ jest.mock('../src/specs/NativeCommerceHttp.ts', () => ({
           mockDepositCancellation = 'cancelling';
           return JSON.stringify({bookingRef:mockBranch});
         }
+        if (mockLegs && travel.operation === 'legs') return JSON.stringify({legs: mockLegs});
+        if (mockLegs && travel.operation === 'reopen') return JSON.stringify({booking: {id: mockBranch, partySize: 1, state: 'held',
+          termsVersion: 1, expiresAt: '2026-12-01T12:00:00Z', cancellation: '예약 조건', asset: mockAsset, deposit: '10000000', balance: '20000000'}});
         if (travel.operation === 'legs') {
           if (mockDepositCancellation) return JSON.stringify({legs: [{
             kind:'deposit', saleRef:mockOriginalDeposit, amount:'10000000', state:'paid', receiptRef:'original-receipt',
@@ -88,6 +92,12 @@ jest.mock('../src/specs/NativeCommerceHttp.ts', () => ({
     },
   },
 }));
+
+// What a customer reads or hears: every line of text and every label a screen reader says.
+const read = (app: Renderer.ReactTestRenderer) => [
+  ...app.root.findAllByType(Text).map(node => [node.props.children].flat(9).filter(part => typeof part === 'string' || typeof part === 'number').join('')),
+  ...app.root.findAll(node => typeof node.type === 'string').flatMap(node => [node.props.accessibilityLabel, node.props.accessibilityHint]).filter(part => typeof part === 'string'),
+].join('\n');
 
 test('shows an owner-scoped estimate without cancelling and discards a stale response', async () => {
   mockCalls.length = 0;
@@ -166,7 +176,8 @@ test('T07 confirms cancellation explicitly and reopens the same deposit after re
     await press('예약 취소 요청 확인');
     expect(mockCalls.filter(value=>value.includes('/cancel/'))).toHaveLength(1);
     expect(text()).toContain('예약금 환불 확인 중');
-    expect(text()).toContain(mockOriginalDeposit);
+    expect(read(app)).toMatch(/^예약금 10\.00 TestUSDC$/m);
+    expect(read(app)).not.toContain(mockOriginalDeposit);
     expect(text()).toContain('original-receipt');
     expect(text()).not.toContain('확정 환불 10.00 TestUSDC');
     await Renderer.act(async()=>app.unmount());
@@ -174,13 +185,55 @@ test('T07 confirms cancellation explicitly and reopens the same deposit after re
     await Renderer.act(async()=>{app=Renderer.create(screen());});
     await press('예약 지급 및 영수증 조회');
     expect(text()).toContain('확정 환불 10.00 TestUSDC');
-    expect(text()).toContain(mockOriginalDeposit);
+    expect(read(app)).toMatch(/^예약금 10\.00 TestUSDC$/m);
+    expect(read(app)).not.toContain(mockOriginalDeposit);
     expect(text()).toContain('original-receipt');
     expect(mockCalls.filter(value=>value.includes('/cancel/'))).toHaveLength(1);
   }finally{
     await Renderer.act(async()=>app?.unmount());
     mockHasEnrollment=mockBookingMode=false;
     mockCancellationPreview=mockDepositCancellation=mockBookingCutoff=undefined;
+    mockReadProfile.mockClear();
+    mockCalls.length=0;
+  }
+});
+
+test('a booking tells its deposit and its balance apart by kind and amount, opens the one asked for and shows no reference of either',async()=>{
+  mockCalls.length=0;
+  mockHasEnrollment=mockBookingMode=true;
+  mockDepositCancellation='held';
+  const receipt='7d0b1c0e-3f0a-4c58-9a51-0c6d2f4b8e11';
+  mockLegs=[
+    {kind:'deposit',saleRef:mockOriginalDeposit,amount:'10000000',state:'paid',receiptRef:receipt,refunded:'0',refundExpected:'10000000',refundState:'not-due'},
+    {kind:'balance',saleRef:'9ac32a03-f6d0-40f3-aad7-c898de201e06',amount:'20000000',state:'issued',refunded:'0',refundState:'waiting-payment'},
+  ];
+  let app!:Renderer.ReactTestRenderer;
+  const buttons=(label:string)=>app.root.findAll(node=>typeof node.type==='string'&&node.props.accessibilityLabel===label&&
+    node.props.accessibilityRole==='button');
+  const press=async(label:string)=>{
+    const button=app.root.findAll(node=>node.props.accessibilityLabel===label&&typeof node.props.onPress==='function')[0];
+    await Renderer.act(async()=>button.props.onPress());
+  };
+  try{
+    await Renderer.act(async()=>{app=Renderer.create(<TravelHome back={()=>{}} permission={async()=>false}
+      bookingScope={{branch:mockBranch,customer:mockBranch,tenant:mockBranch}}/>);});
+    await press('예약 지급 및 영수증 조회');
+    // Each payment keeps its own lines under its kind and amount: the deposit its receipt, the balance its open state.
+    expect(read(app)).toContain(`예약금 10.00 TestUSDC\n지급 확정\n`);
+    expect(read(app)).toContain(`원 지급 영수증 ${receipt}\n`);
+    expect(read(app)).toContain('잔금 20.00 TestUSDC\n견적 발행 · 지급 미확정\n');
+    // Left on purpose: the booking's own reference and the receipt number. No order reference is among them.
+    expect(read(app).match(/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/g)).toEqual([mockBranch,receipt]);
+    expect(buttons('예약금 결제 검토')).toHaveLength(0);
+    expect(buttons('잔금 결제 검토')).toHaveLength(1);
+    await press('잔금 결제 검토');
+    expect(read(app)).toContain('잔금 지급 검토');
+    expect(read(app)).toContain('이번 잔금 20.00 TestUSDC');
+    expect(read(app)).not.toContain('예약금 지급 검토');
+  }finally{
+    await Renderer.act(async()=>app?.unmount());
+    mockHasEnrollment=mockBookingMode=false;
+    mockLegs=mockDepositCancellation=undefined;
     mockReadProfile.mockClear();
     mockCalls.length=0;
   }

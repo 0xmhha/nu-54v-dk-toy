@@ -638,9 +638,9 @@ export function TravelHome({back, backLabel, permission, bookingScope}: {
         onPress={() => {run(() => previewCancellation(item), '이 예약의 예상 환불액을 확인할 수 없습니다.');}} />)}
       <Action label="예약 지급 및 영수증 조회" disabled={busy}
         onPress={() => {run(async () => { await refreshLegs(item); }, '예약 지급 상태를 확인할 수 없습니다.');}} />
+      {/* A booking has one deposit and one balance at most: each payment is told by its kind and its amount. */}
       {entries?.map(leg => <View key={leg.saleRef} style={styles.item}>
         <Text>{leg.kind === 'deposit' ? '예약금' : '잔금'} {amount(leg.amount, item.asset)}</Text>
-        <Text selectable>원주문 {leg.saleRef}</Text>
         <Text>{leg.state === 'paid' ? '지급 확정' : leg.state === 'closed' ? '지급 종료' :
           leg.state === 'preview' ? '견적 요청 전' : leg.state === 'issued' ? '견적 발행 · 지급 미확정' : '지급 확인 중'}</Text>
         {!!leg.lastObservedAt && <Text>마지막 조회 {new Date(leg.lastObservedAt).toLocaleString()}</Text>}
