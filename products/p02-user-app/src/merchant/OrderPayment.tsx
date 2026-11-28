@@ -9,7 +9,7 @@ import {PaidMark} from './Motion.tsx';
 // States of an order paid with the owner's board into the escrow. CustomerOrders decides the state;
 // this file only draws it, so the fixture demo and the tests show the same screens.
 
-export type OrderBlock = 'no-board' | 'wrong-account' | 'unsupported' | 'answered' | 'board-unready' | 'over-limit' | 'over-daily' | 'pin-wait' | 'token' | 'balance' | 'expired' | 'key-lost';
+export type OrderBlock = 'no-board' | 'wrong-account' | 'unsupported' | 'answered' | 'board-unready' | 'over-limit' | 'over-daily' | 'pin-wait' | 'token' | 'balance' | 'expired' | 'key-lost' | 'clock';
 export type OrderBoard = {perPayment: string; left: string; balance?: string};
 export type OrderPaymentView = {store: string; amount: string} & (
   | {kind: 'confirm'; deadline?: number; spent?: boolean; items: {label: string; amount: string}[]; block?: OrderBlock; pinWait?: number;
@@ -28,6 +28,12 @@ export type OrderPaymentActions = {
   openBoard: () => void; check: () => void; resend: () => void; close: () => void; startNew: () => void;
 };
 
+/**
+ * The store's quote was issued at a time this phone's clock has not reached, by more than the phone waits for
+ * (quoteClock.ts): the phone's clock looks wrong. Said in place of the payment review, which is not opened.
+ */
+export const phoneClockOff = '휴대전화 시각이 맞지 않는 것 같으니, 휴대전화 설정에서 날짜와 시간을 자동으로 맞춘 뒤 결제 내용을 다시 받으세요.';
+
 const blocks: Record<OrderBlock, {title: string; detail: string; next?: [string, 'openBoard' | 'again' | 'findBoard']}> = {
   'no-board': {title: '연결된 보드가 없습니다', detail: '이 휴대전화에 내 보드를 연결하면 결제할 수 있습니다.', next: ['보드 연결하기', 'openBoard']},
   'wrong-account': {title: '내 보드 계정의 주문이 아닙니다', detail: '이 주문은 다른 계정으로 만들어졌습니다. 키오스크에서 주문을 취소하고 다시 시작하세요.'},
@@ -41,6 +47,7 @@ const blocks: Record<OrderBlock, {title: string; detail: string; next?: [string,
   balance: {title: '보드 계정의 잔액이 부족합니다', detail: '원래 지갑에서 보드 계정으로 입금하거나 키오스크에서 주문을 줄여 주세요.', next: ['보드 계정 보기', 'openBoard']},
   expired: {title: '결제 기한이 지났습니다', detail: '빠져나간 돈은 없습니다. 새 결제 내용이 있는지 확인하고, 없으면 키오스크에서 새로 주문하세요.', next: ['결제 내용 다시 받기', 'again']},
   'key-lost': {title: '이 휴대전화의 주문 확인 키를 찾을 수 없습니다', detail: '끝나지 않은 주문이 이전 키에 묶여 있어 새 키를 만들지 않았습니다. 매장이나 운영자에게 문의하세요.'},
+  clock: {title: '휴대전화 시각을 확인해 주세요', detail: phoneClockOff, next: ['결제 내용 다시 받기', 'again']},
 };
 const stops: Record<Extract<OrderPaymentView, {kind: 'stopped'}>['reason'], [string, string]> = {
   refused: ['보드에서 거절했습니다', '빠져나간 돈은 없습니다. 다시 결제하려면 새 결제 내용을 받으세요.'],
