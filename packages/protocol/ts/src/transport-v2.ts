@@ -18,7 +18,8 @@ const ROLES = {
   payment: ["terminal", "board"],
   nearby: ["customer", "terminal"],
 } as const;
-const COMMANDS = ["manage", "pay.prepare", "status", "nearby.submit", "reply", "approval.progress", "rental.review"] as const;
+// `clock` (8): the owner tells a board that was without power the time (v2/transport.md, "The `clock` command").
+const COMMANDS = ["manage", "pay.prepare", "status", "nearby.submit", "reply", "approval.progress", "rental.review", "clock"] as const;
 export type V2Command = typeof COMMANDS[number];
 export interface V2Request {
   command: V2Command;
@@ -60,6 +61,60 @@ export function readPaymentReview(request: Uint8Array, reply: Uint8Array): "read
   return reply[33] === 1 ? "ready" : "refused";
 }
 
+/** The operation byte of a `clock` request and of its reply. */
+export const V2_CLOCK_OP = 0x81;
+/** Seconds the owner gives a `clock` request to run: `expires = time + 90`. The board takes at most 95. */
+export const V2_CLOCK_SECONDS = 90n;
+const CLOCK_REQUEST_SIZE = 9;
+const CLOCK_REPLY_SIZE = 30;
+const CLOCK_RESULTS = ["moved", "not-forward", "past-end", "late", "button"] as const;
+/**
+ * What the board did with the time, results 1 to 5 on the wire. `moved`: it took the time. `not-forward`: it is at
+ * that time or past it, or the time is less than 3 seconds ahead and inside its interval. `past-end`: the time is at
+ * or after the end of the operator's grant. `late`: the request came too late in its session. `button`: the move is
+ * more than the phone may make by itself, and the board now waits for SW1. All but `moved` change nothing.
+ */
+export type V2ClockResult = typeof CLOCK_RESULTS[number];
+export interface V2ClockReply {
+  result: V2ClockResult;
+  /** The board's earliest and latest possible time and the end of the grant, at the moment it answered. */
+  earliest: bigint;
+  latest: bigint;
+  grantEnd: bigint;
+  /** How often the owner's time opened a later day under this grant; stops at its maximum. */
+  laterDays: number;
+}
+
+/** The body of a `clock` request: the operation and the sender's time in whole seconds, nine bytes. */
+export function encodeClock(time: bigint): Uint8Array {
+  if (typeof time !== "bigint" || time <= 0n || time > MAX_TIME - V2_CLOCK_SECONDS) throw new Error("invalid clock time");
+  const body = new Uint8Array(CLOCK_REQUEST_SIZE);
+  body[0] = V2_CLOCK_OP;
+  view(body).setBigUint64(1, time);
+  return body;
+}
+
+/** A `clock` request as the owner sends it: the time it just read, and an expiry 90 seconds after that time. */
+export function clockRequest(time: bigint, id: Uint8Array): V2Request {
+  return { command: "clock", id, expires: time + V2_CLOCK_SECONDS, payload: encodeClock(time) };
+}
+
+/** Reads the 30-byte answer to a `clock` request. Every result is an answer; none of them is an error. */
+export function readClock(reply: Uint8Array): V2ClockReply {
+  const result = CLOCK_RESULTS[reply[1] - 1];
+  if (reply.length !== CLOCK_REPLY_SIZE || reply[0] !== V2_CLOCK_OP || !result) throw new Error("CLOCK_REPLY");
+  const data = view(reply);
+  return { result, earliest: data.getBigUint64(2), latest: data.getBigUint64(10), grantEnd: data.getBigUint64(18), laterDays: data.getUint32(26) };
+}
+
+/**
+ * Whether the board is at the time the owner sent, or past it: `moved`, or `not-forward` with an earliest possible
+ * time not more than 2 seconds below that time. This is the one use the owner may make of the board's times.
+ */
+export function clockSettled(time: bigint, reply: V2ClockReply): boolean {
+  return reply.result === "moved" || (reply.result === "not-forward" && reply.earliest + 2n >= time);
+}
+
 const FRAME = 22;
 const HEADER = 25;
 const CHUNK = 192;
@@ -85,7 +140,7 @@ function allowed(profile: V2Profile, role: V2Role, command: V2Command): boolean 
     (profile === "payment" && command === "rental.review");
   if (role !== initiator) return false;
   if (command === "status") return true;
-  if (profile === "management") return command === "manage" || command === "pay.prepare";
+  if (profile === "management") return command === "manage" || command === "pay.prepare" || command === "clock";
   if (profile === "payment") return command === "pay.prepare";
   return command === "nearby.submit";
 }
@@ -123,7 +178,9 @@ export class V2Journal {
       return "resume";
     }
     if (this.records.size >= this.capacity) throw new Error("request journal full");
-    this.records.set(key, { digest, retainUntil: request.expires + MAX_TTL });
+    // A `clock` request may end any time ahead. Its record is kept no longer than any other request's can be.
+    const retainUntil = request.expires + MAX_TTL;
+    this.records.set(key, { digest, retainUntil: request.command === "clock" && retainUntil - now > 2n * MAX_TTL ? now + 2n * MAX_TTL : retainUntil });
     return "new";
   }
 }
@@ -234,7 +291,8 @@ export class V2Link {
       return this.fail("invalid request or authenticated role");
     }
     const expires = view(body).getBigUint64(17);
-    if (now < 0n || expires <= now || expires - now > MAX_TTL) return this.fail("invalid request expiry");
+    // `clock` comes from a peer whose clock is ahead of a board that was without power: no upper bound for it.
+    if (now < 0n || expires <= now || (command !== "clock" && expires - now > MAX_TTL)) return this.fail("invalid request expiry");
     const request = { command, id, expires, payload: body.slice(HEADER) };
     let disposition: V2Result["disposition"];
     try {
