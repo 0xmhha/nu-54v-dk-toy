@@ -56,7 +56,7 @@ The owner's side must:
 - treat result 1 as done, and result 2 as done when the board's earliest possible time in the answer is not more than 2 seconds below the time it sent;
 - on result 5 show "press the button on the board" (SW1), send nothing while the board waits, and afterwards open a new session and send its time again: 1 or 2 is done, 5 again means the button did not come in time;
 - on result 4 open a new session once and send first; a second 4 means the board's limit is shorter than the handshake takes, which is a matter of the board's build;
-- open a new session once when the link closes after the answer: the certificate was not valid at the board's new time, and may be now.
+- open a new session once when the board has ended the session after its answer: the certificate was not valid at the board's new time, and may be now. The owner's side learns of it when the board refuses the first write after the answer (below). That request reached no session, so in the new session it sends the time first and then the same request.
 
 The owner's side must not:
 
@@ -64,6 +64,13 @@ The owner's side must not:
 - send `clock` again later in the session, after another request, or while the board waits for any button (an order, a return, a reset, a registration, or the wait of result 5);
 - send it during a registration or the recovery window, or to a board without an owner: the link closes without an answer;
 - take the board's times or the day count of the answer for a clock of its own, or decide anything by them beyond the check of result 2 above.
+
+What the owner's side can observe. The board's firmware ends a session by dropping its TLS state. It keeps the Bluetooth connection, sends no TLS alert and no other byte, and a connection without a session stays up. Where this section says that the board closes the link, the owner's side therefore sees nothing at that moment. It sees it later, in one of two ways: its next Bluetooth write is answered with an error, because the bytes of a TLS record start no session; or no reply comes. So the owner's side:
+
+- gives a `clock` request a few seconds to be answered and takes silence for no answer; it then opens a new session and goes on without the command;
+- waits out the whole request after result 5 before it asks again, because SW1, SW2 and the end of the wait look the same from outside, and a write to find out would end the wait;
+- asks again, as in the last "must" above, only for a write the board refused. A write that failed because the Bluetooth connection was lost says nothing about whether the board got the bytes, and is not repeated;
+- lets its own Bluetooth let go of a connection before it opens the next one to the same board.
 
 ## Owner payment review
 
