@@ -2,9 +2,10 @@ import {inputPlaceholder} from '../ui/theme.ts';
 import {useCallback,useLayoutEffect,useRef,useState} from 'react';
 import {Pressable,Text,TextInput,View} from 'react-native';
 import {sha256} from '@noble/hashes/sha256';
-import {bytesToHex,utf8Encode} from '@nu54/protocol';
+import {bytesToHex,paymentProfile,utf8Encode,type CommercePaymentProfile} from '@nu54/protocol';
 import {RentalOriginalOrderDetail,type RentalOriginalPayment} from '../merchant/RentalOriginalOrderDetail.tsx';
 import Http from '../specs/NativeCommerceHttp.ts';
+import {orderMoney,tokenText} from './tokens.ts';
 
 const assignmentRef=/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
 const accountRef=/^0x[0-9a-f]{40}$/;
@@ -71,6 +72,11 @@ function verifiedReturn(raw:string, expected:string, account:string):VerifiedRet
   return validated();
 }
 
+/** The payment terms of the registration this status was read with, when it carries any. */
+function registeredStore(raw:string) {
+  try{return paymentProfile(raw);}catch{return undefined;}
+}
+
 export function RenterReturnStatus({language,active,detailVisible=false,navigateOriginal}:{
   language:'ko'|'en';active:boolean;detailVisible?:boolean;navigateOriginal?:(detail:boolean)=>void;
 }) {
@@ -79,6 +85,7 @@ export function RenterReturnStatus({language,active,detailVisible=false,navigate
   const [account,setAccount]=useState('');
   const [openOrigin,setOpenOrigin]=useState<string>();
   const [status,setStatus]=useState<VerifiedReturn>();
+  const [store,setStore]=useState<CommercePaymentProfile>();
   const [busy,setBusy]=useState(false);
   const [failed,setFailed]=useState(false);
   const revision=useRef(0);
@@ -86,7 +93,7 @@ export function RenterReturnStatus({language,active,detailVisible=false,navigate
   const invalidate=useCallback(()=>{revision.current++;},[]);
   const clearIdentity=useCallback(()=>{
     invalidate();
-    setStatus(undefined);setOpenOrigin(undefined);setAssignment('');setAccount('');setBusy(false);setFailed(false);
+    setStatus(undefined);setStore(undefined);setOpenOrigin(undefined);setAssignment('');setAccount('');setBusy(false);setFailed(false);
   },[invalidate]);
 
   useLayoutEffect(()=>{
@@ -164,7 +171,7 @@ export function RenterReturnStatus({language,active,detailVisible=false,navigate
       if(await Http.loadProfile('customer')!==raw)throw Error('RETURN_PROFILE_CHANGED');
       const verified=verifiedReturn(reply,expected,confirmed);
       if(revision.current===now){
-        setStatus(verified);setAccount('');
+        setStatus(verified);setStore(registeredStore(raw));setAccount('');
         if(origin&&verified.settlement==='verified'&&verified.pendingOrders?.some(order=>order.origin===origin)){
           setOpenOrigin(origin);
           navigateOriginal?.(true);
@@ -199,6 +206,12 @@ export function RenterReturnStatus({language,active,detailVisible=false,navigate
         setOpenOrigin(undefined);navigateOriginal?.(false);
       })}/>;
   }
+  // A pending payment is told by its amount, never by its reference. The store sends no time, so several are numbered in the order it lists them.
+  // Only the registered store's token is known to be won; any other token keeps the symbol it was listed with.
+  const listed=status?.settlement==='verified'&&typeof status.tokenDecimals==='number'&&status.tokenSymbol?
+    {symbol:status.tokenSymbol,decimals:status.tokenDecimals}:undefined;
+  const money=(order:RentalOriginalPayment)=>store?.asset===order.asset?orderMoney(order.amount,order.asset,store,'charge',language):
+    listed?tokenText(order.amount,listed,language)+' '+listed.symbol:order.amount+t(' (최소 단위)',' (base units)');
   return <View style={{gap:8}}>
     <TextInput placeholderTextColor={inputPlaceholder} accessibilityLabel={t('대여 인도 참조','Rental handover reference')} value={assignment}
       onChangeText={next=>{clear();setAssignment(next);}} autoCapitalize="none" autoCorrect={false} maxLength={36}
@@ -234,8 +247,8 @@ export function RenterReturnStatus({language,active,detailVisible=false,navigate
       <Text>{t('이 대여의 기한을 확인할 수 있는 유효한 증거가 없습니다. 대여 담당자에게 이 기기와 대여 세대의 패스키 사용기한을 확인하세요.',
         'Current evidence does not establish this rental passkey’s validity. Ask the rental operator to verify the passkey validity for this device and rental generation.')}</Text>
     </>}
-    {linked.map(order=><View key={order.origin}>
-      {button(t('미결 원거래 '+order.origin,'Open original pending payment '+order.origin),active&&!busy,()=>{void read(false,order.origin);})}
+    {linked.map((order,index)=><View key={order.origin}>
+      {button(t('미결 원거래','Open original pending payment')+(linked.length>1?' '+(index+1):'')+' · '+money(order),active&&!busy,()=>{void read(false,order.origin);})}
     </View>)}
     {status?.settlement==='verified'?
       (status.pendingPayments===linked.length&&linked.length>0?null:<Text>{status.pendingPayments===0?

@@ -1,6 +1,9 @@
 import {useState} from 'react';
+import {Text} from 'react-native';
 import Renderer from 'react-test-renderer';
+import {namedTokenAbiSha256} from '@nu54/protocol';
 import {RenterReturnStatus} from '../src/wallet/RenterReturnStatus.tsx';
+import {policy} from './fixtures/order';
 
 const mockLoad=jest.fn();
 const mockExchange=jest.fn();
@@ -15,6 +18,12 @@ function field(tree:Renderer.ReactTestRenderer,label:string) {
   return tree.root.findAll(node=>node.props.accessibilityLabel===label)[0];
 }
 const visible=(tree:Renderer.ReactTestRenderer)=>JSON.stringify(tree.toJSON());
+// What a customer reads or hears: every line of text and every label a screen reader says. What the customer typed stays in its field.
+const read=(tree:Renderer.ReactTestRenderer)=>[
+  ...tree.root.findAllByType(Text).map(node=>[node.props.children].flat(9).filter(part=>typeof part==='string'||typeof part==='number').join('')),
+  ...tree.root.findAll(node=>typeof node.type==='string').flatMap(node=>[node.props.accessibilityLabel,node.props.accessibilityHint]).filter(part=>typeof part==='string'),
+].join('\n');
+const uuidShaped=/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/;
 
 test('W12 accepts the exact handover, then rereads only the original scope',async()=>{
   mockLoad.mockResolvedValue('enrolled-customer');
@@ -140,7 +149,7 @@ test.each([true,false])('W12 routes to one original payment with trusted token m
   const metadata=hasMetadata?{tokenDecimals:6,tokenSymbol:'tUSDC'}:{};
   mockExchange.mockReset().mockResolvedValue(JSON.stringify({...verified,pendingOrders:[linked],...metadata}));
   let tree!:Renderer.ReactTestRenderer;
-  const label='Open original pending payment '+origin;
+  const label='Open original pending payment · '+(hasMetadata?'0.00 tUSDC':'20 (base units)');
   function Navigate(){
     const [detail,setDetail]=useState(false);
     return <RenterReturnStatus language="en" active detailVisible={detail} navigateOriginal={setDetail}/>;
@@ -162,6 +171,42 @@ test.each([true,false])('W12 routes to one original payment with trusted token m
     await Renderer.act(async()=>field(tree,label).props.onPress());
     expect(visible(tree)).not.toContain('Original pending payment');
     expect(visible(tree)).toContain('Links to the original pending payments are awaiting verification.');
+  }finally{await Renderer.act(async()=>tree?.unmount());}
+});
+
+test('W12 numbers two pending payments of one amount, opens the one pressed and shows no reference of either',async()=>{
+  // The registered store's token is won with two decimals: an amount is shown in whole won, as on every order screen.
+  const store={...policy,abiSha256:namedTokenAbiSha256,token:{name:'NU54 Test KRW',symbol:'tKRW',label:'tKRW',decimals:2}};
+  const first={origin:'159cd798-ab43-4ee1-919a-6b7526d590a8',amount:'1100000',asset:store.asset};
+  const second={origin:'159cd798-ab43-4ee1-919a-6b7526d590a9',amount:'1099901',asset:store.asset};
+  mockLoad.mockReset().mockResolvedValue(JSON.stringify({payment:store}));
+  mockExchange.mockReset().mockResolvedValue(JSON.stringify({...JSON.parse(response()),settlement:'verified',
+    pendingCount:2,pendingPayments:2,pendingLimits:0,basisAt:new Date(Date.now()-1000).toISOString(),
+    basisUntil:new Date(Date.now()+5000).toISOString(),pendingOrders:[first,second],tokenDecimals:2,tokenSymbol:'tKRW'}));
+  let tree!:Renderer.ReactTestRenderer;
+  function Navigate(){
+    const [detail,setDetail]=useState(false);
+    return <RenterReturnStatus language="ko" active detailVisible={detail} navigateOriginal={setDetail}/>;
+  }
+  const buttons=(label:string)=>tree.root.findAll(node=>typeof node.type==='string'&&node.props.accessibilityLabel===label&&
+    node.props.accessibilityRole==='button');
+  try{
+    await Renderer.act(async()=>{tree=Renderer.create(<Navigate/>);});
+    await Renderer.act(async()=>field(tree,'대여 인도 참조').props.onChangeText(ref));
+    await Renderer.act(async()=>field(tree,'같은 대여 상태 조회').props.onPress());
+    expect(buttons('미결 원거래 1 · 11,000원')).toHaveLength(1);
+    expect(buttons('미결 원거래 2 · 11,000원')).toHaveLength(1);
+    expect(read(tree)).toContain('미결 원거래 1 · 11,000원\n미결 원거래 2 · 11,000원');
+    expect(read(tree)).not.toMatch(uuidShaped);
+    await Renderer.act(async()=>field(tree,'미결 원거래 2 · 11,000원').props.onPress());
+    expect(read(tree)).toContain('원래 미결 지급');
+    expect(read(tree)).toContain('금액 (최소 단위) · '+second.amount);
+    expect(read(tree)).not.toContain(first.amount);
+    expect(read(tree)).not.toMatch(uuidShaped);
+    await Renderer.act(async()=>field(tree,'대여 반납 상태로 돌아가기').props.onPress());
+    await Renderer.act(async()=>field(tree,'미결 원거래 1 · 11,000원').props.onPress());
+    expect(read(tree)).toContain('금액 (최소 단위) · '+first.amount);
+    expect(read(tree)).not.toContain(second.amount);
   }finally{await Renderer.act(async()=>tree?.unmount());}
 });
 
