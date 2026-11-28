@@ -1843,7 +1843,7 @@ export function CustomerOrders({
     await keepPayment({...refreshed, quote: privateQuote});
     if (current() && expiresAt > now()) {
       setRentalBoardReview({...next, verified: true, receipt, authority});
-      setMessage('앱에서 원주문, 매장과 금액을 확인한 뒤 보드 SW1로 승인하거나 SW2로 거절하세요.');
+      setMessage('앱에서 매장과 금액을 확인한 뒤 보드 SW1로 승인하거나 SW2로 거절하세요.');
     }
   }
 

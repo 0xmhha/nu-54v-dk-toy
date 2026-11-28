@@ -198,20 +198,22 @@ export function RenterReturnStatus({language,active,detailVisible=false,navigate
     if(detailVisible&&(!original||!active))navigateOriginal?.(false);
     if(!detailVisible&&openOrigin)setOpenOrigin(undefined);
   },[active,detailVisible,navigateOriginal,openOrigin,original]);
-  if(detailVisible && original && status?.settlement==='verified'){
-    const token=typeof status.tokenDecimals==='number'&&status.tokenSymbol?
-      {decimals:status.tokenDecimals,symbol:status.tokenSymbol}:undefined;
-    return <RentalOriginalOrderDetail order={original} language={language} token={token}
-      back={button(t('대여 반납 상태로 돌아가기','Back to rental status'),active,()=>{
-        setOpenOrigin(undefined);navigateOriginal?.(false);
-      })}/>;
-  }
   // A pending payment is told by its amount, never by its reference. The store sends no time, so several are numbered in the order it lists them.
   // Only the registered store's token is known to be won; any other token keeps the symbol it was listed with.
   const listed=status?.settlement==='verified'&&typeof status.tokenDecimals==='number'&&status.tokenSymbol?
     {symbol:status.tokenSymbol,decimals:status.tokenDecimals}:undefined;
   const money=(order:RentalOriginalPayment)=>store?.asset===order.asset?orderMoney(order.amount,order.asset,store,'charge',language):
     listed?tokenText(order.amount,listed,language)+' '+listed.symbol:order.amount+t(' (최소 단위)',' (base units)');
+  if(detailVisible && original && status?.settlement==='verified'){
+    const token=typeof status.tokenDecimals==='number'&&status.tokenSymbol?
+      {decimals:status.tokenDecimals,symbol:status.tokenSymbol}:undefined;
+    // The registered store's token is won: the detail says the same whole amount as the button that opened it.
+    return <RentalOriginalOrderDetail order={original} language={language} token={token}
+      shown={store?.asset===original.asset?money(original):undefined}
+      back={button(t('대여 반납 상태로 돌아가기','Back to rental status'),active,()=>{
+        setOpenOrigin(undefined);navigateOriginal?.(false);
+      })}/>;
+  }
   return <View style={{gap:8}}>
     <TextInput placeholderTextColor={inputPlaceholder} accessibilityLabel={t('대여 인도 참조','Rental handover reference')} value={assignment}
       onChangeText={next=>{clear();setAssignment(next);}} autoCapitalize="none" autoCorrect={false} maxLength={36}

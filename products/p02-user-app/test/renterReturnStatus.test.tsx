@@ -174,15 +174,16 @@ test.each([true,false])('W12 routes to one original payment with trusted token m
   }finally{await Renderer.act(async()=>tree?.unmount());}
 });
 
-test('W12 numbers two pending payments of one amount, opens the one pressed and shows no reference of either',async()=>{
+test('W12 numbers pending payments, two of them of one amount, opens the one pressed and shows no reference of any',async()=>{
   // The registered store's token is won with two decimals: an amount is shown in whole won, as on every order screen.
   const store={...policy,abiSha256:namedTokenAbiSha256,token:{name:'NU54 Test KRW',symbol:'tKRW',label:'tKRW',decimals:2}};
   const first={origin:'159cd798-ab43-4ee1-919a-6b7526d590a8',amount:'1100000',asset:store.asset};
   const second={origin:'159cd798-ab43-4ee1-919a-6b7526d590a9',amount:'1099901',asset:store.asset};
+  const third={origin:'159cd798-ab43-4ee1-919a-6b7526d590aa',amount:'550000',asset:store.asset};
   mockLoad.mockReset().mockResolvedValue(JSON.stringify({payment:store}));
   mockExchange.mockReset().mockResolvedValue(JSON.stringify({...JSON.parse(response()),settlement:'verified',
-    pendingCount:2,pendingPayments:2,pendingLimits:0,basisAt:new Date(Date.now()-1000).toISOString(),
-    basisUntil:new Date(Date.now()+5000).toISOString(),pendingOrders:[first,second],tokenDecimals:2,tokenSymbol:'tKRW'}));
+    pendingCount:3,pendingPayments:3,pendingLimits:0,basisAt:new Date(Date.now()-1000).toISOString(),
+    basisUntil:new Date(Date.now()+5000).toISOString(),pendingOrders:[first,second,third],tokenDecimals:2,tokenSymbol:'tKRW'}));
   let tree!:Renderer.ReactTestRenderer;
   function Navigate(){
     const [detail,setDetail]=useState(false);
@@ -196,17 +197,23 @@ test('W12 numbers two pending payments of one amount, opens the one pressed and 
     await Renderer.act(async()=>field(tree,'같은 대여 상태 조회').props.onPress());
     expect(buttons('미결 원거래 1 · 11,000원')).toHaveLength(1);
     expect(buttons('미결 원거래 2 · 11,000원')).toHaveLength(1);
-    expect(read(tree)).toContain('미결 원거래 1 · 11,000원\n미결 원거래 2 · 11,000원');
+    expect(read(tree)).toContain('미결 원거래 1 · 11,000원\n미결 원거래 2 · 11,000원\n미결 원거래 3 · 5,500원');
     expect(read(tree)).not.toMatch(uuidShaped);
     await Renderer.act(async()=>field(tree,'미결 원거래 2 · 11,000원').props.onPress());
     expect(read(tree)).toContain('원래 미결 지급');
-    expect(read(tree)).toContain('금액 (최소 단위) · '+second.amount);
-    expect(read(tree)).not.toContain(first.amount);
+    // The detail says the amount the button said: whole won, a charge rounded up, and no base units beside it.
+    expect(read(tree)).toContain('금액 · 11,000원');
+    expect(read(tree)).not.toContain('최소 단위');
+    expect(read(tree)).not.toContain(second.amount);
     expect(read(tree)).not.toMatch(uuidShaped);
     await Renderer.act(async()=>field(tree,'대여 반납 상태로 돌아가기').props.onPress());
+    await Renderer.act(async()=>field(tree,'미결 원거래 3 · 5,500원').props.onPress());
+    expect(read(tree)).toContain('금액 · 5,500원');
+    expect(read(tree)).not.toContain('11,000원');
+    await Renderer.act(async()=>field(tree,'대여 반납 상태로 돌아가기').props.onPress());
     await Renderer.act(async()=>field(tree,'미결 원거래 1 · 11,000원').props.onPress());
-    expect(read(tree)).toContain('금액 (최소 단위) · '+first.amount);
-    expect(read(tree)).not.toContain(second.amount);
+    expect(read(tree)).toContain('금액 · 11,000원');
+    expect(read(tree)).not.toContain('5,500원');
   }finally{await Renderer.act(async()=>tree?.unmount());}
 });
 
@@ -223,6 +230,8 @@ test('W12 rejects an original amount above uint256 without exposing a link',asyn
     await Renderer.act(async()=>field(tree,'Check this rental').props.onPress());
     expect(visible(tree)).toContain('This rental status could not be verified.');
     expect(visible(tree)).not.toContain(origin);
+    // The reference is on no screen since payments are named by amount, so the link itself is looked for.
+    expect(visible(tree)).not.toContain('Open original pending payment');
   }finally{await Renderer.act(async()=>tree?.unmount());}
 });
 
