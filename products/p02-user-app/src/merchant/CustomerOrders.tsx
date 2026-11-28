@@ -632,12 +632,19 @@ export function CustomerOrders({
         setEntrancePending(false);
         setPhase('active');
         registration.current = access.id;
-        if (OwnerWallet) OwnerWallet.loadProfile().then(wallet => {
-          if (current()) setBoardAccount(decodeWalletStorage(wallet).verified ?? null);
+        // The baskets the app remembers are those of the board account the phone holds. Another account, or none
+        // after a reset, forgets them before this page takes one back or writes its own down. A wallet that could
+        // not be read says nothing about the account, and they stay.
+        const named = OwnerWallet?.loadProfile().then(wallet => {
+          const account = decodeWalletStorage(wallet).verified;
+          storeVisits?.holder(account);
+          if (current()) setBoardAccount(account ?? null);
         }).catch(() => {});
         // An order with a session of its own is read again; the others keep what the phone last wrote down.
         void refreshOpenOrders(actor).then(rows => { if (current()) setOpenOrders(rows); }).catch(() => {});
         void access.balance().then(value => { if (current()) setBoardBalance(value ?? null); });
+        await named;
+        if (!current()) return;
         if (pending) setBasketOf(access);
         else {
           try {

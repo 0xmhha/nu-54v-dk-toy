@@ -9,6 +9,13 @@ import type {CommerceSelection} from '@nu54/protocol';
 
 export type StoreVisit = {basket?: CommerceSelection; checkout: boolean};
 export type StoreVisits = {
+  /**
+   * Says whose visits these are: the board account the phone holds now, or undefined while it holds none. What was
+   * left under another account, another generation of it, or an account that was reset since is forgotten. What was
+   * left before the phone held any account stays: the customer who connects a board on the way to an order is the
+   * same one.
+   */
+  holder(account: {address: string; generation: number} | undefined): void;
   /** Writes down what the page of `branch` holds now. An empty visit is forgotten. */
   keep(branch: string, visit: StoreVisit): void;
   /** The basket left at `branch`, as it was: its rows are those of the menu read then, to be read against the menu now. */
@@ -21,7 +28,13 @@ const stores = 8; // the newest stores; an older basket goes
 
 export function storeVisits(): StoreVisits {
   const visits = new Map<string, StoreVisit>();
+  let held: string | undefined; // the account the visits were left under
   return {
+    holder(account) {
+      const next = account && `${account.address}/${account.generation}`;
+      if (held !== undefined && held !== next) visits.clear();
+      held = next;
+    },
     keep(branch, visit) {
       visits.delete(branch);
       if (!visit.checkout && !(visit.basket && Object.keys(visit.basket).length)) return;

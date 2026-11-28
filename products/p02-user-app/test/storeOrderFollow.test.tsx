@@ -504,6 +504,40 @@ describe('the basket of a store page', () => {
     await open({store: {...store, branch: '0fbc54ef-2827-4ab5-bfcd-3a27611c39aa'}});
     expect(screen()).not.toContain('합계');
   });
+
+  test('is the board account\'s: another account, another generation of it or a reset forgets it', async () => {
+    const leave = async () => {
+      await open();
+      await press('라떼 iced 추가');
+      expect(screen()).toContain('선택 1');
+      await Renderer.act(async () => { tree!.unmount(); });
+    };
+    const comeBack = async (kept: boolean) => {
+      await open();
+      if (kept) expect(screen()).toContain('선택 1');
+      else expect(screen()).not.toContain('합계');
+      await Renderer.act(async () => { tree!.unmount(); });
+    };
+    const first = mockWallet, verified = mockWallet.verified as {address: string; generation: number};
+    // The same account comes back to its basket.
+    await leave();
+    await comeBack(true);
+    // Another board account is in the app now.
+    mockWallet = {...first, verified: {...verified, address: '0x' + '9'.repeat(40)}};
+    await comeBack(false);
+    // The same address after the board was reset and set up again: a new generation.
+    await leave();
+    mockWallet = {...first, verified: {...verified, address: '0x' + '9'.repeat(40), generation: verified.generation + 1}};
+    await comeBack(false);
+    // The board was reset and the phone holds no account.
+    await leave();
+    mockWallet = {mode: 'personal'};
+    await comeBack(false);
+    // A basket filled before any board was connected stays for the board connected on the way to the order.
+    await leave();
+    mockWallet = first;
+    await comeBack(true);
+  });
 });
 
 test('a store page lists the orders paid there above its menu, and one opens from it', async () => {
