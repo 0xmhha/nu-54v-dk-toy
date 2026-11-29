@@ -586,6 +586,34 @@ describe('return and reset', () => {
   });
 });
 
+describe('an operator reset whose board another request of this phone took', () => {
+  test('says what a lost link says: whether the board was erased is not known', async () => {
+    session.status.mockResolvedValue({state: 'active', device, generation});
+    session.operatorReset.mockImplementation(async (_nonce: string, _signature: string, shown: () => void) => { shown(); throw new Error('BOARD_TAKEN'); });
+    await open('operator-reset');
+    await press('초기화 요청 만들기');
+    await Renderer.act(async () => { tree!.root.findAll(node => node.props.accessibilityLabel === '운영자의 답' && typeof node.props.onChangeText === 'function')[0].props.onChangeText(`NU54-RESET1-OK:${'3c'.repeat(32)}:${'5a'.repeat(64)}`); });
+    await press('이 답으로 보드 초기화');
+    expect(message).toContain('보드가 답하지 않았습니다. 답이 틀렸거나 요청이 끝났을 수 있습니다.');
+    expect(message).not.toContain('BOARD_TAKEN');
+  });
+});
+
+describe('a board page whose effects React sets up, takes down and sets up again', () => {
+  test('is not a page that was left: the session of its request is not closed as it begins', async () => {
+    const close = jest.fn();
+    let release = () => {};
+    stored = {...base, spendingBoard: undefined};
+    await open('setup');
+    props = {...props, withBoard: () => { release = walletClock.keep(close); return Promise.reject(new Error('BOARD_REFUSED')); }};
+    await Renderer.act(async () => { tree!.unmount(); });
+    await Renderer.act(async () => { tree = Renderer.create(<React.StrictMode><BoardLife {...props} stored={stored} /></React.StrictMode>); });
+    await Renderer.act(async () => { tree!.root.findAll(node => node.props.label === '서명 시험 하기' && typeof node.props.run === 'function')[0].props.run(); });
+    expect(close).not.toHaveBeenCalled();
+    release();
+  });
+});
+
 describe('sending to another address', () => {
   const friend = '0x' + 'f1'.repeat(20);
   const fill = async (label: string, value: string) => {

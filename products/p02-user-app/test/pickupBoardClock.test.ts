@@ -1,5 +1,8 @@
+import {issuePickupQr, type CustomerEntrance} from '../src/merchant/customerEntrance';
 import {ownerPickupBoard} from '../src/merchant/pickupBoard';
+import Ble from '../src/specs/NativeRenterBle.ts';
 import {boardClockSaid, claimBoardSessions, closeBoardSessions, closeOwnedBoardSessions, orderClock, phoneClock, walletClock, type BoardSessionOwner} from '../src/wallet/boardClock';
+import {OwnerSession} from '../src/wallet/ownerSession';
 import {account, day, real, settle, shown, stops, world} from './fixtures/clockBoard';
 
 // The board search behind the pickup QR, the store entry proof and the board pages' question about unfinished orders
@@ -140,4 +143,90 @@ test('a search that found its board and was closed by whoever asked is no longer
   expect(screen.size).toBe(1);
   link.close();
   expect(screen.size).toBe(0);
+});
+
+describe('a search whose board another request took', () => {
+  // The order of the tests above left this phone's board as the one a search tries first.
+  // Another request of the app: a session on the phone's one Bluetooth module, the one the search uses.
+  const request = () => new OwnerSession(Ble as never, mockWorld.native, mockWorld.profile, false, orderClock);
+  test('ends for good: no other board is tried, nothing is said, and the link of the new request is not touched', async () => {
+    mockWorld = world({near: ['mine', 'theirs'], strangers: ['theirs'], scan: 6});
+    (await settle(ownerPickupBoard.open(account))).close();
+    await jest.advanceTimersByTimeAsync(2000);
+    // The board was off for days: the next search waits on it for its button.
+    mockWorld.b.lag = 3 * day;
+    const searching = ownerPickupBoard.open(account, walletClock);
+    searching.catch(() => {});
+    await jest.advanceTimersByTimeAsync(10_000);
+    expect(mockWorld.b.handle).toBe('mine');
+    expect(mockWorld.b.prompts).toBe(1);
+    // The customer starts something else with the board: its session takes the link.
+    const later = request();
+    await settle(later.connect('mine'));
+    await expect(settle(searching)).rejects.toThrow('BOARD_TAKEN');
+    const {connects, disconnects} = mockWorld.b, links = mockWorld.b.links.length;
+    // The search would scan for six seconds and try the other board near the phone.
+    await jest.advanceTimersByTimeAsync(60_000);
+    expect(mockWorld.b.connects).toBe(connects);
+    expect(mockWorld.b.disconnects).toBe(disconnects);
+    expect(mockWorld.b.handle).toBe('mine');
+    expect(mockWorld.b.radio).toBe(true);
+    expect(mockWorld.b.links).toHaveLength(links);
+    // Nothing was said by the search after it lost the board: the wallet screens have nothing to show.
+    expect(boardClockSaid('wallet')?.notice).toBeUndefined();
+    later.close();
+  });
+
+  test('also when the board was taken while the search was scanning and held no session', async () => {
+    mockWorld = world({near: ['mine', 'theirs'], strangers: ['theirs'], scan: 6, away: true});
+    const searching = ownerPickupBoard.open(account);
+    searching.catch(() => {});
+    // The board it tries first is out of reach; it scans.
+    await jest.advanceTimersByTimeAsync(3000);
+    mockWorld.b.away = false;
+    const later = request();
+    await settle(later.connect('mine'));
+    const {connects} = mockWorld.b;
+    await expect(settle(searching)).rejects.toThrow('BOARD_TAKEN');
+    expect(mockWorld.b.connects).toBe(connects);
+    expect((await settle(later.status())).state).toBe('active');
+    later.close();
+  });
+
+  test('a board that does not answer, another customer\'s board and a wrong key are not that: the search goes on to its own board', async () => {
+    mockWorld = world({near: ['theirs', 'another', 'here'], strangers: ['theirs', 'another'], away: true, scan: 2});
+    const searching = ownerPickupBoard.open(account);
+    // The board it tries first is out of reach; the scan then finds two boards of other customers before its own,
+    // which answers under another handle now.
+    await jest.advanceTimersByTimeAsync(1000);
+    mockWorld.b.away = false;
+    const link = await settle(searching);
+    expect(link.account).toBe(account);
+    expect(mockWorld.b.handle).toBe('here');
+    expect(mockWorld.b.connects).toBeGreaterThanOrEqual(3);
+    link.close();
+  });
+
+  test('a search asked in the name of a screen that was left does not begin: no board is tried and what is said stays', async () => {
+    mockWorld = world({near: ['mine']});
+    const earlier = {};
+    walletClock.begin(earlier);
+    walletClock.say('button', earlier);
+    const mark = boardClockSaid('wallet')!.serial;
+    const page: BoardSessionOwner = new Set();
+    closeOwnedBoardSessions(page);
+    // As a board page's question that waited its turn (boardTurn.ts) until after the page was left.
+    await expect(settle(ownerPickupBoard.open(account, walletClock, page))).rejects.toThrow('BOARD_NOT_FOUND');
+    expect(mockWorld.b.connects).toBe(0);
+    expect(boardClockSaid('wallet')).toMatchObject({notice: 'button', serial: mark});
+  });
+
+  test('the pickup QR is told so, apart from a board that was not found', async () => {
+    const entrance = {} as CustomerEntrance, order = {branch: 'b', sale: 's', payer: account};
+    expect(await issuePickupQr(entrance, {open: async () => { throw new Error('BOARD_TAKEN'); }}, order)).toEqual({kind: 'no-board', taken: true});
+    expect(await issuePickupQr(entrance, {open: async () => { throw new Error('BOARD_NOT_FOUND'); }}, order)).toEqual({kind: 'no-board'});
+    const link = {account, generation: '7', close() {}, prove: async () => { throw new Error('BOARD_TAKEN'); }};
+    expect(await issuePickupQr({pickupChallenge: async () => ({challenge: new Uint8Array(32), expiresAt: 0})} as unknown as CustomerEntrance, {open: async () => link}, order))
+      .toEqual({kind: 'no-board', taken: true});
+  });
 });

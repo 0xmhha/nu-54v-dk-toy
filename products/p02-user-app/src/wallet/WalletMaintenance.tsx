@@ -42,7 +42,7 @@ function Action({label,run,disabled=false}:{label:string;run:()=>void;disabled?:
  */
 export function WalletMaintenance(props:Props) {
   const [mine]=useState<BoardSessionOwner>(()=>new Set());
-  useLayoutEffect(()=>()=>closeOwnedBoardSessions(mine),[mine]);
+  useLayoutEffect(()=>{mine.left=false;return ()=>closeOwnedBoardSessions(mine);},[mine]);
   const own=<A extends unknown[],R>(run:(...given:A)=>R)=>(...given:A)=>claimBoardSessions(mine,()=>run(...given));
   return <><BoardClockNotice place={props.clockPlace} host="device" /><Maintenance {...props} read={own(props.read)} campaign={own(props.campaign)}
     runningFirmware={props.runningFirmware&&own(props.runningFirmware)} inputPower={props.inputPower&&own(props.inputPower)}

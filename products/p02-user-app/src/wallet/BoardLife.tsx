@@ -576,7 +576,7 @@ function ReturnPage(props: BoardLifeProps) {
       const money = await read();
       if (!money) { say('보드 계정의 잔액을 확인하지 못해 반납을 시작하지 않았습니다.'); return; }
       if (money.latest !== money.units) { say(unsettled); return; }
-      const fresh = await askResetBlock(verified);
+      const fresh = await askResetBlock(verified, props.sessions);
       // With nothing to send the server is not asked to accept anything, so its silence counts against it.
       if (resetBlocked(fresh) || fresh.unreadable || (money.units === 0n && resetUnknown(fresh))) throw new Error('RESET_BLOCKED');
       const {client, policy} = await credential();
@@ -651,7 +651,7 @@ function ReturnPage(props: BoardLifeProps) {
     if (!money) throw new Error('BALANCE_UNKNOWN');
     if (money.units > 0n && money.latest > 0n) { await keep(undefined); say('새로 들어온 돈이 있어 초기화하지 않았습니다. 그 돈도 반납하세요.'); return; }
     if (money.units > 0n || money.latest > 0n) { say(unsettled); return; }
-    const fresh = await askResetBlock(verified);
+    const fresh = await askResetBlock(verified, props.sessions);
     if (resetBlocked(fresh)) throw new Error('RESET_BLOCKED');
     if (resetUnknown(fresh)) throw new Error('RESET_UNKNOWN');
     await loss.verify();
@@ -777,7 +777,8 @@ function OperatorResetPage(props: BoardLifeProps) {
     await finishReset(props);
   }, error => error instanceof Error && error.message === 'RESET_ANSWER_OTHER' ? '이전 요청의 답입니다. 지금 요청의 답을 받으세요.'
     : error instanceof Error && error.message === 'RESET_ANSWER' ? '운영자의 답 형식이 맞지 않습니다.'
-    : error instanceof Error && error.message === 'OWNER_DISCONNECTED' ? '보드가 답하지 않았습니다. 답이 틀렸거나 요청이 끝났을 수 있습니다. 보드의 LED를 확인하고, 초기화되지 않았다면 새 요청을 만드세요.' : resetFailure(error));
+    // The same when another request of this phone took the board from this one: what the board did is not known.
+    : error instanceof Error && ['OWNER_DISCONNECTED', 'BOARD_TAKEN'].includes(error.message) ? '보드가 답하지 않았습니다. 답이 틀렸거나 요청이 끝났을 수 있습니다. 보드의 LED를 확인하고, 초기화되지 않았다면 새 요청을 만드세요.' : resetFailure(error));
   const scan = async () => {
     if (!ShopQr) return;
     try { const raw = await ShopQr.scan(); if (raw) setAnswer(raw); } catch { props.say('QR을 읽지 못했습니다. 답을 붙여 넣으세요.'); }
@@ -838,8 +839,12 @@ function useStore(fixture?: Store) {
 export function BoardLife(given: BoardLifeProps) {
   // What a board page asks of the board is of no use once the page is left: the sessions its requests started, and
   // that are still telling the time or searching then, are closed with it (boardClock.ts). Each page is one screen.
-  const [sessions] = useState<BoardSessionOwner>(() => new Set());
-  useLayoutEffect(() => () => closeOwnedBoardSessions(sessions), [sessions, given.screen]);
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  const sessions = useMemo<BoardSessionOwner>(() => new Set(), [given.screen]);
+  useLayoutEffect(() => {
+    sessions.left = false;
+    return () => closeOwnedBoardSessions(sessions);
+  }, [sessions]);
   // Every session of these pages takes its turn with the open-order question (boardTurn.ts).
   const withBoard: BoardLifeProps['withBoard'] = (handle, run) => boardTurn(() => claimBoardSessions(sessions, () => given.withBoard(handle, run)));
   const props = {...given, ...useStore(given.store), withBoard, sessions};

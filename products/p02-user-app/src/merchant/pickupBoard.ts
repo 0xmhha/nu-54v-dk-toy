@@ -1,6 +1,7 @@
 import OwnerWallet from '../specs/NativeOwnerWallet.ts';
 import Ble from '../specs/NativeRenterBle.ts';
 import {orderClock, type BoardClock, type BoardSessionOwner} from '../wallet/boardClock.ts';
+import {boardLinkTurn} from '../wallet/boardLink.ts';
 import {OwnerSession} from '../wallet/ownerSession.ts';
 import {OWNER_GATT} from '../wallet/ownerWire.ts';
 import {decodeWalletStorage} from '../wallet/profile.ts';
@@ -37,7 +38,7 @@ export const ownerPickupBoard: PickupBoard & {open(expected: string, clock?: Boa
     // Nothing else holds the search and its session, so it is kept from the first step of the call that asks for it
     // and for all its life: its side closes it when it goes away or the app goes to the background, and so does the
     // screen that asked, when its request does not outlive it. Once closed, no further board is tried.
-    const held: Held = {left: false};
+    const held: Held = {left: false, taken: false, turn: boardLinkTurn(Ble)};
     const release = clock.keep(() => { held.left = true; held.trying?.close(); }, owner);
     return search(expected, clock, held, release).catch(error => {
       release();
@@ -46,8 +47,18 @@ export const ownerPickupBoard: PickupBoard & {open(expected: string, clock?: Boa
   },
 };
 
-type Held = {left: boolean; trying?: OwnerSession};
+/**
+ * `left`: the search is over for good. `turn`: the last time the phone's link changed hands that the search knows of,
+ * its own sessions' included; any other means that another request took the board (`taken`).
+ */
+type Held = {left: boolean; taken: boolean; turn: number; trying?: OwnerSession};
+/** A request that came after the search has the board: the search ends, as when its screen is left. */
+function lost(held: Held) {
+  if (!held.left && boardLinkTurn(Ble) !== held.turn) held.left = held.taken = true;
+  return held.left;
+}
 async function search(expected: string, clock: BoardClock, held: Held, release: () => void): Promise<BoardLink> {
+  if (held.left) throw new Error('BOARD_NOT_FOUND');
   if (!OwnerWallet) throw new Error('BOARD_NOT_FOUND');
   const local = decodeWalletStorage(await OwnerWallet.loadProfile());
   if (!local.enrollment) throw new Error('BOARD_NOT_FOUND');
@@ -57,7 +68,7 @@ async function search(expected: string, clock: BoardClock, held: Held, release: 
   const request: BoardClock = {...clock, begin: () => {}, say: (notice, by) => clock.say(notice, by, request)};
   clock.begin(request);
   const tryHandle = async (handle: string): Promise<BoardLink | undefined> => {
-    if (held.left) return undefined;
+    if (lost(held)) return undefined;
     const session = held.trying = new OwnerSession(Ble, native, enrollment, !!local.spendingBoard, request);
     try {
       await session.connect(handle);
@@ -67,6 +78,11 @@ async function search(expected: string, clock: BoardClock, held: Held, release: 
     } catch {
       session.close();
       return undefined;
+    } finally {
+      // Where the link stands once this session has taken it. A board that does not answer, another customer's board
+      // and a wrong key leave it there, and the next board is tried. A session of a later request moves it on.
+      if (session.turn) held.turn = session.turn;
+      lost(held);
     }
   };
   // Another board's account is kept only to say which board is near; its session is closed at once.
@@ -80,12 +96,13 @@ async function search(expected: string, clock: BoardClock, held: Held, release: 
       other ??= link.account;
       link.close();
     }
-    if (round === 0 && !held.left) handles.splice(0, handles.length, ...(await scan()).filter(handle => handle !== lastHandle));
+    if (round === 0 && !lost(held)) handles.splice(0, handles.length, ...(await scan()).filter(handle => handle !== lastHandle));
   }
   // No board of this account answered; the first other one says which board is near.
   if (other && !held.left) {
     release();
     return {account: other, generation: '', prove: async () => { throw new Error('ACCOUNT_PROOF'); }, close: () => {}};
   }
-  throw new Error('BOARD_NOT_FOUND');
+  // Said apart from a board that was not found: whoever asks for boards again by itself must not after this.
+  throw new Error(held.taken ? 'BOARD_TAKEN' : 'BOARD_NOT_FOUND');
 }

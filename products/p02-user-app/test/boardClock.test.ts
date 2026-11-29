@@ -505,8 +505,10 @@ describe('a session that is closed, or that another session takes the board from
     const next = w.another({}, false);
     const taking = next.connect('board');
     const at = Date.now();
-    await expect(settle(first)).rejects.toThrow('OWNER_DISCONNECTED');
+    // Said apart from a link that was lost: what tries again after a lost link must not after this.
+    await expect(settle(first)).rejects.toThrow('BOARD_TAKEN');
     expect(Date.now() - at).toBeLessThan(200);
+    expect(w.session.taken).toBe(true);
     expect(shown()).toBeUndefined();
     await settle(taking);
     const letGo = w.b.disconnects;
@@ -600,9 +602,32 @@ describe('a session that is closed, or that another session takes the board from
     closeOwnedBoardSessions(screen);
     await expect(settle(connecting)).rejects.toThrow('OWNER_DISCONNECTED');
     expect(shown()).toBeUndefined();
-    const fine = world({lag: 600});
-    await settle(claimBoardSessions(screen, () => fine.session.connect('board')));
-    expect(screen.size).toBe(0);
+    const fine = world({lag: 600}), page: BoardSessionOwner = new Set();
+    await settle(claimBoardSessions(page, () => fine.session.connect('board')));
+    expect(page.size).toBe(0);
+  });
+
+  test('a screen that was left starts nothing more: a request of it that had waited its turn is closed as it begins', async () => {
+    const w = world({lag: 600});
+    const page: BoardSessionOwner = new Set();
+    closeOwnedBoardSessions(page);
+    // As a board page's request that boardTurn lets through after the page is gone.
+    await expect(settle(claimBoardSessions(page, () => w.session.connect('board')))).rejects.toThrow('OWNER_DISCONNECTED');
+    expect(w.b.connects).toBe(0);
+    expect(w.b.links).toHaveLength(0);
+  });
+
+  test('a request of a screen that was left does not take the board from the session that has it', async () => {
+    const w = world({lag: 0});
+    const holding = w.another({}, false);
+    await settle(holding.connect('board'));
+    const page: BoardSessionOwner = new Set();
+    closeOwnedBoardSessions(page);
+    await expect(settle(claimBoardSessions(page, () => w.session.connect('board')))).rejects.toThrow('OWNER_DISCONNECTED');
+    expect(holding.taken).toBe(false);
+    expect(w.b.connects).toBe(1);
+    expect(w.b.disconnects).toBe(0);
+    expect((await settle(holding.status())).state).toBe('active');
   });
 
   test('the side a session belongs to closes it while it tells the time', async () => {
@@ -650,6 +675,60 @@ describe('a session that is closed, or that another session takes the board from
     await expect(settle(asking)).rejects.toThrow('OWNER_DISCONNECTED');
     expect(shown()).toBeUndefined();
   });
+});
+
+test('a session that another took while it told the time again after a refused request opens nothing more', async () => {
+  // The board ended this session after its answer: the next request is refused and asked again in a new session,
+  // which finds a board that asks for its button and would connect once more when that wait is over.
+  const w = world({lag: 0, offset: 1, certificate: [real + 2, real + day], handshake: [0, 2]});
+  await settle(w.session.connect('board'));
+  Object.assign(w.b, {certificate: undefined, lag: 3 * day});
+  const asking = w.session.status();
+  asking.catch(() => {});
+  await jest.advanceTimersByTimeAsync(10_000);
+  expect(shown()).toBe('button');
+  const next = w.another({}, false);
+  await settle(next.connect('board'));
+  await expect(settle(asking)).rejects.toThrow('BOARD_TAKEN');
+  expect(shown()).toBeUndefined();
+  const {connects, disconnects} = w.b;
+  await jest.advanceTimersByTimeAsync(120_000);
+  expect(w.b.connects).toBe(connects);
+  expect(w.b.disconnects).toBe(disconnects);
+  expect(w.b.radio).toBe(true);
+  // A request made of the session after that reaches no board either.
+  await expect(settle(w.session.status())).rejects.toThrow();
+  expect(w.b.connects).toBe(connects);
+});
+
+test('of two requests that wait for the board at once, the later one has it and the earlier one opens nothing', async () => {
+  const w = world({lag: 0});
+  const holding = w.another({}, false);
+  await settle(holding.connect('board'));
+  // Two requests one right after the other: the first is still waiting for the link to be let go when the second comes.
+  const earlier = w.another({}, false), later = w.another({}, false);
+  const first = earlier.connect('board');
+  first.catch(() => {});
+  await jest.advanceTimersByTimeAsync(100);
+  const second = later.connect('board');
+  await expect(settle(first)).rejects.toThrow('BOARD_TAKEN');
+  await settle(second);
+  const {connects, disconnects} = w.b;
+  await jest.advanceTimersByTimeAsync(30_000);
+  expect(later.taken).toBe(false);
+  expect(w.b.connects).toBe(connects);
+  expect(w.b.disconnects).toBe(disconnects);
+  expect((await settle(later.status())).state).toBe('active');
+});
+
+test('a session that its caller closed, or whose link was lost, ends as before: with a lost link', async () => {
+  const w = world({lag: 3 * day});
+  const connecting = w.session.connect('board');
+  connecting.catch(() => {});
+  await jest.advanceTimersByTimeAsync(10_000);
+  w.session.close();
+  await expect(settle(connecting)).rejects.toThrow('OWNER_DISCONNECTED');
+  expect(w.session.taken).toBe(false);
 });
 
 test('a closed session says nothing, whatever it was in the middle of', async () => {

@@ -47,6 +47,8 @@ type Board = {
   strangers: string[];
   /** The handles a scan finds, how often the phone's Bluetooth was told to let go, and the handle it connected to last. */
   near: string[]; disconnects: number; handle: string;
+  /** Seconds a scan for boards takes. */
+  scan: number;
   /** A board that takes the command: the spending profile, with this phone as its owner. */
   takes: boolean;
   /** It never answers the command and keeps the session. */
@@ -65,7 +67,7 @@ type Board = {
 export const stops: (() => void)[] = [];
 export function world(change: Partial<Board> = {}, verdict: ClockAgreement | (() => Promise<ClockAgreement>) = 'agrees', spending = true) {
   const b: Board = {lag: 0, offset: 4, end: real + 10 * day, days: 0, limit: 15, free: day, moved: 0, handshake: [1], takes: true, silent: false, deaf: false,
-    bluetooth: 0, connects: 0, radio: false, letGo: 100, away: false, ios: false, strangers: [], near: [], disconnects: 0, handle: '', prompts: 0, results: [], links: [], ...change};
+    bluetooth: 0, connects: 0, radio: false, letGo: 100, away: false, ios: false, strangers: [], near: [], disconnects: 0, handle: '', scan: 0, prompts: 0, results: [], links: [], ...change};
   const earliest = () => seconds() - b.lag, latest = () => earliest() + b.offset;
   const lost = new Set<() => void>(), fragments = new Set<(chunk: string) => void>();
   let live: Link | undefined, releasedAt = 0;
@@ -135,7 +137,7 @@ export function world(change: Partial<Board> = {}, verdict: ClockAgreement | (()
   const scans = new Set<(raw: string) => void>();
   const ble = {
     onScan: (run: (raw: string) => void) => { scans.add(run); return {remove: () => { scans.delete(run); }}; },
-    scanOwner: async () => { for (const address of b.near) for (const run of [...scans]) run(JSON.stringify({address, name: 'NU54DK'})); },
+    scanOwner: async () => { if (b.scan) await pause(b.scan * 1000); for (const address of b.near) for (const run of [...scans]) run(JSON.stringify({address, name: 'NU54DK'})); },
     connectOwner: async (handle: string) => {
       b.connects++;
       b.handle = handle;

@@ -11,6 +11,7 @@ import type {Spec as NativeTLS} from '../specs/NativeOwnerWallet.ts';
 import type {Spec as NativeBLE} from '../specs/NativeRenterBle.ts';
 import {verifyBip48Partial, type Bip48Policy} from './bip48Wallet.ts';
 import {orderClock, type BoardClock, type BoardClockNotice, type ClockAgreement} from './boardClock.ts';
+import {boardLinkTurn, nextBoardLinkTurn} from './boardLink.ts';
 import {readDirectTransfer,verifySignedTransfer,verifyTransferAuthority} from './evmTransfer.ts';
 import {bip48Participant, bitcoinWatchDescriptors, bitcoinXpubCommand, chainPublicCommand, readChainPublic, type ChainAccount} from './chainAccounts.ts';
 import {verifyChainSigned, type ChainTransfer} from './chainTransfer.ts';
@@ -100,6 +101,10 @@ export class OwnerSession {
   private approvalProgressGeneration?: bigint;
   /** The session was closed, by its caller or by a session that took the board: it does nothing further. */
   private closed = false;
+  /** Another session took the link from this one: a newer request has the board now. */
+  taken = false;
+  /** The number of the turn in which this session took the link (boardLinkTurn), 0 before. */
+  turn = 0;
   private leave!: () => void;
   /** Settles when the session is closed, so that nothing it waits for outlasts it. */
   private readonly gone = new Promise<void>(resolve => { this.leave = resolve; });
@@ -168,7 +173,7 @@ export class OwnerSession {
    * the session's own telling, not the one after a request the board refused (invoke).
    */
   private async tellTime(handle: string, agreed: ClockAgreement, first: boolean) {
-    if (this.closed) throw new Error('OWNER_DISCONNECTED');
+    if (this.closed) throw this.over();
     if (agreed === 'differs') this.say('phone-clock');
     if (agreed !== 'agrees') return;
     let late = false, pressed = false;
@@ -249,10 +254,10 @@ export class OwnerSession {
   private async reopen(handle: string) {
     this.fail();
     for (let again = false; ; again = true) {
-      if (this.closed) throw new Error('OWNER_DISCONNECTED');
+      if (this.closed) throw this.over();
       await this.released;
       await this.rest(reconnectPause);
-      if (this.closed) throw new Error('OWNER_DISCONNECTED');
+      if (this.closed) throw this.over();
       this.ended = false;
       this.link = undefined;
       this.decode = new V2StreamDecoder();
@@ -281,14 +286,34 @@ export class OwnerSession {
    * and whatever it was waiting for ends. After that it can no longer end the link of this session.
    */
   private async take() {
+    // A session that was closed before it began takes the board from nobody.
+    if (this.closed) throw this.over();
+    // The turn is counted before the holder is closed and before the pause that follows: whatever stood above the
+    // holder learns in the same moment that the board went to another request.
+    if (holders.get(this.ble) !== this) this.turn = nextBoardLinkTurn(this.ble);
     for (let before = holders.get(this.ble); before && before !== this; before = holders.get(this.ble)) {
       const live = !before.ended;
+      before.taken = true;
       before.close();
       await before.released;
       if (live) await this.rest(reconnectPause);
+      // A request that came while this one waited for the link to be let go has the board: the later one keeps it.
+      if (!this.closed && boardLinkTurn(this.ble) !== this.turn) {
+        this.taken = true;
+        this.close();
+      }
+      if (this.closed) throw this.over();
     }
-    if (this.closed) throw new Error('OWNER_DISCONNECTED');
+    if (this.closed) throw this.over();
     holders.set(this.ble, this);
+  }
+
+  /**
+   * Why a session that is over does nothing: its link is gone, or, said apart, another session took the board. Code
+   * that tries again after a lost link must not try again after that.
+   */
+  private over() {
+    return new Error(this.taken ? 'BOARD_TAKEN' : 'OWNER_DISCONNECTED');
   }
 
   private async open(handle: string): Promise<void> {
@@ -303,7 +328,7 @@ export class OwnerSession {
         // Closed while Bluetooth was connecting. The link that just opened is given back, unless another session has
         // taken the board since: then the link is that session's.
         if (!holders.has(this.ble)) this.ble.disconnect().catch(() => {});
-        throw new Error('OWNER_DISCONNECTED');
+        throw this.over();
       }
       if (!Number.isInteger(mtu) || mtu < 23 || mtu > 517) throw new Error('INVALID_MTU');
       this.mtu = Math.min(mtu - 3, 244);
@@ -393,7 +418,7 @@ export class OwnerSession {
     this.backup = undefined;
     this.replacement = undefined;
     this.approvalProgressGeneration = undefined;
-    const error = new Error('OWNER_DISCONNECTED');
+    const error = this.over();
     this.ready?.reject(error);
     this.pending?.progress?.(false);
     this.pending?.reject(error);
@@ -474,7 +499,7 @@ export class OwnerSession {
     const link = this.link;
     if (!link || this.ended || status.state !== 'active') throw new Error('OWNER_MISMATCH');
     const {reply} = await this.invoke(encodeApprovalProgressOffer(status.generation), this.brief(), 6);
-    if (this.ended || this.link !== link) throw new Error('OWNER_DISCONNECTED');
+    if (this.ended || this.link !== link) throw this.over();
     link.acceptApprovalProgressOffer(reply.payload, status.generation);
     this.approvalProgressGeneration = status.generation;
   }

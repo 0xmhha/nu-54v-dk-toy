@@ -3,6 +3,7 @@ import {View} from 'react-native';
 import Renderer from 'react-test-renderer';
 import {OrderDetail} from '../src/merchant/OpenOrders';
 import {OrderPayment, type OrderPaymentActions, type OrderPaymentView} from '../src/merchant/OrderPayment';
+import type {IssuedPickup} from '../src/merchant/customerEntrance';
 import {PickupQrScreen} from '../src/merchant/PickupQr';
 import type {OpenOrder} from '../src/merchant/orderRecords';
 import {BoardClockNotice} from '../src/wallet/BoardClockNotice';
@@ -210,5 +211,76 @@ describe('who closes a session that is still busy with the board', () => {
     await leave();
     expect(mine).toHaveBeenCalledTimes(1);
     expect(others).not.toHaveBeenCalled();
+  });
+});
+
+test('a pickup QR whose board another request took asks for no further QR by itself; the customer asks for the next', async () => {
+  let clock = 1_764_000_000_000;
+  const now = () => clock;
+  const advance = async (seconds: number) => {
+    for (let i = 0; i < seconds; i++) await Renderer.act(async () => { clock += 1000; jest.advanceTimersByTime(1000); });
+  };
+  const qr = (): IssuedPickup => ({kind: 'qr', qr: 'nu54://pickup/' + '07'.repeat(32), expiresAt: Math.floor(clock / 1000) + 60});
+  const issue = jest.fn<Promise<IssuedPickup>, []>(async () => qr());
+  await show(<PickupQrScreen order={order} issue={issue} back={() => {}} now={now} />);
+  expect(issue).toHaveBeenCalledTimes(1);
+  // The renewal's search loses the board to a request made elsewhere in the app.
+  issue.mockImplementation(async () => ({kind: 'no-board', taken: true}));
+  await advance(46);
+  expect(issue).toHaveBeenCalledTimes(2);
+  // The QR that stands runs out; nothing is asked of the board meanwhile or after.
+  await advance(120);
+  expect(issue).toHaveBeenCalledTimes(2);
+  const again = tree!.root.findAll(node => node.props.label === '새 QR 받기' && typeof node.props.run === 'function')[0];
+  expect(again).toBeDefined();
+  issue.mockImplementation(async () => qr());
+  await Renderer.act(async () => { again.props.run(); });
+  expect(issue).toHaveBeenCalledTimes(3);
+});
+
+test('a pickup QR whose board is only not found keeps asking as before', async () => {
+  let clock = 1_764_000_000_000;
+  const now = () => clock;
+  const advance = async (seconds: number) => {
+    for (let i = 0; i < seconds; i++) await Renderer.act(async () => { clock += 1000; jest.advanceTimersByTime(1000); });
+  };
+  const issue = jest.fn<Promise<IssuedPickup>, []>(async () => ({kind: 'qr', qr: 'nu54://pickup/' + '07'.repeat(32), expiresAt: Math.floor(clock / 1000) + 60}));
+  await show(<PickupQrScreen order={order} issue={issue} back={() => {}} now={now} />);
+  issue.mockImplementationOnce(async () => ({kind: 'no-board'}));
+  await advance(46);
+  expect(issue).toHaveBeenCalledTimes(2);
+  await advance(20);
+  expect(issue.mock.calls.length).toBeGreaterThan(2);
+});
+
+describe('a screen whose effects React sets up, takes down and sets up again is not a screen that was left', () => {
+  test('the pickup QR: the search of its next QR is not closed as it begins', async () => {
+    let clock = 1_764_000_000_000;
+    const kept: jest.Mock[] = [];
+    const issue = jest.fn(async (): Promise<IssuedPickup> => {
+      const close = jest.fn();
+      kept.push(close);
+      orderClock.keep(close);
+      return {kind: 'qr', qr: 'nu54://pickup/' + '07'.repeat(32), expiresAt: Math.floor(clock / 1000) + 60};
+    });
+    await show(<React.StrictMode><PickupQrScreen order={order} issue={issue} back={() => {}} now={() => clock} /></React.StrictMode>);
+    const before = kept.length;
+    for (let i = 0; i < 46; i++) await Renderer.act(async () => { clock += 1000; jest.advanceTimersByTime(1000); });
+    expect(kept.length).toBeGreaterThan(before);
+    expect(kept.at(-1)).not.toHaveBeenCalled();
+    await leave();
+    expect(kept.at(-1)).toHaveBeenCalledTimes(1);
+  });
+
+  test('the device page: the session of its request is not closed as it begins', async () => {
+    const mine = jest.fn();
+    const read = jest.fn(() => { walletClock.keep(mine); return new Promise<never>(() => {}); });
+    await show(<React.StrictMode><WalletMaintenance {...device} approvalHold={undefined} devices={[{address: 'fixture', name: 'NU54'}]} read={read} clockPlace="wallet" /></React.StrictMode>);
+    const ask = tree!.root.findAll(node => node.props.accessibilityLabel === '인증된 기기 상태 조회 · NU54' && typeof node.props.onPress === 'function')[0];
+    await Renderer.act(async () => { ask.props.onPress(); });
+    expect(read).toHaveBeenCalledTimes(1);
+    expect(mine).not.toHaveBeenCalled();
+    await leave();
+    expect(mine).toHaveBeenCalledTimes(1);
   });
 });

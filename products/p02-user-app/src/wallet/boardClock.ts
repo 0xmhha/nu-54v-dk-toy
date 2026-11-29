@@ -112,8 +112,8 @@ export function leaveBoardClock(place: BoardClockPlace, host: string) {
 //   - a screen whose request does not outlive it (the pickup QR, a board page, the device page), when it is left:
 //     only the sessions its own calls started (BoardSessionOwner, claimBoardSessions).
 const sessions = new Map<BoardClockPlace, Set<() => void>>();
-/** The sessions one screen started and still has to close. */
-export type BoardSessionOwner = Set<() => void>;
+/** The sessions one screen started and still has to close; `left` once the screen is gone and can start no more. */
+export type BoardSessionOwner = Set<() => void> & {left?: boolean};
 let claimant: BoardSessionOwner | undefined;
 /**
  * Runs `run`; the sessions it starts before it first waits for anything are `owner`'s to close. A session is started
@@ -128,8 +128,12 @@ export function claimBoardSessions<T>(owner: BoardSessionOwner, run: () => T): T
     claimant = before;
   }
 }
-/** Closes the sessions `owner` started that are still kept. */
+/**
+ * The screen is left: closes the sessions `owner` started that are still kept. What starts in its name after this, as
+ * a request that had waited its turn, is closed in the moment it is kept.
+ */
 export function closeOwnedBoardSessions(owner: BoardSessionOwner) {
+  owner.left = true;
   for (const close of [...owner]) close();
 }
 /** Closes every session kept at a place. */
@@ -169,6 +173,10 @@ export function boardClockAt(place: BoardClockPlace): BoardClock {
       else if (said.get(place)?.by === by) put(place);
     },
     keep: (close, owner = claimant) => {
+      if (owner?.left) {
+        close();
+        return () => {};
+      }
       const release = () => { sessions.get(place)?.delete(shut); owner?.delete(shut); };
       const shut = () => { release(); close(); };
       if (!sessions.has(place)) sessions.set(place, new Set());

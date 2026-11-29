@@ -205,7 +205,8 @@ export type BoardLink = {account: string; generation: string; prove(challenge: U
 export type PickupBoard = {open(expected: string): Promise<BoardLink>};
 
 export type PickupProblem =
-  | {kind: 'no-board'}
+  /** `taken`: another request of this phone took the board from the one that asked; it is not asked again by itself. */
+  | {kind: 'no-board'; taken?: true}
   /** The board near the phone has another account than the order's payer; nothing was asked of the server. */
   | {kind: 'other-board'; payer: string; board: string}
   /** The paying board proved its account and the server still did not accept it for this order. */
@@ -228,14 +229,17 @@ export const shortAccount = (value: string) => `${value.slice(0, 6)}…${value.s
  * asked, take a challenge, let the board prove its account, and trade the proof for a token. The server decides; the
  * comparison here only spares a challenge and says what is wrong sooner.
  */
+/** The board search or its session ended because another request of this phone took the board (pickupBoard.ts). */
+const boardTaken = (error: unknown) => error instanceof Error && error.message === 'BOARD_TAKEN';
+
 export async function issuePickupQr(entrance: CustomerEntrance | undefined, board: PickupBoard,
   order: Pick<OpenOrder, 'branch' | 'sale' | 'payer'>): Promise<IssuedPickup> {
   if (!entrance) return {kind: 'unavailable'};
   let link: BoardLink;
   try {
     link = await board.open(order.payer);
-  } catch {
-    return {kind: 'no-board'};
+  } catch (error) {
+    return boardTaken(error) ? {kind: 'no-board', taken: true} : {kind: 'no-board'};
   }
   try {
     if (link.account !== order.payer) return {kind: 'other-board', payer: order.payer, board: link.account};
@@ -245,8 +249,8 @@ export async function issuePickupQr(entrance: CustomerEntrance | undefined, boar
       let proof;
       try {
         proof = await link.prove(challenge);
-      } catch {
-        return {kind: 'no-board'};
+      } catch (error) {
+        return boardTaken(error) ? {kind: 'no-board', taken: true} : {kind: 'no-board'};
       }
       if (proof.account !== order.payer) return {kind: 'other-board', payer: order.payer, board: proof.account};
       try {

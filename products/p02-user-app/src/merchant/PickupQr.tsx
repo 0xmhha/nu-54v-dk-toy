@@ -37,7 +37,10 @@ export function PickupQrScreen(props: React.ComponentProps<typeof PickupQrPage>)
   // here. Nothing else holds that search, and the proof is of no use without this screen: when the screen is left, the
   // searches its QRs started are closed, and no other.
   const [mine] = useState<BoardSessionOwner>(() => new Set());
-  useLayoutEffect(() => () => closeOwnedBoardSessions(mine), [mine]);
+  useLayoutEffect(() => {
+    mine.left = false;
+    return () => closeOwnedBoardSessions(mine);
+  }, [mine]);
   const {issue} = props;
   return <><BoardClockNotice host="pickup" /><PickupQrPage {...props} issue={issue && (() => claimBoardSessions(mine, issue))} /></>;
 }
@@ -66,6 +69,9 @@ function PickupQrPage({order, issue, back, contact, now = systemNow}: {
     try {
       const next = await issue().catch((): IssuedPickup => ({kind: 'unavailable'}));
       if (!live.current) return;
+      // Another request of this phone took the board. This screen asks for no further QR by itself: the QR that
+      // stands runs out, and the customer asks for the next one.
+      if (next.kind === 'no-board' && next.taken) made.current = automaticQrs;
       if (next.kind === 'qr') {
         made.current++;
         // The phone's clock may differ from the server's; a lifetime that makes no sense is taken as the usual minute.
