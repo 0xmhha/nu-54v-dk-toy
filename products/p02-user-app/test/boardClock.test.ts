@@ -278,7 +278,8 @@ describe('result 5: the board waits for its button', () => {
     await expect(settle(connecting)).rejects.toThrow('OWNER_DISCONNECTED');
     expect(shown()).toBeUndefined();
     expect(w.said).toEqual(['button', undefined]);
-    // WalletHome reads `reached === 'bluetooth'` as "the operator's permit is missing". This board had answered.
+    // WalletHome reads a session that came no further than Bluetooth, and that the app did not end itself, as "the
+    // operator's permit is missing" (`permitRefused`). This board had answered.
     expect(w.session.reached).toBe('board');
   });
 
@@ -286,6 +287,64 @@ describe('result 5: the board waits for its button', () => {
     const w = world({deaf: true});
     await expect(settle(w.session.connect('board'))).rejects.toThrow('OWNER_DISCONNECTED');
     expect(w.session.reached).toBe('bluetooth');
+    expect(w.session.permitRefused).toBe(true);
+  });
+
+  test('a board that had answered once and then takes no session does not read as one without a permit', async () => {
+    const w = world({lag: 3 * day});
+    const connecting = w.session.connect('board');
+    connecting.catch(() => {});
+    await jest.advanceTimersByTimeAsync(10_000);
+    w.b.deaf = true;
+    await expect(settle(connecting)).rejects.toThrow('OWNER_DISCONNECTED');
+    expect(w.session.permitRefused).toBe(false);
+  });
+});
+
+describe('a session the app itself ended while the handshake ran says nothing about the permit', () => {
+  // Bluetooth is connected and the handshake takes three seconds: `reached` is 'bluetooth' all that time.
+  const handshaking = async (w: ReturnType<typeof world>, connect: () => Promise<void>) => {
+    const connecting = connect();
+    connecting.catch(() => {});
+    await jest.advanceTimersByTimeAsync(1000);
+    expect([w.b.radio, w.b.links.length, w.session.reached]).toEqual([true, 0, 'bluetooth']);
+    return {connecting}; // not the promise itself, which the caller would wait for
+  };
+
+  test('its page was left', async () => {
+    const w = world({handshake: [3]}), page: BoardSessionOwner = new Set();
+    const {connecting} = await handshaking(w, () => claimBoardSessions(page, () => w.session.connect('board')));
+    closeOwnedBoardSessions(page);
+    await expect(settle(connecting)).rejects.toThrow('OWNER_DISCONNECTED');
+    expect(w.session.reached).toBe('bluetooth');
+    expect(w.session.permitRefused).toBe(false);
+  });
+
+  test('its side went away or the app went to the background', async () => {
+    const w = world({handshake: [3]});
+    const {connecting} = await handshaking(w, () => w.session.connect('board'));
+    closeBoardSessions('orders');
+    await expect(settle(connecting)).rejects.toThrow('OWNER_DISCONNECTED');
+    expect(w.session.permitRefused).toBe(false);
+  });
+
+  test('the code that opened it closed it', async () => {
+    const w = world({handshake: [3]});
+    const {connecting} = await handshaking(w, () => w.session.connect('board'));
+    w.session.close();
+    await expect(settle(connecting)).rejects.toThrow('OWNER_DISCONNECTED');
+    expect(w.session.permitRefused).toBe(false);
+  });
+
+  test('another request took the board', async () => {
+    const w = world({handshake: [3, 0]});
+    const {connecting} = await handshaking(w, () => w.session.connect('board'));
+    const next = w.another({}, false);
+    await settle(next.connect('board'));
+    await expect(settle(connecting)).rejects.toThrow('BOARD_TAKEN');
+    expect(w.session.reached).toBe('bluetooth');
+    expect(w.session.permitRefused).toBe(false);
+    next.close();
   });
 });
 

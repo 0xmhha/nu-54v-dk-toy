@@ -86,6 +86,14 @@ export class OwnerSession {
    * link of this session reached the board it stays at that: a later link that fails says nothing about the permit.
    */
   reached: 'none' | 'bluetooth' | 'board' = 'none';
+  /**
+   * The board accepted Bluetooth and did not take the session, and nothing in the app ended the session first: the
+   * board has no live operator permit. A session that its page, its side or the app closed, or that another request
+   * took the board from, got no answer about the permit, however far it had come.
+   */
+  get permitRefused() {
+    return this.reached === 'bluetooth' && !this.closed;
+  }
   /** How far the link that is being opened got. */
   private stage: 'none' | 'bluetooth' | 'board' = 'none';
   private opened = 0;

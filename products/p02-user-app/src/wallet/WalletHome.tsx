@@ -601,7 +601,9 @@ export function WalletHome({rental, orders, permission, honorExistingRental, onP
       await session.connect(handle);
       setPermitNeeded(false);
     } catch (error) {
-      if (session.reached !== 'bluetooth') throw error;
+      // Only a board that ended the handshake says so. A session the app itself ended (its page was left, the app
+      // went to the background, another request took the board) fails as any cancelled step does.
+      if (!session.permitRefused) throw error;
       setPermitNeeded(true);
       throw new Error('BOARD_PERMIT');
     }
