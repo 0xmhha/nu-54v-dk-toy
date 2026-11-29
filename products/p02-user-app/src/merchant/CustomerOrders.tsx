@@ -123,7 +123,8 @@ import {askOrderNotices, customerClient, openOrderLabel, recordOrder, refreshOpe
 import {isOpenOrder, orderRecords, type OpenOrder, type OrderItem} from './orderRecords.ts';
 import {useScreenProtection} from '../ui/screenProtection.ts';
 import {FormerOrderDetail, isFormerBoard, OpenOrderCard, OrderDetail} from './OpenOrders.tsx';
-import {OrderPayment, type OrderBlock, type OrderBoard, type OrderPaymentView} from './OrderPayment.tsx';
+import {OrderPayment, phoneClockOff, type OrderBlock, type OrderBoard, type OrderPaymentView} from './OrderPayment.tsx';
+import {waitForIssue, type QuoteWait} from './quoteClock.ts';
 import {configuredEntrance, issuePickupQr, shortAccount} from './customerEntrance.ts';
 import {isPinnedPolicy} from './orderPaymentTrust.ts';
 import {madeAtStorePage, openStoreAccess, SessionNeeded, StoreBusy, type AccessProblem, type StoreAccess, type StoreChoice} from './storeAccess.ts';
@@ -198,6 +199,8 @@ function orderRowDetail(row: CustomerOrderSummary, sent?: OpenOrder) {
  * came back to a payment it had kept, so the order was started before.
  */
 const storeUnreached = '매장 서버에 연결하지 못했습니다. 연결을 확인하고 다시 시도하세요.';
+/** Said while the phone waits for its clock to reach the issue time of a quote it has just been handed (quoteClock.ts). */
+const checkingQuote = '결제 내용을 확인하고 있습니다.';
 function accessProblemText(problem: AccessProblem | {kind: 'no-build'}, kept = false) {
   switch (problem.kind) {
     case 'no-build': return '이 앱에는 주문을 받을 매장 서버와 주문 계약이 아직 정해지지 않았습니다.';
@@ -501,10 +504,21 @@ export function CustomerOrders({
 
   const loadRevision = useRef(0);
   const registration = useRef<string | undefined>(undefined);
+  // The wait for this phone's clock to reach the issue time of a quote (quoteClock.ts). There is one at a time, and
+  // whatever takes the page away from that quote ends it: the page is left or read again, the app goes to the
+  // background, the store is lost, or another quote comes. Nothing is asked of a board or a server while it runs.
+  const quoteWait = useRef<QuoteWait | undefined>(undefined);
+  const leaveQuoteWait = useCallback(() => {
+    if (!quoteWait.current) return;
+    quoteWait.current.leave();
+    quoteWait.current = undefined;
+    if (mounted.current) setMessage(shown => shown === checkingQuote ? '' : shown);
+  }, []);
   const invalidateLoad = useCallback(() => {
     loadRevision.current++;
     performing.current = undefined;
-  }, []);
+    leaveQuoteWait();
+  }, [leaveQuoteWait]);
   const travelBranch = travelCheckout?.branch;
   const travelSale = travelCheckout?.sale;
   const travelPayment = travelCheckout?.bookingPayment;
@@ -532,6 +546,7 @@ export function CustomerOrders({
     setPhase('check');
     registration.current = undefined;
     performing.current = undefined;
+    leaveQuoteWait();
     boardReview.current = undefined;
     ownerConnection.current?.close();
     ownerConnection.current = undefined;
@@ -805,13 +820,14 @@ export function CustomerOrders({
       if (current()) { setPhase('locked'); showStranded(); }
     }
   }, [initialLocator, loadHistory, shopEntry, subscriptionLink, travelBranch, travelSale, travelPayment, matchesTravelOrder, storeBranch, storeName, storeMerchant, keepPolicy,
-    initialOrder, registrationFree, storeVisits]);
+    initialOrder, registrationFree, storeVisits, leaveQuoteWait]);
 
   useEffect(() => {
     mounted.current = true;
     const sub = AppState.addEventListener('change', state => {
       if (state === 'active') {
         const revision = ++loadRevision.current;
+        leaveQuoteWait();
         // A store page's order keeps its basket while the app is away; it holds no registration to read again.
         if (storeBranch) {
           if (registration.current) setPhase('active');
@@ -849,11 +865,12 @@ export function CustomerOrders({
     });
     return () => {
       mounted.current = false;
+      leaveQuoteWait();
       adapter.current?.close();
       ownerConnection.current?.close();
       sub.remove();
     };
-  }, [initialLocator, invalidateLoad, load, subscriptionLink, storeBranch]);
+  }, [initialLocator, invalidateLoad, load, subscriptionLink, storeBranch, leaveQuoteWait]);
 
   useEffect(() => {
     load();
@@ -1328,6 +1345,7 @@ export function CustomerOrders({
   }
 
   function resetShop() {
+    leaveQuoteWait();
     setShopPermissionDenied(false);
     adapter.current?.close();
     adapter.current = undefined;
@@ -1346,6 +1364,7 @@ export function CustomerOrders({
 
   function showLastShopMenu() {
     if (menuCheckedAt.current === undefined) return false;
+    leaveQuoteWait();
     setMenuReadOnly(true);
     setLink(undefined);
     setPair(undefined);
@@ -1500,7 +1519,7 @@ export function CustomerOrders({
         value.order.amount !== privateCart.order.amount ||
         (privateCart.order.state === 'issued' && value.order.quoteDigest !== privateCart.order.quoteDigest)))
       throw new Error('NEARBY_QUOTE_CHANGED');
-    await setUpPayment(
+    const taken = await setUpPayment(
       value.order,
       value.quote,
       'nearby',
@@ -1512,7 +1531,7 @@ export function CustomerOrders({
       current.key,
       privateCart?.authoritative ? true : undefined,
     );
-    if (!stillCurrent()) return;
+    if (taken === false || !stillCurrent()) return;
     setPair(undefined);
     setOrder(value.order);
     setLocator('');
@@ -1601,6 +1620,10 @@ export function CustomerOrders({
     if (mounted.current && revision === loadRevision.current) setApproved(next);
   }
 
+  /**
+   * Checks a quote and opens its review. False when the page left the quote while the phone waited for its clock to
+   * reach the quote's issue time: nothing was checked or changed, and the caller changes nothing either.
+   */
   async function setUpPayment(
     sale: CommerceOrder,
     quote: CommerceQuote,
@@ -1608,7 +1631,7 @@ export function CustomerOrders({
     expected: { sale: string; origin?: string; claim?: string },
     requestKey?: string,
     authoritative?: true,
-  ) {
+  ): Promise<false | void> {
     if (!policy || !client || !canReplaceReview(sale.id))
       throw new Error('PAYMENT_PROFILE');
     const revision = loadRevision.current;
@@ -1619,6 +1642,26 @@ export function CustomerOrders({
     setOrderBlocked(undefined);
     if (escrow && quote.expiresAt <= now()) return block('expired');
     if (escrow && BigInt(sale.amount) > BigInt(policy.maxBaseUnits)) return block('over-limit');
+    // The store's server signed the quote with its own clock. When that time is a few seconds ahead of this
+    // phone's, the phone waits for its own clock to reach it and checks the quote then, with the time it reads; the
+    // check itself is the same. An issue time further ahead means the phone's clock looks wrong, and the page says
+    // that where the review would have opened. It asks the server nothing more by itself.
+    leaveQuoteWait();
+    const wait = waitForIssue(quote);
+    if (wait.waiting) {
+      quoteWait.current = wait;
+      setMessage(checkingQuote);
+    }
+    const clock = await wait.done;
+    if (clock === 'left') return false;
+    if (quoteWait.current === wait) quoteWait.current = undefined;
+    if (!mounted.current || revision !== loadRevision.current) return false;
+    if (wait.waiting) setMessage(shown => shown === checkingQuote ? '' : shown);
+    if (clock === 'ahead') {
+      if (escrow) block('clock');
+      else setMessage(phoneClockOff);
+      return;
+    }
     const payment = reviewedPayment(quote, sale, trusted(policy), now(), {
       branch: client.profile.branchRef,
       customer: client.profile.subjectRef,
@@ -1747,11 +1790,12 @@ export function CustomerOrders({
     }
     const issued = await client.status(exact.id);
     if (!matchesTravelOrder(issued)) throw new Error('TRAVEL_ORDER');
-    await setUpPayment(issued, quote, 'direct', {
+    const taken = await setUpPayment(issued, quote, 'direct', {
       sale: sale.id,
       claim: claim.claimDigest,
       origin: exact.subscription?.invoiceRef ?? (point?.order === sale.id ? point.cart.originRef : undefined),
     }, key);
+    if (taken === false) return;
     setOrder(issued);
   }
 
@@ -2905,7 +2949,8 @@ export function CustomerOrders({
           approve: () => work(() => acceptBoard(orderBoard!.handle!), '보드 승인 결과를 확인하지 못했습니다. 같은 보드에서 다시 확인하세요.'),
           cancel: cancelOrder,
           again: () => work(() => preparePayment(orderBlocked?.sale ?? approved!.order),
-            (approved?.quote.expiresAt ?? orderBlocked?.until ?? 0) <= now()
+            // A quote held back for the phone's clock has not ended; its end is not kept with the notice.
+            orderBlocked?.block !== 'clock' && (approved?.quote.expiresAt ?? orderBlocked?.until ?? 0) <= now()
               ? '이 주문은 결제 기한이 끝나 다시 받을 수 없습니다. 키오스크에서 새로 주문하세요.'
               : '결제 내용을 다시 받지 못했습니다. 키오스크에 다시 연결한 뒤 시도하세요.'),
           openBoard: () => openBoard?.(),
