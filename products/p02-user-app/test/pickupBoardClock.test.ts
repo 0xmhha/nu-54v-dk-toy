@@ -1,5 +1,5 @@
 import {ownerPickupBoard} from '../src/merchant/pickupBoard';
-import {claimBoardSessions, closeBoardSessions, closeOwnedBoardSessions, orderClock, phoneClock, walletClock, type BoardSessionOwner} from '../src/wallet/boardClock';
+import {boardClockSaid, claimBoardSessions, closeBoardSessions, closeOwnedBoardSessions, orderClock, phoneClock, walletClock, type BoardSessionOwner} from '../src/wallet/boardClock';
 import {account, day, real, settle, shown, stops, world} from './fixtures/clockBoard';
 
 // The board search behind the pickup QR, the store entry proof and the board pages' question about unfinished orders
@@ -30,7 +30,14 @@ test('what was said about this phone\'s board stays through the other boards the
   // The permit has ended by the phone's time, and the board is too far behind to answer anything else. Two boards of
   // other customers advertise beside it, as in a store.
   mockWorld = world({lag: 1000, end: real - 500, near: ['mine', 'theirs', 'another'], strangers: ['theirs', 'another']});
+  const earlier = {};
+  orderClock.begin(earlier);
+  orderClock.say('button', earlier);
+  const mark = boardClockSaid('orders')!.serial;
   await expect(settle(ownerPickupBoard.open(account))).rejects.toThrow('BOARD_NOT_FOUND');
+  // What a session of the search says belongs to the search, the request that began when it was asked for: a screen
+  // that was up then shows it.
+  expect(boardClockSaid('orders')!.began).toBeGreaterThan(mark);
   expect(mockWorld.b.connects).toBe(3);
   expect(mockWorld.heard()).toEqual([['clock:81']]); // the status request after it is one this board does not take
   expect(shown()).toBe('permit-ended');
