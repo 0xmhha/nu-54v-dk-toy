@@ -6,7 +6,7 @@ import {
 } from '@nu54/protocol';
 import {orderRecords} from '../src/merchant/orderRecords';
 import {BoardLife, setupSteps, type BoardLifeProps} from '../src/wallet/BoardLife';
-import {boardClockSentences, orderClock, walletClock} from '../src/wallet/boardClock';
+import {boardClockSentences, closeBoardSessions, orderClock, walletClock} from '../src/wallet/boardClock';
 import {followReturn, newReturn, pendingReset, readResetAnswer, renewReturn, resetRequestText, settleReturn, returnRecord, returnStale, verifyReturn, type ReturnRecord} from '../src/wallet/boardReturn';
 import {builtInServers, serverFor} from '../src/wallet/networks';
 import {sendRecord, type SendRecord} from '../src/wallet/boardSend';
@@ -720,5 +720,33 @@ describe('the board\'s clock', () => {
     // What a session of the order screens says is not shown here.
     await Renderer.act(async () => { walletClock.begin({}); orderClock.say('button', by); });
     for (const sentence of Object.values(boardClockSentences)) expect(text()).not.toContain(sentence);
+  });
+});
+
+describe('a board page and the sessions that wait on it', () => {
+  afterEach(() => { closeBoardSessions('wallet'); closeBoardSessions('orders'); });
+  test('going to another board page, or back, closes them', async () => {
+    const first = jest.fn(), second = jest.fn(), orders = jest.fn();
+    await open('return');
+    walletClock.keep(first);
+    orderClock.keep(orders);
+    // Another page of the board: the page before it was left.
+    props = {...props, screen: 'reset'};
+    await render();
+    expect(first).toHaveBeenCalledTimes(1);
+    walletClock.keep(second);
+    await press('돌아가기');
+    await Renderer.act(async () => { tree!.unmount(); });
+    tree = undefined;
+    expect(second).toHaveBeenCalledTimes(1);
+    expect(orders).not.toHaveBeenCalled();
+  });
+  test('what one board page was told is not shown on the next', async () => {
+    await open('return');
+    await Renderer.act(async () => { walletClock.say('permit-ended', {}); });
+    expect(text()).toContain(boardClockSentences['permit-ended']);
+    props = {...props, screen: 'reset'};
+    await render();
+    expect(text()).not.toContain(boardClockSentences['permit-ended']);
   });
 });

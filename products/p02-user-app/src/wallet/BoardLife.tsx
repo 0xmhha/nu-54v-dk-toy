@@ -839,7 +839,7 @@ export function BoardLife(given: BoardLifeProps) {
   const props = {...given, ...useStore(given.store), withBoard};
   const Page = {setup: SetupPage, 'return-address': ReturnAddressPage, deposit: DepositPage, send: SendPage, return: ReturnPage, reset: ResetPage, 'operator-reset': OperatorResetPage}[props.screen];
   return <View style={styles.page} testID={'board-life-' + props.screen}>
-    <BoardClockNotice place="wallet" host="board" />
+    <BoardClockNotice key={props.screen} place="wallet" host={'board-' + props.screen} />
     <Page {...props} />
     <KitButton label={props.screen === 'operator-reset' ? '초기화 안내로' : '돌아가기'} run={() => props.go(props.screen === 'operator-reset' ? 'reset' : props.screen === 'return-address' ? 'setup' : 'board')} variant="secondary" />
   </View>;

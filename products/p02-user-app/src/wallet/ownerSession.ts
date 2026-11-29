@@ -63,6 +63,13 @@ function boardRefused(error: unknown): boolean {
 /** What a board counts in (a store's token); its wire and limits are in these units. */
 type Counts = Pick<PaymentToken,'decimals'|'boardDecimals'>;
 
+/**
+ * The session that holds the one link to a board of a Bluetooth module, and with it the one TLS state. The phone has
+ * one such module. Only that session may tell the native side to let go: a session that was closed, or that another
+ * took the link from, touches nothing any more.
+ */
+const holders = new WeakMap<object, OwnerSession>();
+
 export class OwnerSession {
   private link?: V2Link;
   private epoch?: Uint8Array;
@@ -91,8 +98,11 @@ export class OwnerSession {
     progress?: (active: boolean) => void;
   };
   private approvalProgressGeneration?: bigint;
-  /** The caller closed the session: no further link is opened for it. */
+  /** The session was closed, by its caller or by a session that took the board: it does nothing further. */
   private closed = false;
+  private leave!: () => void;
+  /** Settles when the session is closed, so that nothing it waits for outlasts it. */
+  private readonly gone = new Promise<void>(resolve => { this.leave = resolve; });
   /** Counts the links of this session, so that nothing queued for an earlier link runs on a later one. */
   private life = 0;
   /** Requests sent on this link. */
@@ -119,21 +129,28 @@ export class OwnerSession {
     private readonly clock: BoardClock = orderClock) {}
 
   async connect(handle: string): Promise<void> {
+    if (!this.spending) return this.open(handle);
     // The comparison with network time runs beside the handshake and is over before the phone reads its clock.
-    const agreed = this.spending ? this.clock.agrees().catch((): ClockAgreement => 'unknown') : undefined;
-    if (agreed) this.clock.begin(this);
-    await this.open(handle);
-    if (!agreed) return;
+    const agreed = this.clock.agrees().catch((): ClockAgreement => 'unknown');
+    this.clock.begin(this);
+    // Telling the time can take a minute and a half. The screen that asked for the session ends it when it is left.
+    const release = this.clock.keep(() => this.close());
     try {
-      await this.tellTime(handle, await agreed, true);
+      await this.open(handle);
+      this.clock.reach(this);
+      await this.tellTime(handle, await Promise.race([agreed, this.gone.then((): ClockAgreement => 'unknown')]), true);
     } catch (error) {
       this.fail();
       this.unsay();
       throw error;
+    } finally {
+      release();
     }
   }
 
+  /** A closed session says nothing more; it may still take back what it said. */
   private say(notice?: BoardClockNotice) {
+    if (this.closed && notice) return;
     this.said = notice;
     this.clock.say(notice, this);
   }
@@ -150,6 +167,7 @@ export class OwnerSession {
    * the session's own telling, not the one after a request the board refused (invoke).
    */
   private async tellTime(handle: string, agreed: ClockAgreement, first: boolean) {
+    if (this.closed) throw new Error('OWNER_DISCONNECTED');
     if (agreed === 'differs') this.say('phone-clock');
     if (agreed !== 'agrees') return;
     let late = false, pressed = false;
@@ -230,8 +248,9 @@ export class OwnerSession {
   private async reopen(handle: string) {
     this.fail();
     for (let again = false; ; again = true) {
+      if (this.closed) throw new Error('OWNER_DISCONNECTED');
       await this.released;
-      await new Promise<void>(resolve => { setTimeout(resolve, reconnectPause); });
+      await this.rest(reconnectPause);
       if (this.closed) throw new Error('OWNER_DISCONNECTED');
       this.ended = false;
       this.link = undefined;
@@ -248,16 +267,41 @@ export class OwnerSession {
     }
   }
 
+  /** Waits `ms` milliseconds, or until the session is closed. */
+  private rest(ms: number): Promise<void> {
+    return new Promise(resolve => {
+      const timer = setTimeout(resolve, ms);
+      this.gone.then(() => { clearTimeout(timer); resolve(); }).catch(() => {});
+    });
+  }
+
+  /**
+   * Takes the phone's one link to a board. A session that still held it is closed first: it lets go of its own link,
+   * and whatever it was waiting for ends. After that it can no longer end the link of this session.
+   */
+  private async take() {
+    for (let before = holders.get(this.ble); before && before !== this; before = holders.get(this.ble)) {
+      const live = !before.ended;
+      before.close();
+      await before.released;
+      if (live) await this.rest(reconnectPause);
+    }
+    if (this.closed) throw new Error('OWNER_DISCONNECTED');
+    holders.set(this.ble, this);
+  }
+
   private async open(handle: string): Promise<void> {
     this.life++;
     this.stage = 'none';
     this.refused = false;
     this.answered = undefined;
     try {
+      await this.take();
       const mtu = await this.ble.connectOwner(handle, OWNER_GATT.service, OWNER_GATT.input, OWNER_GATT.output);
       if (this.closed) {
-        // Closed while Bluetooth was connecting: the link that just opened is given back.
-        this.ble.disconnect().catch(() => {});
+        // Closed while Bluetooth was connecting. The link that just opened is given back, unless another session has
+        // taken the board since: then the link is that session's.
+        if (!holders.has(this.ble)) this.ble.disconnect().catch(() => {});
         throw new Error('OWNER_DISCONNECTED');
       }
       if (!Number.isInteger(mtu) || mtu < 23 || mtu > 517) throw new Error('INVALID_MTU');
@@ -356,7 +400,8 @@ export class OwnerSession {
     this.pending = undefined;
     for (const listener of this.listeners) listener.remove();
     this.listeners = [];
-    this.released = Promise.all([this.native.stopTls().catch(() => {}), this.ble.disconnect().catch(() => {})]);
+    // The native side has one link and one TLS state. Only the session they belong to ends them.
+    this.released = holders.get(this.ble) === this ? Promise.all([this.native.stopTls().catch(() => {}), this.ble.disconnect().catch(() => {})]) : Promise.resolve();
     const onEnd = this.onEnd;
     this.onEnd = undefined;
     onEnd?.();
@@ -364,7 +409,9 @@ export class OwnerSession {
 
   close() {
     this.closed = true;
+    this.leave();
     this.fail();
+    if (holders.get(this.ble) === this) holders.delete(this.ble);
     this.unsay();
   }
 
@@ -379,7 +426,8 @@ export class OwnerSession {
       // The first request after the board's answer about the time, and the board did not take its bytes: it had ended
       // the session after that answer, because the certificate was not valid at the time it had then. It may be now.
       // The request reached no session, so one new session is opened, told the time first, and asked the same.
-      if (!handle || !this.refused || this.closed) throw error;
+      if (!handle || !this.refused) throw error;
+      const release = this.clock.keep(() => this.close());
       try {
         await this.reopen(handle);
         await this.tellTime(handle, 'agrees', false);
@@ -387,6 +435,8 @@ export class OwnerSession {
         this.fail();
         this.unsay();
         throw failure;
+      } finally {
+        release();
       }
       return this.request(payload, ttl, replyTimeout, command, fixed, display, progress);
     }

@@ -1,5 +1,5 @@
 import React, {type ComponentProps} from 'react';
-import {View} from 'react-native';
+import {AppState, View} from 'react-native';
 import Renderer from 'react-test-renderer';
 import {OrderDetail} from '../src/merchant/OpenOrders';
 import {OrderPayment, type OrderPaymentActions, type OrderPaymentView} from '../src/merchant/OrderPayment';
@@ -7,7 +7,7 @@ import {PickupQrScreen} from '../src/merchant/PickupQr';
 import type {OpenOrder} from '../src/merchant/orderRecords';
 import {BoardClockNotice} from '../src/wallet/BoardClockNotice';
 import {WalletMaintenance} from '../src/wallet/WalletMaintenance.tsx';
-import {boardClockSentences, orderClock, walletClock, type BoardClockNotice as Notice} from '../src/wallet/boardClock';
+import {boardClockSentences, closeBoardSessions, leaveBoardClock, orderClock, stayBoardClock, walletClock, type BoardClockNotice as Notice} from '../src/wallet/boardClock';
 
 // Where the customer reads what to do about the board's clock: on the screen that opened the session it is about,
 // while that screen is up, and nowhere else.
@@ -125,5 +125,80 @@ describe('every screen that opens a session which tells the time shows the sente
     expect(text()).not.toContain(boardClockSentences.button);
     await say('button', walletClock);
     expect(times(boardClockSentences.button)).toBe(1);
+  });
+});
+
+describe('the screen ends the sessions that wait on it', () => {
+  // A session registers how to close it (BoardClock.keep) while it is busy with the board's clock, and a search of
+  // pickupBoard.ts for all its life.
+  afterEach(() => { closeBoardSessions('orders'); closeBoardSessions('wallet'); });
+
+  test('a screen that is left closes them, and one that is only drawn anew for its next step does not', async () => {
+    const close = jest.fn();
+    await show(<View key="confirm"><OrderPayment view={confirm} actions={actions} /></View>);
+    orderClock.keep(close);
+    await show(<View key="waiting"><OrderPayment view={waiting} actions={actions} /></View>);
+    expect(close).not.toHaveBeenCalled();
+    await leave();
+    expect(close).toHaveBeenCalledTimes(1);
+  });
+
+  test('the pickup QR, an order\'s page and the device page close them when the customer goes back', async () => {
+    for (const page of [
+      <PickupQrScreen order={order} back={() => {}} />,
+      <OrderDetail order={order} amount="12,500원" fresh now={1_764_000_100} actions={{answer: () => {}, refresh: () => {}, back: () => {}}} />,
+      <WalletMaintenance {...device} />,
+    ]) {
+      const close = jest.fn();
+      await show(page);
+      orderClock.keep(close);
+      await leave();
+      expect(close).toHaveBeenCalledTimes(1);
+    }
+  });
+
+  test('a screen closes the sessions of its own side only', async () => {
+    const orders = jest.fn(), wallet = jest.fn();
+    await show(<WalletMaintenance {...device} clockPlace="wallet" />);
+    orderClock.keep(orders);
+    walletClock.keep(wallet);
+    await leave();
+    expect(wallet).toHaveBeenCalledTimes(1);
+    expect(orders).not.toHaveBeenCalled();
+  });
+
+  test('the app going to the background closes them, and coming back does not', async () => {
+    const heard: ((state: 'active' | 'background') => void)[] = [];
+    jest.spyOn(AppState, 'addEventListener').mockImplementation((name, run) => {
+      if (name === 'change') heard.push(run as (state: string) => void);
+      return {remove() {}} as ReturnType<typeof AppState.addEventListener>;
+    });
+    const close = jest.fn();
+    await show(<OrderPayment view={confirm} actions={actions} />);
+    orderClock.keep(close);
+    expect(heard.length).toBeGreaterThan(0);
+    await Renderer.act(async () => { for (const run of heard) run('active'); });
+    expect(close).not.toHaveBeenCalled();
+    await Renderer.act(async () => { for (const run of heard) run('background'); });
+    expect(close).toHaveBeenCalledTimes(1);
+  });
+
+  test('a session that started after the screen was left belongs to the next screen and stays', async () => {
+    const before = jest.fn(), after = jest.fn();
+    stayBoardClock('orders', 'gone', 0);
+    orderClock.keep(before);
+    leaveBoardClock('orders', 'gone');
+    orderClock.keep(after);
+    await Renderer.act(async () => {});
+    expect(before).toHaveBeenCalledTimes(1);
+    expect(after).not.toHaveBeenCalled();
+  });
+
+  test('a session that let go of the screen is not closed by it', async () => {
+    const close = jest.fn();
+    await show(<OrderPayment view={confirm} actions={actions} />);
+    orderClock.keep(close)();
+    await leave();
+    expect(close).not.toHaveBeenCalled();
   });
 });

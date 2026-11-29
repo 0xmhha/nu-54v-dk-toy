@@ -81,37 +81,74 @@ export function watchBoardClock(run: () => void) {
   return () => { watchers.delete(run); };
 }
 
+// The board sessions a screen has to end when the customer leaves it or the app goes to the background: a session for
+// as long as it is busy with the board's clock, which can take a minute and a half, and a session that nothing but the
+// screen holds (pickupBoard.ts) for all its life. Whoever opens such a session says how to close it.
+const sessions = new Map<BoardClockPlace, Map<() => void, number>>();
+let kept = 0;
+/** Closes the sessions of a place that were kept up to number `until`: all of them when it is not given. */
+export function closeBoardSessions(place: BoardClockPlace, until = kept) {
+  for (const [close, number] of [...(sessions.get(place) ?? [])]) {
+    if (number > until) continue;
+    sessions.get(place)!.delete(close);
+    close();
+  }
+}
+
 // A screen shows what was said at its place while it was up, and nothing older: a sentence left by a request made on
 // another screen of the same side is not its own. A screen that is only drawn anew, without having been left, goes on.
 const visits = new Map<string, {since: number; left: boolean}>();
+const screen = (place: BoardClockPlace, host: string) => `${place}/${host}`;
 /** The number after which screen `host` may show what is said: that of its visit, or of now when it was left. */
-export function boardClockVisit(host: string) {
-  const open = visits.get(host);
+export function boardClockVisit(place: BoardClockPlace, host: string) {
+  const open = visits.get(screen(place, host));
   return open && !open.left ? open.since : serial;
 }
-export function stayBoardClock(host: string, since: number) { visits.set(host, {since, left: false}); }
-export function leaveBoardClock(host: string) {
-  const open = visits.get(host);
-  if (open) open.left = true;
+export function stayBoardClock(place: BoardClockPlace, host: string, since: number) {
+  const open = visits.get(screen(place, host));
+  if (open?.since === since) open.left = false; else visits.set(screen(place, host), {since, left: false});
+}
+/**
+ * A screen goes. When it is not drawn anew in the same step, it is left, and the board sessions that were waiting on
+ * it at that moment are closed with it (closeBoardSessions).
+ */
+export function leaveBoardClock(place: BoardClockPlace, host: string) {
+  const open = visits.get(screen(place, host)), until = kept;
+  if (!open) return;
+  open.left = true;
+  Promise.resolve().then(() => { if (open.left) closeBoardSessions(place, until); }).catch(() => {});
 }
 
 /**
  * What a session needs to tell the time: the comparison with network time, and where the customer reads what to do.
- *   begin  a session that tells the time starts at this place: what an earlier one left there is forgotten
+ *   begin  a request of the customer that tells the time starts at this place: what an earlier one left is forgotten
+ *   reach  a session of such a request has reached its board (the pinned handshake is done): what an earlier session
+ *          said about that board is forgotten, and this one says what it finds
  *   say    what the customer reads about session `by`; without a notice, only what `by` itself said is taken back
+ *   keep   the screens of this place close the session with `close` when they are left; returns how to let go of it
  */
 export type BoardClock = {
+  place: BoardClockPlace;
   agrees: () => Promise<ClockAgreement>;
   begin: (by: object) => void;
+  reach: (by: object) => void;
   say: (notice: BoardClockNotice | undefined, by: object) => void;
+  keep: (close: () => void) => () => void;
 };
 export function boardClockAt(place: BoardClockPlace): BoardClock {
   return {
+    place,
     agrees: () => phoneClockAgrees(phoneClock.network),
     begin: () => put(place),
+    reach: () => put(place),
     say: (notice, by) => {
       if (notice) put(place, {notice, by, serial: ++serial});
       else if (said.get(place)?.by === by) put(place);
+    },
+    keep: close => {
+      if (!sessions.has(place)) sessions.set(place, new Map());
+      sessions.get(place)!.set(close, ++kept);
+      return () => { sessions.get(place)?.delete(close); };
     },
   };
 }
