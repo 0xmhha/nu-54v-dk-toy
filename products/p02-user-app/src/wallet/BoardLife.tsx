@@ -1,4 +1,4 @@
-import React, {useCallback, useEffect, useMemo, useRef, useState} from 'react';
+import React, {useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState} from 'react';
 import {Image, StyleSheet, Text, TextInput, View} from 'react-native';
 import {
   boardUnit, bytesToHex, dollarToken, fromBase64, payerEnrollChallenge, paymentProfile, paymentToken, paysThroughEscrow, stableNetCoin, tokenAmount, type PayerEnrollment, type PaymentToken,
@@ -20,6 +20,8 @@ import {
   returnRecord, returnStale, serverFailure, settleReturn, submitReturn, verifyReturn, type PendingReset, type ResetBlock, type ReturnRecord,
 } from './boardReturn.ts';
 import {forgetSend, type SendRecord} from './boardSend.ts';
+import {claimBoardSessions, closeOwnedBoardSessions, walletClock, type BoardSessionOwner} from './boardClock.ts';
+import {BoardClockNotice} from './BoardClockNotice.tsx';
 import type {BoardWait} from './boardSteps.ts';
 import {boardTurn} from './boardTurn.ts';
 import {normalizeEvmAddress, readEvmReceiveBalance} from './evmTransfer.ts';
@@ -45,6 +47,8 @@ export type BoardLifeProps = {
   work: (run: () => Promise<void>, failure: (error: unknown) => string) => void;
   say: (message: string) => void;
   withBoard: <T>(handle: string, run: (session: OwnerSession) => Promise<T>) => Promise<T>;
+  /** The board sessions the page on screen started and has to close when it is left; BoardLife sets it. */
+  sessions?: BoardSessionOwner;
   wait: (wait?: BoardWait) => void;
   commit: (change: (head: WalletStorage) => WalletStorage) => Promise<unknown>;
   copy: (text: string) => void;
@@ -379,14 +383,15 @@ function DepositPage(props: BoardLifeProps) {
 const unfinished = (stored: WalletStorage) => !!(stored.signing || stored.pendingEvm || stored.pendingChain || stored.pendingBip48);
 
 /** What still needs the key of this account, from this phone's records and the store's server. */
-async function askResetBlock(verified: Pick<NonNullable<WalletStorage['verified']>, 'address' | 'generation'> | undefined): Promise<ResetBlock> {
+async function askResetBlock(verified: Pick<NonNullable<WalletStorage['verified']>, 'address' | 'generation'> | undefined, owner?: BoardSessionOwner): Promise<ResetBlock> {
   if (!Http || !verified) return {orders: 0, returning: false, unreadable: false, server: 'none'};
   // A build that orders from a store page asks the customer entrance, with the board's own account proof, how many
   // orders of the account are unfinished: a store credential, when the phone holds one, knows only the orders of
   // the customer that store issued. The proof opens a connection to the board, so it waits its turn (boardTurn.ts).
   // The board's Bluetooth is loaded only where it is asked: a build of the earlier route never asks here.
   const entrance = ordersWithoutRegistration()
-    ? () => boardTurn(() => accountOpenOrders(configuredEntrance(), (require('../merchant/pickupBoard.ts') as typeof import('../merchant/pickupBoard.ts')).ownerPickupBoard, verified.address))
+    ? () => boardTurn(() => accountOpenOrders(configuredEntrance(), {open: (expected: string) =>
+      (require('../merchant/pickupBoard.ts') as typeof import('../merchant/pickupBoard.ts')).ownerPickupBoard.open(expected, walletClock, owner)}, verified.address))
     : undefined;
   return readResetBlock(Http, orderRecords(Http), {payer: verified.address, generation: String(verified.generation)}, () =>
     credential().then(({client}) => client, error => {
@@ -401,10 +406,10 @@ function useResetBlock(props: BoardLifeProps) {
   // erase first withholds the deposit address), and a question asked on that would connect to the board again and
   // end the session that waits for SW1 and the PIN.
   const read = useCallback(async () => {
-    const value = await askResetBlock(address === undefined || generation === undefined ? undefined : {address, generation});
+    const value = await askResetBlock(address === undefined || generation === undefined ? undefined : {address, generation}, props.sessions);
     setBlock(value);
     return value;
-  }, [address, generation]);
+  }, [address, generation, props.sessions]);
   useEffect(() => { if (!fixture) read().catch(() => {}); }, [fixture, read]);
   return {block, read};
 }
@@ -571,7 +576,7 @@ function ReturnPage(props: BoardLifeProps) {
       const money = await read();
       if (!money) { say('보드 계정의 잔액을 확인하지 못해 반납을 시작하지 않았습니다.'); return; }
       if (money.latest !== money.units) { say(unsettled); return; }
-      const fresh = await askResetBlock(verified);
+      const fresh = await askResetBlock(verified, props.sessions);
       // With nothing to send the server is not asked to accept anything, so its silence counts against it.
       if (resetBlocked(fresh) || fresh.unreadable || (money.units === 0n && resetUnknown(fresh))) throw new Error('RESET_BLOCKED');
       const {client, policy} = await credential();
@@ -646,7 +651,7 @@ function ReturnPage(props: BoardLifeProps) {
     if (!money) throw new Error('BALANCE_UNKNOWN');
     if (money.units > 0n && money.latest > 0n) { await keep(undefined); say('새로 들어온 돈이 있어 초기화하지 않았습니다. 그 돈도 반납하세요.'); return; }
     if (money.units > 0n || money.latest > 0n) { say(unsettled); return; }
-    const fresh = await askResetBlock(verified);
+    const fresh = await askResetBlock(verified, props.sessions);
     if (resetBlocked(fresh)) throw new Error('RESET_BLOCKED');
     if (resetUnknown(fresh)) throw new Error('RESET_UNKNOWN');
     await loss.verify();
@@ -772,7 +777,8 @@ function OperatorResetPage(props: BoardLifeProps) {
     await finishReset(props);
   }, error => error instanceof Error && error.message === 'RESET_ANSWER_OTHER' ? '이전 요청의 답입니다. 지금 요청의 답을 받으세요.'
     : error instanceof Error && error.message === 'RESET_ANSWER' ? '운영자의 답 형식이 맞지 않습니다.'
-    : error instanceof Error && error.message === 'OWNER_DISCONNECTED' ? '보드가 답하지 않았습니다. 답이 틀렸거나 요청이 끝났을 수 있습니다. 보드의 LED를 확인하고, 초기화되지 않았다면 새 요청을 만드세요.' : resetFailure(error));
+    // The same when another request of this phone took the board from this one: what the board did is not known.
+    : error instanceof Error && ['OWNER_DISCONNECTED', 'BOARD_TAKEN'].includes(error.message) ? '보드가 답하지 않았습니다. 답이 틀렸거나 요청이 끝났을 수 있습니다. 보드의 LED를 확인하고, 초기화되지 않았다면 새 요청을 만드세요.' : resetFailure(error));
   const scan = async () => {
     if (!ShopQr) return;
     try { const raw = await ShopQr.scan(); if (raw) setAnswer(raw); } catch { props.say('QR을 읽지 못했습니다. 답을 붙여 넣으세요.'); }
@@ -831,11 +837,20 @@ function useStore(fixture?: Store) {
 }
 
 export function BoardLife(given: BoardLifeProps) {
+  // What a board page asks of the board is of no use once the page is left: the sessions its requests started, and
+  // that are still telling the time or searching then, are closed with it (boardClock.ts). Each page is one screen.
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  const sessions = useMemo<BoardSessionOwner>(() => new Set(), [given.screen]);
+  useLayoutEffect(() => {
+    sessions.left = false;
+    return () => closeOwnedBoardSessions(sessions);
+  }, [sessions]);
   // Every session of these pages takes its turn with the open-order question (boardTurn.ts).
-  const withBoard: BoardLifeProps['withBoard'] = (handle, run) => boardTurn(() => given.withBoard(handle, run));
-  const props = {...given, ...useStore(given.store), withBoard};
+  const withBoard: BoardLifeProps['withBoard'] = (handle, run) => boardTurn(() => claimBoardSessions(sessions, () => given.withBoard(handle, run)));
+  const props = {...given, ...useStore(given.store), withBoard, sessions};
   const Page = {setup: SetupPage, 'return-address': ReturnAddressPage, deposit: DepositPage, send: SendPage, return: ReturnPage, reset: ResetPage, 'operator-reset': OperatorResetPage}[props.screen];
   return <View style={styles.page} testID={'board-life-' + props.screen}>
+    <BoardClockNotice key={props.screen} place="wallet" host={'board-' + props.screen} />
     <Page {...props} />
     <KitButton label={props.screen === 'operator-reset' ? '초기화 안내로' : '돌아가기'} run={() => props.go(props.screen === 'operator-reset' ? 'reset' : props.screen === 'return-address' ? 'setup' : 'board')} variant="secondary" />
   </View>;

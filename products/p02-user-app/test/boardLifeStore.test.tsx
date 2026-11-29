@@ -515,3 +515,33 @@ describe('what this app cannot do yet is said in place of the action', () => {
     expect(text()).not.toContain(cannotReturn);
   });
 });
+
+describe('the questions a board page asks of the board are the page\'s', () => {
+  const mockBoard = jest.requireMock<{ownerPickupBoard: {open: (...given: unknown[]) => Promise<unknown>}}>('../src/merchant/pickupBoard.ts').ownerPickupBoard;
+  const plain = mockBoard.open;
+  const asked: unknown[][] = [];
+  beforeEach(() => { asked.length = 0; mockBoard.open = (...given: unknown[]) => { asked.push(given); return plain(...given); }; });
+  afterEach(() => { mockBoard.open = plain; });
+
+  test('each names the page as the one that closes it, and a page that was left has closed them', async () => {
+    await open('reset');
+    await press('앱에서 초기화 계속');
+    await press('보드 초기화'); // asks again right before the board is
+    expect(asked.length).toBeGreaterThanOrEqual(2);
+    const owners = asked.map(given => given[2] as Set<unknown> & {left?: boolean});
+    for (const owner of owners) expect(owner).toBeInstanceOf(Set);
+    expect(new Set(owners).size).toBe(1);
+    expect(owners[0].left).toBeFalsy();
+    await Renderer.act(async () => { tree!.unmount(); });
+    tree = undefined;
+    expect(owners[0].left).toBe(true);
+  });
+
+  test('no question of a board page is asked without it', () => {
+    // The return's start and the reset after a return ask the same question from inside their own steps.
+    const source = jest.requireActual<typeof import('fs')>('fs').readFileSync(jest.requireActual<typeof import('path')>('path').join(__dirname, '../src/wallet/BoardLife.tsx'), 'utf8');
+    const calls = source.split('\n').filter(line => /await askResetBlock\(/.test(line));
+    expect(calls.length).toBeGreaterThanOrEqual(3);
+    for (const line of calls) expect(line).toMatch(/props\.sessions\)/);
+  });
+});

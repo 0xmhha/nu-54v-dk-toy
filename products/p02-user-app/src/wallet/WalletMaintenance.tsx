@@ -2,6 +2,8 @@ import {inputPlaceholder} from '../ui/theme.ts';
 import {useLayoutEffect,useRef,useState} from 'react';
 import {Pressable,StyleSheet,Text,TextInput,View} from 'react-native';
 import {RenterReturnStatus} from './RenterReturnStatus.tsx';
+import {claimBoardSessions, closeOwnedBoardSessions, type BoardClockPlace, type BoardSessionOwner} from './boardClock.ts';
+import {BoardClockNotice} from './BoardClockNotice.tsx';
 import {verifyFirmwareCandidate,type FirmwareCandidate,type FirmwareCandidateTrust} from './firmwareCandidate.ts';
 import type {FirmwareInputPower} from './firmwarePowerWire.ts';
 import type {RunningFirmware} from './firmwareStatusWire.ts';
@@ -25,6 +27,8 @@ type Props = {
   campaign:(handle:string,request:string,board:OwnerStatus)=>Promise<string>;
   back:()=>void; backLabel?:string; backup:()=>void; orders:()=>void; rental?:()=>void;
   rentalOriginalDetail?:boolean; navigateRentalOriginal?:(detail:boolean)=>void;
+  /** The side whose board sessions this page opens (boardClock.ts); the order screens when not given. */
+  clockPlace?:BoardClockPlace;
 };
 
 function Action({label,run,disabled=false}:{label:string;run:()=>void;disabled?:boolean}) {
@@ -32,7 +36,20 @@ function Action({label,run,disabled=false}:{label:string;run:()=>void;disabled?:
     disabled={disabled} onPress={run} style={styles.action}><Text>{label}</Text></Pressable>;
 }
 
+/**
+ * The device page, under the sentence about the board's clock that one of its sessions may leave. A session that one
+ * of its requests started and that is still telling the time when the page is left is closed with it.
+ */
 export function WalletMaintenance(props:Props) {
+  const [mine]=useState<BoardSessionOwner>(()=>new Set());
+  useLayoutEffect(()=>{mine.left=false;return ()=>closeOwnedBoardSessions(mine);},[mine]);
+  const own=<A extends unknown[],R>(run:(...given:A)=>R)=>(...given:A)=>claimBoardSessions(mine,()=>run(...given));
+  return <><BoardClockNotice place={props.clockPlace} host="device" /><Maintenance {...props} read={own(props.read)} campaign={own(props.campaign)}
+    runningFirmware={props.runningFirmware&&own(props.runningFirmware)} inputPower={props.inputPower&&own(props.inputPower)}
+    tools={props.tools&&own(props.tools)} find={props.find&&own(props.find)} /></>;
+}
+
+function Maintenance(props:Props) {
   const {language,scope,active,signing,unsettled,approvalHold,networkBusy,devices,scan,read,runningFirmware,inputPower,tools,find,speak,campaign,back,backup,orders,rental}=props;
   const t=(ko:string,en:string)=>language==='ko'?ko:en;
   const [route,setRoute]=useState<'update'|'erase'|'tools'>('update');

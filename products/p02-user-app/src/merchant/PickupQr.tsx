@@ -1,7 +1,9 @@
-import React, {useEffect, useMemo, useRef, useState} from 'react';
+import React, {useEffect, useLayoutEffect, useMemo, useRef, useState} from 'react';
 import {AppState, Image, StyleSheet, Text, View} from 'react-native';
 import {Card, KitButton} from '../ui/kit.tsx';
 import {color, font, radius, type} from '../ui/theme.ts';
+import {claimBoardSessions, closeOwnedBoardSessions, type BoardSessionOwner} from '../wallet/boardClock.ts';
+import {BoardClockNotice} from '../wallet/BoardClockNotice.tsx';
 import {receiveQr} from '../wallet/receivePresentation.ts';
 import {shortAccount, type IssuedPickup} from './customerEntrance.ts';
 import type {OpenOrder} from './orderRecords.ts';
@@ -30,7 +32,20 @@ const timeOfDay = (seconds: number) => {
  * The pickup QR of a ready order. Each QR comes from a new account proof of the paying board and lives about a
  * minute; a new one is asked for shortly before the end while the screen is in front.
  */
-export function PickupQrScreen({order, issue, back, contact, now = systemNow}: {
+export function PickupQrScreen(props: React.ComponentProps<typeof PickupQrPage>) {
+  // Each QR asks the board for a proof in a search of its own; what its session says about the board's clock is read
+  // here. Nothing else holds that search, and the proof is of no use without this screen: when the screen is left, the
+  // searches its QRs started are closed, and no other.
+  const [mine] = useState<BoardSessionOwner>(() => new Set());
+  useLayoutEffect(() => {
+    mine.left = false;
+    return () => closeOwnedBoardSessions(mine);
+  }, [mine]);
+  const {issue} = props;
+  return <><BoardClockNotice host="pickup" /><PickupQrPage {...props} issue={issue && (() => claimBoardSessions(mine, issue))} /></>;
+}
+
+function PickupQrPage({order, issue, back, contact, now = systemNow}: {
   order: OpenOrder;
   /** One new QR, or what stands in the way. Undefined when this app has no entrance address. */
   issue?: () => Promise<IssuedPickup>;
@@ -54,6 +69,9 @@ export function PickupQrScreen({order, issue, back, contact, now = systemNow}: {
     try {
       const next = await issue().catch((): IssuedPickup => ({kind: 'unavailable'}));
       if (!live.current) return;
+      // Another request of this phone took the board. This screen asks for no further QR by itself: the QR that
+      // stands runs out, and the customer asks for the next one.
+      if (next.kind === 'no-board' && next.taken) made.current = automaticQrs;
       if (next.kind === 'qr') {
         made.current++;
         // The phone's clock may differ from the server's; a lifetime that makes no sense is taken as the usual minute.

@@ -35,6 +35,7 @@ import {decodeWalletStorage, storedWalletConnects, testedBoard, withoutBoardAcco
 import {persistWalletSignature, WalletProfileStore} from './walletStorage.ts';
 import {importRecoveryTrust} from './recoveryProof.ts';
 import {BoardStepPanel} from './BoardStepPanel.tsx';
+import {closeBoardSessions, walletClock} from './boardClock.ts';
 import {boardFailure, forgetReturn, pendingReset} from './boardReturn.ts';
 import {forgetSend} from './boardSend.ts';
 import {recentStores} from '../merchant/storeDirectory.ts';
@@ -412,6 +413,7 @@ export function WalletHome({rental, orders, permission, honorExistingRental, onP
         connection.current = undefined;
         setMessage('기기 연결을 닫았습니다. 계속하려면 다시 인증하세요.');
       }
+      closeBoardSessions('wallet');
       setRestore(undefined);
       setRecoveryTarget(undefined);
       setBackup(undefined);
@@ -444,6 +446,7 @@ export function WalletHome({rental, orders, permission, honorExistingRental, onP
       background.remove();
       connection.current?.close();
       connection.current = undefined;
+      closeBoardSessions('wallet');
     };
   // The shell decides once whether it draws the tabs.
   // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -540,7 +543,7 @@ export function WalletHome({rental, orders, permission, honorExistingRental, onP
     const scope=maintenanceScope(currentStorage.current);
     if(AppState.currentState!=='active'||!native||!profile||scope.mode!=='personal'||profile.device!==scope.board||
         currentStorage.current?.signing||connection.current)throw new Error('MAINTENANCE_SCOPE');
-    const session=new OwnerSession(Ble,native,profile,!!currentStorage.current?.spendingBoard);
+    const session=new OwnerSession(Ble,native,profile,!!currentStorage.current?.spendingBoard,walletClock);
     connection.current=session;
     try{
       await session.connect(handle);
@@ -560,7 +563,8 @@ export function WalletHome({rental, orders, permission, honorExistingRental, onP
   /** One authenticated session with the enrolled board, whatever its owner state is. */
   async function boardRequest<T>(handle: string, run: (session: OwnerSession) => Promise<T>) {
     if (!native || !profile || connection.current || currentStorage.current?.enrollment?.device !== profile.device) throw new Error('PROFILE_REQUIRED');
-    const session = new OwnerSession(Ble, native, profile);
+    // A board this phone already holds as its spending wallet is told the time first: one that was off refuses the rest.
+    const session = new OwnerSession(Ble, native, profile, currentStorage.current?.spendingBoard?.device === profile.device, walletClock);
     connection.current = session;
     try {
       await connectBoard(session, handle);
@@ -597,7 +601,9 @@ export function WalletHome({rental, orders, permission, honorExistingRental, onP
       await session.connect(handle);
       setPermitNeeded(false);
     } catch (error) {
-      if (session.reached !== 'bluetooth') throw error;
+      // Only a board that ended the handshake says so. A session the app itself ended (its page was left, the app
+      // went to the background, another request took the board) fails as any cancelled step does.
+      if (!session.permitRefused) throw error;
       setPermitNeeded(true);
       throw new Error('BOARD_PERMIT');
     }
@@ -2413,7 +2419,7 @@ export function WalletHome({rental, orders, permission, honorExistingRental, onP
       </>}
       {stored&&(maintenanceScreen||screen==='rental-maintenance'||screen==='rental-original-payment')&&<WalletMaintenance
         rentalOriginalDetail={screen==='rental-original-payment'} navigateRentalOriginal={navigateRentalOriginal}
-        language={language} scope={maintenanceScreen?maintenanceScope(stored):{mode:'rental'}}
+        language={language} scope={maintenanceScreen?maintenanceScope(stored):{mode:'rental'}} clockPlace="wallet"
         active={homeActive} signing={!!stored.signing} unsettled={!!(stored.pendingEvm||stored.pendingChain)}
         networkBusy={busy} devices={found} scan={()=>scan()}
         read={handle=>maintenanceRequest(handle,session=>session.maintenanceStatus())}

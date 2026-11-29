@@ -7,6 +7,7 @@ import {
   recoverSigner as mockRecover, signDigest as mockSign, toBase64 as mockBase64, utf8Encode, type CommerceOrder, type ServiceRequestV2,
 } from '@nu54/protocol';
 import {CustomerOrders, holdOver, missingUnits, shownBalance} from '../src/merchant/CustomerOrders';
+import {boardClockSentences, orderClock} from '../src/wallet/boardClock';
 import {forgetEntranceWaits} from '../src/merchant/customerEntrance';
 import {customerSubject} from '../src/merchant/storeAccess';
 import {readProfiles} from '../src/wallet/readProfiles';
@@ -1037,4 +1038,15 @@ describe('taking an unpaid cart back', () => {
     expect(button('주문 그만두기')).toBeUndefined();
     expect(cancels()).toEqual([]);
   });
+});
+
+test('the store page shows what the session of its account proof says about the board\'s clock', async () => {
+  const by = {};
+  await open();
+  for (const sentence of Object.values(boardClockSentences)) expect(screen()).not.toContain(sentence);
+  // As while the proof for the order is asked of a board that was off for more than a day.
+  await Renderer.act(async () => { orderClock.begin(by); orderClock.say('button', by); });
+  expect(screen().split(boardClockSentences.button)).toHaveLength(2);
+  await Renderer.act(async () => { orderClock.say(undefined, by); });
+  expect(screen()).not.toContain(boardClockSentences.button);
 });

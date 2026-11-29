@@ -2,6 +2,7 @@ import React from 'react';
 import ReactTestRenderer from 'react-test-renderer';
 import {AppState, type AppStateStatus} from 'react-native';
 import {WalletHome} from '../src/wallet/WalletHome';
+import {orderClock, walletClock} from '../src/wallet/boardClock';
 
 let mockSaved = '';
 const mockSign = jest.fn();
@@ -171,4 +172,30 @@ test('W27 decline opens W02 and the same local outcome survives restart without 
     if(tree!)await ReactTestRenderer.act(async()=>tree.unmount());
     stateListener.mockRestore();
   }
+});
+
+test('the wallet screens close the board sessions kept on their side when the app goes to the background and when they go away', async () => {
+  // A session that is busy with the board's clock, or a board search nothing else holds, says how to close it.
+  mockSaved = '';
+  const heard: ((state: AppStateStatus) => void)[] = [];
+  const listen = jest.spyOn(AppState, 'addEventListener').mockImplementation((name, run) => {
+    if (name === 'change') heard.push(run as (state: AppStateStatus) => void);
+    return {remove() {}} as ReturnType<typeof AppState.addEventListener>;
+  });
+  const first = jest.fn(), second = jest.fn(), orders = jest.fn();
+  let tree: ReactTestRenderer.ReactTestRenderer;
+  await ReactTestRenderer.act(async () => { tree = ReactTestRenderer.create(<WalletHome {...props} />); });
+  walletClock.keep(first);
+  const letGo = orderClock.keep(orders);
+  expect(heard.length).toBeGreaterThan(0);
+  await ReactTestRenderer.act(async () => { for (const run of heard) run('active'); });
+  expect(first).not.toHaveBeenCalled();
+  await ReactTestRenderer.act(async () => { for (const run of heard) run('background'); });
+  expect(first).toHaveBeenCalledTimes(1);
+  walletClock.keep(second);
+  await ReactTestRenderer.act(async () => { tree!.unmount(); });
+  expect(second).toHaveBeenCalledTimes(1);
+  expect(orders).not.toHaveBeenCalled();
+  letGo();
+  listen.mockRestore();
 });

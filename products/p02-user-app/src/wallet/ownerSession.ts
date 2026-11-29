@@ -3,12 +3,15 @@ import {sha256} from '@noble/hashes/sha256';
 import {
   dollarToken, fromBoard, toBoard, type PaymentToken,
   bigToBytes, bytesToBig, bytesToHex, concat, equalBytes, encodeV2StreamFrame, encodeApprovalProgressOffer, encodePaymentReview, readPaymentReview, fromBase64, hexToBytes, toBase64, V2Journal, V2Link, V2StreamDecoder,
+  clockRequest, clockSettled, readClock, V2_CLOCK_SECONDS, type V2ClockReply,
   orderBoardRequest, orderLockFor, orderTokenName, quoteV2Layout, recoverSigner, verifyOrderLockFor, walletReturnDigestFor,
   verifyCommerceApproval, type VerifiedCommercePayment, type V2Request,
 } from '@nu54/protocol';
 import type {Spec as NativeTLS} from '../specs/NativeOwnerWallet.ts';
 import type {Spec as NativeBLE} from '../specs/NativeRenterBle.ts';
 import {verifyBip48Partial, type Bip48Policy} from './bip48Wallet.ts';
+import {orderClock, type BoardClock, type BoardClockNotice, type ClockAgreement} from './boardClock.ts';
+import {boardLinkTurn, nextBoardLinkTurn} from './boardLink.ts';
 import {readDirectTransfer,verifySignedTransfer,verifyTransferAuthority} from './evmTransfer.ts';
 import {bip48Participant, bitcoinWatchDescriptors, bitcoinXpubCommand, chainPublicCommand, readChainPublic, type ChainAccount} from './chainAccounts.ts';
 import {verifyChainSigned, type ChainTransfer} from './chainTransfer.ts';
@@ -37,9 +40,36 @@ const time = () => BigInt(Math.floor(Date.now() / 1000));
 const ownerTtl = 90, actionTtl = 150, returnTtl = 295;
 // Another firmware profile refuses these short requests when they live longer than 10 seconds.
 const briefTtl = 8;
+// Telling the time (packages/protocol/v2/transport.md, "The `clock` command"). The board answers at once, or never:
+// when it ends a session it says nothing and keeps the Bluetooth link (device_pilot.c reset_link), so silence for
+// this long is the only sign of a request it did not take. No build takes the time from a session older than 60
+// seconds (CONFIG_NU54_CLOCK_SESSION_SECONDS).
+const clockReplySeconds = 6, clockSessionLimit = 60_000;
+// Before the phone connects to the same board again it gives its own Bluetooth this long to let go of the last link.
+// Neither platform tells the app when that is done: on iOS the late notice of the old link's end would close the new
+// one (RenterBle.mm didDisconnectPeripheral), on Android the old link may still be up when the next is asked for.
+const reconnectPause = 600;
+
+/**
+ * Whether a Bluetooth write failed because the board did not take it, which is how a session that the board ended
+ * shows: the link is still there and the write is answered with an error. Android reports the board's error number
+ * (3, write not permitted: device_pilot.c receive_bytes), iOS one code for every write that did not go through. A
+ * link that was lost has other codes, and says nothing about whether the board got the bytes.
+ */
+function boardRefused(error: unknown): boolean {
+  const {code, message} = (error ?? {}) as {code?: unknown; message?: unknown};
+  return code === 'GATT_WRITE' || (code === 'WRITE_FAILED' && message === 'status 3');
+}
 
 /** What a board counts in (a store's token); its wire and limits are in these units. */
 type Counts = Pick<PaymentToken,'decimals'|'boardDecimals'>;
+
+/**
+ * The session that holds the one link to a board of a Bluetooth module, and with it the one TLS state. The phone has
+ * one such module. Only that session may tell the native side to let go: a session that was closed, or that another
+ * took the link from, touches nothing any more.
+ */
+const holders = new WeakMap<object, OwnerSession>();
 
 export class OwnerSession {
   private link?: V2Link;
@@ -51,8 +81,21 @@ export class OwnerSession {
   private listeners: {remove(): void}[] = [];
   private decode = new V2StreamDecoder();
   private ended = false;
-  /** How far `connect` got. A board without a live operator permit accepts Bluetooth and ends the TLS handshake. */
+  /**
+   * How far `connect` got. A board without a live operator permit accepts Bluetooth and ends the TLS handshake. Once a
+   * link of this session reached the board it stays at that: a later link that fails says nothing about the permit.
+   */
   reached: 'none' | 'bluetooth' | 'board' = 'none';
+  /**
+   * The board accepted Bluetooth and did not take the session, and nothing in the app ended the session first: the
+   * board has no live operator permit. A session that its page, its side or the app closed, or that another request
+   * took the board from, got no answer about the permit, however far it had come.
+   */
+  get permitRefused() {
+    return this.reached === 'bluetooth' && !this.closed;
+  }
+  /** How far the link that is being opened got. */
+  private stage: 'none' | 'bluetooth' | 'board' = 'none';
   private opened = 0;
   private mtu = 20;
   // The board reads the route from the first BLE write of a link: C1 management is 1. The
@@ -64,17 +107,241 @@ export class OwnerSession {
     progress?: (active: boolean) => void;
   };
   private approvalProgressGeneration?: bigint;
+  /** The session was closed, by its caller or by a session that took the board: it does nothing further. */
+  private closed = false;
+  /** Another session took the link from this one: a newer request has the board now. */
+  taken = false;
+  /** The number of the turn in which this session took the link (boardLinkTurn), 0 before. */
+  turn = 0;
+  private leave!: () => void;
+  /** Settles when the session is closed, so that nothing it waits for outlasts it. */
+  private readonly gone = new Promise<void>(resolve => { this.leave = resolve; });
+  /** Counts the links of this session, so that nothing queued for an earlier link runs on a later one. */
+  private life = 0;
+  /** Requests sent on this link. */
+  private asked = 0;
+  /** Settles when the native side has let go of the link that ended last. */
+  private released: Promise<unknown> = Promise.resolve();
+  private onEnd?: () => void;
+  /** The board answered that it took this phone's time, or that it is at that time or past it. */
+  timeTold = false;
+  /** What this session last told the customer about the board's clock. */
+  private said?: BoardClockNotice;
+  /** The board did not take a write of this link. */
+  private refused = false;
+  /** The board answered about the time on this link and nothing was asked since: where to reach it again. */
+  private answered?: string;
 
   constructor(private readonly ble: NativeBLE, private readonly native: NativeTLS, private readonly profile: Enrollment,
-    /** The phone knows this board as a spending wallet; a status reply of one settles it too. */
-    private spending = false) {}
+    /**
+     * The phone knows this board as a spending wallet, which it does once it is the registered owner; a status reply
+     * of one settles it too. Only a session that starts with this knowledge tells the board the time.
+     */
+    private spending = false,
+    /** Where the customer reads what to do about the board's clock. A session that names none is of the order screens. */
+    private readonly clock: BoardClock = orderClock) {}
 
   async connect(handle: string): Promise<void> {
+    if (!this.spending) return this.open(handle);
+    // The comparison with network time runs beside the handshake and is over before the phone reads its clock.
+    const agreed = this.clock.agrees().catch((): ClockAgreement => 'unknown');
+    this.clock.begin(this);
+    // Telling the time can take a minute and a half. Whoever asked for the session can end it meanwhile: the screen
+    // whose call this is, when it is one that closes its own (boardClock.ts), and the side it belongs to.
+    const release = this.clock.keep(() => this.close());
     try {
+      await this.open(handle);
+      this.clock.reach(this);
+      await this.tellTime(handle, await Promise.race([agreed, this.gone.then((): ClockAgreement => 'unknown')]), true);
+    } catch (error) {
+      this.fail();
+      this.unsay();
+      throw error;
+    } finally {
+      release();
+    }
+  }
+
+  /** A closed session says nothing more; it may still take back what it said. */
+  private say(notice?: BoardClockNotice) {
+    if (this.closed && notice) return;
+    this.said = notice;
+    this.clock.say(notice, this);
+  }
+
+  /** The session is over, or its clock handling failed: a request to press the button is no longer true. */
+  private unsay() {
+    if (this.said === 'button') this.say(undefined);
+  }
+
+  /**
+   * Tells the board the time, first in its session, and does what its answer asks for (transport.md, "The `clock`
+   * command"). Nothing here ends the session for the clock's sake: where the time cannot be told, the session goes
+   * on as it did before this command existed. It throws only when no link to the board is left. `first`: this is
+   * the session's own telling, not the one after a request the board refused (invoke).
+   */
+  private async tellTime(handle: string, agreed: ClockAgreement, first: boolean) {
+    if (this.closed) throw this.over();
+    if (agreed === 'differs') this.say('phone-clock');
+    if (agreed !== 'agrees') return;
+    let late = false, pressed = false;
+    for (;;) {
+      const told = await this.sendTime();
+      if (told === 'old') return;
+      if (!told) {
+        // No answer: the board does not take the command, or not now. On as before, in a link without it.
+        await this.reopen(handle);
+        return;
+      }
+      const result = told.answer?.result;
+      if (result === 'button') {
+        if (pressed) {
+          // SW1 did not come in time. The board waits again, and any message would end this link.
+          this.say('button-missed');
+          await this.reopen(handle);
+          return;
+        }
+        pressed = true;
+        this.say('button');
+        // Nothing is sent while the board waits. It says nothing when SW1 or SW2 comes or when its wait ends, so the
+        // phone learns the outcome only by asking again, once the request ran out by its own word.
+        await this.ends(Math.max(0, (Number(told.sent + V2_CLOCK_SECONDS) + 2) * 1000 - Date.now()));
+        await this.reopen(handle);
+        continue;
+      }
+      if (result === 'late' && !late) {
+        late = true;
+        await this.reopen(handle);
+        continue;
+      }
+      // A second `late` is a matter of the board's build. The board's times are read for one thing, whether it is
+      // at the time sent, and nothing is decided by them: the session goes on whatever they are.
+      this.timeTold = !!told.answer && clockSettled(told.sent, told.answer);
+      this.say(result === 'past-end' ? 'permit-ended' : undefined);
+      // After its answer the board ends a session whose certificate is not valid at the time it has then. Nothing
+      // shows that until the next write is refused, so the first request of this link looks for it (invoke).
+      if (first) this.answered = handle;
+      return;
+    }
+  }
+
+  /**
+   * Sends the time once. Undefined when no answer came, 'old' when this link may not tell the time any more: after
+   * another request, or older than any build accepts.
+   */
+  private async sendTime(): Promise<{sent: bigint; answer?: V2ClockReply} | 'old' | undefined> {
+    if (this.asked || Date.now() - this.opened > clockSessionLimit) return 'old';
+    try {
+      const id = fromBase64(await this.native.randomBytes(16));
+      const sent = time(); // read after the handshake, and after everything else this request waited for
+      const request = clockRequest(sent, id);
+      const {reply} = await this.invoke(request.payload, 0, clockReplySeconds, 'clock', request);
+      try {
+        return {sent, answer: readClock(reply.payload)};
+      } catch {
+        return {sent}; // an answer that is not the protocol says nothing
+      }
+    } catch {
+      return undefined;
+    }
+  }
+
+  /** Whether the link ends within `ms` milliseconds. */
+  private ends(ms: number): Promise<boolean> {
+    if (this.ended) return Promise.resolve(true);
+    return new Promise(resolve => {
+      const timer = setTimeout(() => { this.onEnd = undefined; resolve(false); }, ms);
+      this.onEnd = () => { clearTimeout(timer); resolve(true); };
+    });
+  }
+
+  /**
+   * Ends this link and opens the next one to the same board. The phone's Bluetooth is given time to let go first, and
+   * a link that Bluetooth itself does not open is asked for once more: the first try may have met the end of the old.
+   */
+  private async reopen(handle: string) {
+    this.fail();
+    for (let again = false; ; again = true) {
+      if (this.closed) throw this.over();
+      await this.released;
+      await this.rest(reconnectPause);
+      if (this.closed) throw this.over();
+      this.ended = false;
+      this.link = undefined;
+      this.decode = new V2StreamDecoder();
+      this.routed = false;
+      this.asked = 0;
+      this.writes = Promise.resolve();
+      try {
+        await this.open(handle);
+        return;
+      } catch (error) {
+        if (again || this.closed || this.stage !== 'none') throw error;
+      }
+    }
+  }
+
+  /** Waits `ms` milliseconds, or until the session is closed. */
+  private rest(ms: number): Promise<void> {
+    return new Promise(resolve => {
+      const timer = setTimeout(resolve, ms);
+      this.gone.then(() => { clearTimeout(timer); resolve(); }).catch(() => {});
+    });
+  }
+
+  /**
+   * Takes the phone's one link to a board. A session that still held it is closed first: it lets go of its own link,
+   * and whatever it was waiting for ends. After that it can no longer end the link of this session.
+   */
+  private async take() {
+    // A session that was closed before it began takes the board from nobody.
+    if (this.closed) throw this.over();
+    // The turn is counted before the holder is closed and before the pause that follows: whatever stood above the
+    // holder learns in the same moment that the board went to another request.
+    if (holders.get(this.ble) !== this) this.turn = nextBoardLinkTurn(this.ble);
+    for (let before = holders.get(this.ble); before && before !== this; before = holders.get(this.ble)) {
+      const live = !before.ended;
+      before.taken = true;
+      before.close();
+      await before.released;
+      if (live) await this.rest(reconnectPause);
+      // A request that came while this one waited for the link to be let go has the board: the later one keeps it.
+      if (!this.closed && boardLinkTurn(this.ble) !== this.turn) {
+        this.taken = true;
+        this.close();
+      }
+      if (this.closed) throw this.over();
+    }
+    if (this.closed) throw this.over();
+    holders.set(this.ble, this);
+  }
+
+  /**
+   * Why a session that is over does nothing: its link is gone, or, said apart, another session took the board. Code
+   * that tries again after a lost link must not try again after that.
+   */
+  private over() {
+    return new Error(this.taken ? 'BOARD_TAKEN' : 'OWNER_DISCONNECTED');
+  }
+
+  private async open(handle: string): Promise<void> {
+    this.life++;
+    this.stage = 'none';
+    this.refused = false;
+    this.answered = undefined;
+    try {
+      await this.take();
       const mtu = await this.ble.connectOwner(handle, OWNER_GATT.service, OWNER_GATT.input, OWNER_GATT.output);
+      if (this.closed) {
+        // Closed while Bluetooth was connecting. The link that just opened is given back, unless another session has
+        // taken the board since: then the link is that session's.
+        if (!holders.has(this.ble)) this.ble.disconnect().catch(() => {});
+        throw this.over();
+      }
       if (!Number.isInteger(mtu) || mtu < 23 || mtu > 517) throw new Error('INVALID_MTU');
       this.mtu = Math.min(mtu - 3, 244);
-      this.reached = 'bluetooth';
+      this.stage = 'bluetooth';
+      if (this.reached === 'none') this.reached = 'bluetooth';
       this.opened = Date.now();
       this.listeners = [
         this.ble.onFragment(chunk => this.schedule(async () => this.accept(await this.native.feedTls(chunk)))),
@@ -86,7 +353,7 @@ export class OwnerSession {
       this.schedule(async () => this.accept(await this.native.startTls(this.profile.ca, this.profile.certificateChain, this.profile.boardSPKI)));
       try {
         await ready;
-        this.reached = 'board';
+        this.stage = this.reached = 'board';
       } finally {
         clearTimeout(timer);
       }
@@ -97,7 +364,9 @@ export class OwnerSession {
   }
 
   private schedule(step: () => Promise<void> | void) {
-    this.writes = this.writes.then(async () => { if (!this.ended) await step(); }).catch(() => this.fail());
+    const life = this.life;
+    this.writes = this.writes.then(async () => { if (!this.ended && life === this.life) await step(); })
+      .catch(() => { if (life === this.life) this.fail(); });
   }
 
   private async accept(serialized: string) {
@@ -109,7 +378,12 @@ export class OwnerSession {
         this.routed = true;
       }
       for (let index=0; index<encrypted.length; index+=this.mtu) {
-        await this.ble.writeFragment(toBase64(encrypted.subarray(index,index+this.mtu)));
+        try {
+          await this.ble.writeFragment(toBase64(encrypted.subarray(index,index+this.mtu)));
+        } catch (error) {
+          if (boardRefused(error)) this.refused = true;
+          throw error;
+        }
       }
     }
     if (data.epoch && !this.link) {
@@ -152,7 +426,7 @@ export class OwnerSession {
     this.backup = undefined;
     this.replacement = undefined;
     this.approvalProgressGeneration = undefined;
-    const error = new Error('OWNER_DISCONNECTED');
+    const error = this.over();
     this.ready?.reject(error);
     this.pending?.progress?.(false);
     this.pending?.reject(error);
@@ -160,20 +434,57 @@ export class OwnerSession {
     this.pending = undefined;
     for (const listener of this.listeners) listener.remove();
     this.listeners = [];
-    this.native.stopTls().catch(() => {});
-    this.ble.disconnect().catch(() => {});
+    // The native side has one link and one TLS state. Only the session they belong to ends them.
+    this.released = holders.get(this.ble) === this ? Promise.all([this.native.stopTls().catch(() => {}), this.ble.disconnect().catch(() => {})]) : Promise.resolve();
+    const onEnd = this.onEnd;
+    this.onEnd = undefined;
+    onEnd?.();
   }
 
-  close() {this.fail();}
+  close() {
+    this.closed = true;
+    this.leave();
+    this.fail();
+    if (holders.get(this.ble) === this) holders.delete(this.ble);
+    this.unsay();
+  }
 
   private async invoke(payload: Uint8Array, ttl = 10, replyTimeout = ttl,
     command:V2Request['command']='manage', fixed?:{id:Uint8Array;expires:bigint},
+    display?:(binding:OwnerDisplayBinding)=>void, progress?:(active:boolean)=>void) {
+    const handle = this.answered;
+    this.answered = undefined;
+    try {
+      return await this.request(payload, ttl, replyTimeout, command, fixed, display, progress);
+    } catch (error) {
+      // The first request after the board's answer about the time, and the board did not take its bytes: it had ended
+      // the session after that answer, because the certificate was not valid at the time it had then. It may be now.
+      // The request reached no session, so one new session is opened, told the time first, and asked the same.
+      if (!handle || !this.refused) throw error;
+      const release = this.clock.keep(() => this.close());
+      try {
+        await this.reopen(handle);
+        await this.tellTime(handle, 'agrees', false);
+      } catch (failure) {
+        this.fail();
+        this.unsay();
+        throw failure;
+      } finally {
+        release();
+      }
+      return this.request(payload, ttl, replyTimeout, command, fixed, display, progress);
+    }
+  }
+
+  private async request(payload: Uint8Array, ttl: number, replyTimeout: number,
+    command:V2Request['command'], fixed?:{id:Uint8Array;expires:bigint},
     display?:(binding:OwnerDisplayBinding)=>void, progress?:(active:boolean)=>void) {
     if (!this.link || this.ended || this.pending) throw new Error('OWNER_SESSION_STATE');
     const id = fixed?.id ?? fromBase64(await this.native.randomBytes(16));
     const expires = fixed?.expires ?? time()+BigInt(ttl);
     if (this.ended || this.pending) throw new Error('OWNER_SESSION_STATE');
     const frames = this.link.send({command, id, expires, payload});
+    this.asked++;
     const result = new Promise<V2Request>((resolve,reject)=>{this.pending={resolve,reject,progress};});
     this.schedule(async () => {
       if (display && this.pending && this.epoch && !this.ended) {
@@ -196,7 +507,7 @@ export class OwnerSession {
     const link = this.link;
     if (!link || this.ended || status.state !== 'active') throw new Error('OWNER_MISMATCH');
     const {reply} = await this.invoke(encodeApprovalProgressOffer(status.generation), this.brief(), 6);
-    if (this.ended || this.link !== link) throw new Error('OWNER_DISCONNECTED');
+    if (this.ended || this.link !== link) throw this.over();
     link.acceptApprovalProgressOffer(reply.payload, status.generation);
     this.approvalProgressGeneration = status.generation;
   }

@@ -6,6 +6,7 @@ import {
 } from '@nu54/protocol';
 import {orderRecords} from '../src/merchant/orderRecords';
 import {BoardLife, setupSteps, type BoardLifeProps} from '../src/wallet/BoardLife';
+import {boardClockSentences, closeBoardSessions, orderClock, walletClock} from '../src/wallet/boardClock';
 import {followReturn, newReturn, pendingReset, readResetAnswer, renewReturn, resetRequestText, settleReturn, returnRecord, returnStale, verifyReturn, type ReturnRecord} from '../src/wallet/boardReturn';
 import {builtInServers, serverFor} from '../src/wallet/networks';
 import {sendRecord, type SendRecord} from '../src/wallet/boardSend';
@@ -585,6 +586,34 @@ describe('return and reset', () => {
   });
 });
 
+describe('an operator reset whose board another request of this phone took', () => {
+  test('says what a lost link says: whether the board was erased is not known', async () => {
+    session.status.mockResolvedValue({state: 'active', device, generation});
+    session.operatorReset.mockImplementation(async (_nonce: string, _signature: string, shown: () => void) => { shown(); throw new Error('BOARD_TAKEN'); });
+    await open('operator-reset');
+    await press('초기화 요청 만들기');
+    await Renderer.act(async () => { tree!.root.findAll(node => node.props.accessibilityLabel === '운영자의 답' && typeof node.props.onChangeText === 'function')[0].props.onChangeText(`NU54-RESET1-OK:${'3c'.repeat(32)}:${'5a'.repeat(64)}`); });
+    await press('이 답으로 보드 초기화');
+    expect(message).toContain('보드가 답하지 않았습니다. 답이 틀렸거나 요청이 끝났을 수 있습니다.');
+    expect(message).not.toContain('BOARD_TAKEN');
+  });
+});
+
+describe('a board page whose effects React sets up, takes down and sets up again', () => {
+  test('is not a page that was left: the session of its request is not closed as it begins', async () => {
+    const close = jest.fn();
+    let release = () => {};
+    stored = {...base, spendingBoard: undefined};
+    await open('setup');
+    props = {...props, withBoard: () => { release = walletClock.keep(close); return Promise.reject(new Error('BOARD_REFUSED')); }};
+    await Renderer.act(async () => { tree!.unmount(); });
+    await Renderer.act(async () => { tree = Renderer.create(<React.StrictMode><BoardLife {...props} stored={stored} /></React.StrictMode>); });
+    await Renderer.act(async () => { tree!.root.findAll(node => node.props.label === '서명 시험 하기' && typeof node.props.run === 'function')[0].props.run(); });
+    expect(close).not.toHaveBeenCalled();
+    release();
+  });
+});
+
 describe('sending to another address', () => {
   const friend = '0x' + 'f1'.repeat(20);
   const fill = async (label: string, value: string) => {
@@ -701,5 +730,71 @@ describe('sending to another address', () => {
     await press('다음');
     expect(text()).not.toContain('처음 보내는 주소입니다');
     expect(text()).toContain('지영');
+  });
+});
+
+describe('the board\'s clock', () => {
+  const by = {};
+  afterEach(async () => { await Renderer.act(async () => { walletClock.begin({}); orderClock.begin({}); }); });
+  test.each(['return', 'reset', 'send', 'setup'] as const)('the %s page shows what a session of the wallet side says about it, and nothing an earlier request left', async screen => {
+    await Renderer.act(async () => { walletClock.begin(by); walletClock.say('phone-clock', by); });
+    await open(screen);
+    for (const sentence of Object.values(boardClockSentences)) expect(text()).not.toContain(sentence);
+    // What that earlier request says later is not this page's either.
+    await Renderer.act(async () => { walletClock.say('button-missed', by); });
+    for (const sentence of Object.values(boardClockSentences)) expect(text()).not.toContain(sentence);
+    const mine = {};
+    await Renderer.act(async () => { walletClock.begin(mine); walletClock.say('button', mine); });
+    expect(text().split(boardClockSentences.button)).toHaveLength(2);
+    await Renderer.act(async () => { walletClock.say('permit-ended', mine); });
+    expect(text()).not.toContain(boardClockSentences.button);
+    expect(text()).toContain(boardClockSentences['permit-ended']);
+    // What a session of the order screens says is not shown here.
+    const theirs = {};
+    await Renderer.act(async () => { walletClock.begin({}); orderClock.begin(theirs); orderClock.say('button', theirs); });
+    for (const sentence of Object.values(boardClockSentences)) expect(text()).not.toContain(sentence);
+  });
+});
+
+describe('a board page and the sessions its requests started', () => {
+  afterEach(() => { closeBoardSessions('wallet'); closeBoardSessions('orders'); });
+  test('going to another board page, or back, closes them, and no session of anyone else', async () => {
+    const first = jest.fn(), second = jest.fn(), others = jest.fn();
+    stored = {...base, spendingBoard: undefined};
+    await open('setup');
+    walletClock.keep(others);
+    // As a session does when it connects: it says how to close it in the first step of the call that asked for it.
+    props = {...props, withBoard: () => { walletClock.keep(first); return new Promise<never>(() => {}); }};
+    await render();
+    await press('서명 시험 하기');
+    expect(first).not.toHaveBeenCalled();
+    // Another page of the board: the page before it was left.
+    props = {...props, screen: 'return-address', withBoard: () => { walletClock.keep(second); return new Promise<never>(() => {}); }};
+    await render();
+    expect(first).toHaveBeenCalledTimes(1);
+    await Renderer.act(async () => { tree!.unmount(); });
+    tree = undefined;
+    expect(second).not.toHaveBeenCalled(); // that page asked nothing of the board
+    expect(others).not.toHaveBeenCalled();
+  });
+  test('a session that is through with the clock is its caller\'s again: leaving the page does not close it', async () => {
+    const close = jest.fn();
+    stored = {...base, spendingBoard: undefined};
+    await open('setup');
+    props = {...props, withBoard: () => { walletClock.keep(close)(); return new Promise<never>(() => {}); }};
+    await render();
+    await press('서명 시험 하기');
+    props = {...props, screen: 'return-address'};
+    await render();
+    expect(close).not.toHaveBeenCalled();
+  });
+  test('what one board page was told is not shown on the next', async () => {
+    const by = {};
+    await open('return');
+    await Renderer.act(async () => { walletClock.begin(by); walletClock.say('permit-ended', by); });
+    expect(text()).toContain(boardClockSentences['permit-ended']);
+    props = {...props, screen: 'reset'};
+    await render();
+    expect(text()).not.toContain(boardClockSentences['permit-ended']);
   });
 });

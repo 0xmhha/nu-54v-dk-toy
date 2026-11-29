@@ -4,6 +4,7 @@ import type {OrderBuyerAction, PaymentToken} from '@nu54/protocol';
 import Http from '../specs/NativeCommerceHttp.ts';
 import {Card, KitButton} from '../ui/kit.tsx';
 import {color, font, radius, type} from '../ui/theme.ts';
+import {BoardClockNotice} from '../wallet/BoardClockNotice.tsx';
 import {onReturnChanged, returnRecord, settleReturn} from '../wallet/boardReturn.ts';
 import {clockMargin, customerClient, offeredAnswers, openOrderLabel, refreshOpenOrders} from './customerClient.ts';
 import {awaitsStore, isOpenOrder, onOrdersChanged, orderRecords, type OpenOrder} from './orderRecords.ts';
@@ -166,6 +167,7 @@ export function OrderDetail({order, amount, money, token, fresh, mine = true, fo
   return <View style={styles.detail} testID="order-detail">
     <Text accessibilityRole="header" style={type.title}>{openOrderLabel(order)}</Text>
     {!!message && <Text accessibilityLiveRegion="polite" style={type.body}>{message}</Text>}
+    <BoardClockNotice host="order" />
     {order.pickupNo !== undefined ? <PickupTicket number={order.pickupNo} store={order.store} /> : <Text style={type.section}>{order.store ?? '매장 주문'}</Text>}
     <Card>
       {!ended && <View style={styles.steps} accessible accessibilityLabel={`주문 단계: ${steps[step]}`}>{steps.map((label, index) =>

@@ -8,6 +8,7 @@ import {
 } from '@nu54/protocol';
 import {customerDigest} from '../src/merchant/customerJournal';
 import {CustomerOrders} from '../src/merchant/CustomerOrders';
+import {boardClockSentences, orderClock, walletClock} from '../src/wallet/boardClock';
 import {
   boardSignature, branch as mockBranch, customer as mockCustomer, escrowStatus, generation, now, order, order as mockIssued, payer, policy, quote, quoteFor as mockQuoteFor,
   sale as mockSale, terminal as mockTerminal,
@@ -615,5 +616,101 @@ describe('what an escrow store takes', () => {
     expect(row!.props.label).toBe('매장 주문 · 4.50 TestUSDC');
     const shown = tree!.root.findAll(node => typeof node.props.children === 'string').map(node => node.props.children).join('|');
     expect(shown).not.toContain(mockSale);
+  });
+});
+
+describe('the board\'s clock in the payment of a store order', () => {
+  // A board that was off ends a session at its first request until it is told the time, and only a session that knows
+  // the board as the phone's spending wallet tells it (ownerSession.ts). The check of the board is the first session.
+  const mockModule = jest.requireMock('../src/wallet/ownerSession.ts') as {OwnerSession: new (...given: unknown[]) => unknown};
+  const Plain = mockModule.OwnerSession as new () => {spendingStatus: unknown};
+  const made: unknown[][] = [];
+  beforeEach(() => {
+    made.length = 0;
+    mockModule.OwnerSession = class extends Plain {
+      constructor(...given: unknown[]) {
+        super();
+        made.push(given);
+        if (given[3] !== true) this.spendingStatus = async () => { throw new Error('OWNER_DISCONNECTED'); };
+      }
+    };
+  });
+  afterEach(async () => {
+    mockModule.OwnerSession = Plain;
+    await Renderer.act(async () => { orderClock.begin({}); });
+  });
+
+  test('the first board session of the payment tells a spending board the time, so a board that was off can be checked there', async () => {
+    mockWallet = {...mockWallet, spendingBoard: {device: 'pinned', account: payer, generation: Number(generation), testedAt: now}};
+    await toConfirm();
+    await press('내 보드 확인');
+    expect(made).toHaveLength(1);
+    expect(made[0][3]).toBe(true);
+    expect(screen()).not.toContain('보드가 아직 결제할 수 없습니다');
+    expect(button('보드로 승인')).toBeDefined();
+  });
+
+  test('a board the phone does not hold as its spending wallet is not told the time', async () => {
+    await toConfirm();
+    await press('내 보드 확인');
+    expect(made[0][3]).toBe(false);
+    expect(screen()).toContain('보드가 아직 결제할 수 없습니다');
+  });
+
+  test('what such a session says about the board\'s clock is read on the payment screen, through its steps', async () => {
+    mockWallet = {...mockWallet, spendingBoard: {device: 'pinned', account: payer, generation: Number(generation), testedAt: now}};
+    await toConfirm();
+    await Renderer.act(async () => { orderClock.begin(made); orderClock.say('button', made); });
+    expect(screen()).toContain(boardClockSentences.button);
+    await Renderer.act(async () => { orderClock.say('permit-ended', made); });
+    await press('내 보드 확인');
+    expect(screen()).toContain(boardClockSentences['permit-ended']);
+  });
+
+  // The order-flow run showed what the tests of single screens could not: the store page and the payment follow one
+  // another in the middle of a request, and the board check starts as the payment screen comes up. A session that is
+  // busy with the board then belongs to the order screens as a whole, not to the page that happened to be up.
+  test('a session that is busy with the board when the payment screen replaces the store page is not closed, nor through the steps of the payment', async () => {
+    const close = jest.fn();
+    mockWallet = {...mockWallet, spendingBoard: {device: 'pinned', account: payer, generation: Number(generation), testedAt: now}};
+    await open({shopEntry: true});
+    await connectStore();
+    await press('라떼 iced 추가');
+    orderClock.keep(close);
+    await press('주문 접수 요청');
+    expect(screen()).toContain('결제 내용을 확인하세요');
+    await press('내 보드 확인');
+    const waiting = new Promise<string>(() => {});
+    mockApprove.mockImplementationOnce(async (_payment, _phone, _request, onBoard) => { onBoard(); return waiting; });
+    await press('보드로 승인');
+    expect(screen()).toContain('보드에서 승인해 주세요');
+    await press('승인 취소');
+    expect(close).not.toHaveBeenCalled();
+  });
+
+  test('the order screens close it when they go away', async () => {
+    const close = jest.fn(), wallet = jest.fn();
+    await toConfirm();
+    orderClock.keep(close);
+    walletClock.keep(wallet);
+    await Renderer.act(async () => { tree?.unmount(); });
+    tree = undefined;
+    expect(close).toHaveBeenCalledTimes(1);
+    expect(wallet).not.toHaveBeenCalled();
+    walletClock.keep(wallet)();
+  });
+
+  test('and when the app goes to the background', async () => {
+    const heard: ((state: string) => void)[] = [];
+    jest.spyOn(AppState, 'addEventListener').mockImplementation((name, run) => {
+      if (name === 'change') heard.push(run as (state: string) => void);
+      return {remove() {}} as ReturnType<typeof AppState.addEventListener>;
+    });
+    const close = jest.fn();
+    await toConfirm();
+    orderClock.keep(close);
+    expect(heard.length).toBeGreaterThan(0);
+    await Renderer.act(async () => { for (const run of heard) run('background'); });
+    expect(close).toHaveBeenCalledTimes(1);
   });
 });
