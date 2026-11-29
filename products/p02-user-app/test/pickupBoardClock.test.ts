@@ -47,12 +47,14 @@ test('leaving the screen ends the search: its session is closed at once and no o
   searching.catch(() => {});
   await jest.advanceTimersByTimeAsync(10_000);
   expect(shown()).toBe('button');
-  const at = Date.now();
+  const at = Date.now(), {connects} = mockWorld.b;
   closeBoardSessions('orders');
   await expect(settle(searching)).rejects.toThrow('BOARD_NOT_FOUND');
   expect(Date.now() - at).toBeLessThan(200);
   expect(shown()).toBeUndefined();
-  const {connects, disconnects} = mockWorld.b;
+  // The other board that the scan had found is not tried.
+  expect(mockWorld.b.connects).toBe(connects);
+  const {disconnects} = mockWorld.b;
   // The wait for the button would have run out here; the abandoned search would have asked again and written what it found.
   await jest.advanceTimersByTimeAsync(120_000);
   expect(mockWorld.b.connects).toBe(connects);
