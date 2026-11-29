@@ -113,6 +113,7 @@ import {
   type PaymentReviewStop,
 } from './paymentCheckpoint.ts';
 
+import {closeBoardSessions} from '../wallet/boardClock.ts';
 import {BoardClockNotice} from '../wallet/BoardClockNotice.tsx';
 import {BoardStepPanel} from '../wallet/BoardStepPanel.tsx';
 import {english as walletEnglish} from '../wallet/walletEnglish.ts';
@@ -856,6 +857,7 @@ export function CustomerOrders({
       setShowApprovalMaintenance(false);
       ownerConnection.current?.close();
       ownerConnection.current = undefined;
+      closeBoardSessions('orders');
       setBoards([]);
       adapter.current?.close();
       adapter.current = undefined;
@@ -869,6 +871,7 @@ export function CustomerOrders({
       leaveQuoteWait();
       adapter.current?.close();
       ownerConnection.current?.close();
+      closeBoardSessions('orders');
       sub.remove();
     };
   }, [initialLocator, invalidateLoad, load, subscriptionLink, storeBranch, leaveQuoteWait]);

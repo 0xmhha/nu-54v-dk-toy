@@ -35,7 +35,7 @@ import {decodeWalletStorage, storedWalletConnects, testedBoard, withoutBoardAcco
 import {persistWalletSignature, WalletProfileStore} from './walletStorage.ts';
 import {importRecoveryTrust} from './recoveryProof.ts';
 import {BoardStepPanel} from './BoardStepPanel.tsx';
-import {walletClock} from './boardClock.ts';
+import {closeBoardSessions, walletClock} from './boardClock.ts';
 import {boardFailure, forgetReturn, pendingReset} from './boardReturn.ts';
 import {forgetSend} from './boardSend.ts';
 import {recentStores} from '../merchant/storeDirectory.ts';
@@ -413,6 +413,7 @@ export function WalletHome({rental, orders, permission, honorExistingRental, onP
         connection.current = undefined;
         setMessage('기기 연결을 닫았습니다. 계속하려면 다시 인증하세요.');
       }
+      closeBoardSessions('wallet');
       setRestore(undefined);
       setRecoveryTarget(undefined);
       setBackup(undefined);
@@ -445,6 +446,7 @@ export function WalletHome({rental, orders, permission, honorExistingRental, onP
       background.remove();
       connection.current?.close();
       connection.current = undefined;
+      closeBoardSessions('wallet');
     };
   // The shell decides once whether it draws the tabs.
   // eslint-disable-next-line react-hooks/exhaustive-deps

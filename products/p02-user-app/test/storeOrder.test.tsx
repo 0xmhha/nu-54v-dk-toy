@@ -1045,7 +1045,7 @@ test('the store page shows what the session of its account proof says about the 
   await open();
   for (const sentence of Object.values(boardClockSentences)) expect(screen()).not.toContain(sentence);
   // As while the proof for the order is asked of a board that was off for more than a day.
-  await Renderer.act(async () => { orderClock.say('button', by); });
+  await Renderer.act(async () => { orderClock.begin(by); orderClock.say('button', by); });
   expect(screen().split(boardClockSentences.button)).toHaveLength(2);
   await Renderer.act(async () => { orderClock.say(undefined, by); });
   expect(screen()).not.toContain(boardClockSentences.button);

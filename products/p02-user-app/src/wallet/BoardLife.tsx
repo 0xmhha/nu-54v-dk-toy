@@ -1,4 +1,4 @@
-import React, {useCallback, useEffect, useMemo, useRef, useState} from 'react';
+import React, {useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState} from 'react';
 import {Image, StyleSheet, Text, TextInput, View} from 'react-native';
 import {
   boardUnit, bytesToHex, dollarToken, fromBase64, payerEnrollChallenge, paymentProfile, paymentToken, paysThroughEscrow, stableNetCoin, tokenAmount, type PayerEnrollment, type PaymentToken,
@@ -20,7 +20,7 @@ import {
   returnRecord, returnStale, serverFailure, settleReturn, submitReturn, verifyReturn, type PendingReset, type ResetBlock, type ReturnRecord,
 } from './boardReturn.ts';
 import {forgetSend, type SendRecord} from './boardSend.ts';
-import {walletClock} from './boardClock.ts';
+import {claimBoardSessions, closeOwnedBoardSessions, walletClock, type BoardSessionOwner} from './boardClock.ts';
 import {BoardClockNotice} from './BoardClockNotice.tsx';
 import type {BoardWait} from './boardSteps.ts';
 import {boardTurn} from './boardTurn.ts';
@@ -47,6 +47,8 @@ export type BoardLifeProps = {
   work: (run: () => Promise<void>, failure: (error: unknown) => string) => void;
   say: (message: string) => void;
   withBoard: <T>(handle: string, run: (session: OwnerSession) => Promise<T>) => Promise<T>;
+  /** The board sessions the page on screen started and has to close when it is left; BoardLife sets it. */
+  sessions?: BoardSessionOwner;
   wait: (wait?: BoardWait) => void;
   commit: (change: (head: WalletStorage) => WalletStorage) => Promise<unknown>;
   copy: (text: string) => void;
@@ -381,7 +383,7 @@ function DepositPage(props: BoardLifeProps) {
 const unfinished = (stored: WalletStorage) => !!(stored.signing || stored.pendingEvm || stored.pendingChain || stored.pendingBip48);
 
 /** What still needs the key of this account, from this phone's records and the store's server. */
-async function askResetBlock(verified: Pick<NonNullable<WalletStorage['verified']>, 'address' | 'generation'> | undefined): Promise<ResetBlock> {
+async function askResetBlock(verified: Pick<NonNullable<WalletStorage['verified']>, 'address' | 'generation'> | undefined, owner?: BoardSessionOwner): Promise<ResetBlock> {
   if (!Http || !verified) return {orders: 0, returning: false, unreadable: false, server: 'none'};
   // A build that orders from a store page asks the customer entrance, with the board's own account proof, how many
   // orders of the account are unfinished: a store credential, when the phone holds one, knows only the orders of
@@ -389,7 +391,7 @@ async function askResetBlock(verified: Pick<NonNullable<WalletStorage['verified'
   // The board's Bluetooth is loaded only where it is asked: a build of the earlier route never asks here.
   const entrance = ordersWithoutRegistration()
     ? () => boardTurn(() => accountOpenOrders(configuredEntrance(), {open: (expected: string) =>
-      (require('../merchant/pickupBoard.ts') as typeof import('../merchant/pickupBoard.ts')).ownerPickupBoard.open(expected, walletClock)}, verified.address))
+      (require('../merchant/pickupBoard.ts') as typeof import('../merchant/pickupBoard.ts')).ownerPickupBoard.open(expected, walletClock, owner)}, verified.address))
     : undefined;
   return readResetBlock(Http, orderRecords(Http), {payer: verified.address, generation: String(verified.generation)}, () =>
     credential().then(({client}) => client, error => {
@@ -404,10 +406,10 @@ function useResetBlock(props: BoardLifeProps) {
   // erase first withholds the deposit address), and a question asked on that would connect to the board again and
   // end the session that waits for SW1 and the PIN.
   const read = useCallback(async () => {
-    const value = await askResetBlock(address === undefined || generation === undefined ? undefined : {address, generation});
+    const value = await askResetBlock(address === undefined || generation === undefined ? undefined : {address, generation}, props.sessions);
     setBlock(value);
     return value;
-  }, [address, generation]);
+  }, [address, generation, props.sessions]);
   useEffect(() => { if (!fixture) read().catch(() => {}); }, [fixture, read]);
   return {block, read};
 }
@@ -834,9 +836,13 @@ function useStore(fixture?: Store) {
 }
 
 export function BoardLife(given: BoardLifeProps) {
+  // What a board page asks of the board is of no use once the page is left: the sessions its requests started, and
+  // that are still telling the time or searching then, are closed with it (boardClock.ts). Each page is one screen.
+  const [sessions] = useState<BoardSessionOwner>(() => new Set());
+  useLayoutEffect(() => () => closeOwnedBoardSessions(sessions), [sessions, given.screen]);
   // Every session of these pages takes its turn with the open-order question (boardTurn.ts).
-  const withBoard: BoardLifeProps['withBoard'] = (handle, run) => boardTurn(() => given.withBoard(handle, run));
-  const props = {...given, ...useStore(given.store), withBoard};
+  const withBoard: BoardLifeProps['withBoard'] = (handle, run) => boardTurn(() => claimBoardSessions(sessions, () => given.withBoard(handle, run)));
+  const props = {...given, ...useStore(given.store), withBoard, sessions};
   const Page = {setup: SetupPage, 'return-address': ReturnAddressPage, deposit: DepositPage, send: SendPage, return: ReturnPage, reset: ResetPage, 'operator-reset': OperatorResetPage}[props.screen];
   return <View style={styles.page} testID={'board-life-' + props.screen}>
     <BoardClockNotice key={props.screen} place="wallet" host={'board-' + props.screen} />

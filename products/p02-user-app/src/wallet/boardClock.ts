@@ -62,11 +62,16 @@ export const boardClockSentences: Record<BoardClockNotice, string> = {
  * by side, so each has its own: a sentence is about the request made on that side, and is never shown on the other.
  */
 export type BoardClockPlace = 'orders' | 'wallet';
-/** A sentence, the session it is about, and its number among everything said. */
-export type BoardClockSaid = {notice: BoardClockNotice; by: object; serial: number};
+/**
+ * A sentence, the session it is about, its number among everything said or begun, and the number at which the
+ * customer's request it belongs to began.
+ */
+export type BoardClockSaid = {notice: BoardClockNotice; by: object; serial: number; began: number};
 
 const said = new Map<BoardClockPlace, BoardClockSaid>();
 const watchers = new Set<() => void>();
+/** When each request began: a session, or the search that tries several boards in sessions of its own. */
+const requests = new WeakMap<object, number>();
 let serial = 0;
 function put(place: BoardClockPlace, next?: BoardClockSaid) {
   if (next) said.set(place, next); else if (!said.delete(place)) return;
@@ -74,32 +79,18 @@ function put(place: BoardClockPlace, next?: BoardClockSaid) {
 }
 /** What stands at a place now. */
 export const boardClockSaid = (place: BoardClockPlace) => said.get(place);
-/** The number of the last thing said anywhere: a screen shows only what was said after it came up. */
-export const boardClockSerial = () => serial;
 export function watchBoardClock(run: () => void) {
   watchers.add(run);
   return () => { watchers.delete(run); };
 }
 
-// The board sessions a screen has to end when the customer leaves it or the app goes to the background: a session for
-// as long as it is busy with the board's clock, which can take a minute and a half, and a session that nothing but the
-// screen holds (pickupBoard.ts) for all its life. Whoever opens such a session says how to close it.
-const sessions = new Map<BoardClockPlace, Map<() => void, number>>();
-let kept = 0;
-/** Closes the sessions of a place that were kept up to number `until`: all of them when it is not given. */
-export function closeBoardSessions(place: BoardClockPlace, until = kept) {
-  for (const [close, number] of [...(sessions.get(place) ?? [])]) {
-    if (number > until) continue;
-    sessions.get(place)!.delete(close);
-    close();
-  }
-}
-
-// A screen shows what was said at its place while it was up, and nothing older: a sentence left by a request made on
-// another screen of the same side is not its own. A screen that is only drawn anew, without having been left, goes on.
+// A screen shows what a request that began while it was up has to say, and nothing else: not what was said before it
+// came up, and not what a request made on another screen of the same side says later. A screen that is only drawn
+// anew, without having been left, goes on. Screens close no session by coming and going: within one side they follow
+// one another in the middle of a request (the store page, then the payment), and the request goes on.
 const visits = new Map<string, {since: number; left: boolean}>();
 const screen = (place: BoardClockPlace, host: string) => `${place}/${host}`;
-/** The number after which screen `host` may show what is said: that of its visit, or of now when it was left. */
+/** The number after which a request must have begun for screen `host` to show it: that of its visit, or of now. */
 export function boardClockVisit(place: BoardClockPlace, host: string) {
   const open = visits.get(screen(place, host));
   return open && !open.left ? open.since : serial;
@@ -108,15 +99,42 @@ export function stayBoardClock(place: BoardClockPlace, host: string, since: numb
   const open = visits.get(screen(place, host));
   if (open?.since === since) open.left = false; else visits.set(screen(place, host), {since, left: false});
 }
-/**
- * A screen goes. When it is not drawn anew in the same step, it is left, and the board sessions that were waiting on
- * it at that moment are closed with it (closeBoardSessions).
- */
 export function leaveBoardClock(place: BoardClockPlace, host: string) {
-  const open = visits.get(screen(place, host)), until = kept;
-  if (!open) return;
-  open.left = true;
-  Promise.resolve().then(() => { if (open.left) closeBoardSessions(place, until); }).catch(() => {});
+  const open = visits.get(screen(place, host));
+  if (open) open.left = true;
+}
+
+// Who closes a board session that is still busy when the customer is gone. A session says how to close it (`keep`)
+// for as long as it is busy with the board's clock, which can take a minute and a half, and a search that nothing
+// else holds (pickupBoard.ts) for all its life. Two kinds of owner close what was kept:
+//   - the root of a side (CustomerOrders, WalletHome), when it goes away or the app goes to the background: all of
+//     that side (closeBoardSessions);
+//   - a screen whose request does not outlive it (the pickup QR, a board page, the device page), when it is left:
+//     only the sessions its own calls started (BoardSessionOwner, claimBoardSessions).
+const sessions = new Map<BoardClockPlace, Set<() => void>>();
+/** The sessions one screen started and still has to close. */
+export type BoardSessionOwner = Set<() => void>;
+let claimant: BoardSessionOwner | undefined;
+/**
+ * Runs `run`; the sessions it starts before it first waits for anything are `owner`'s to close. A session is started
+ * in the same step as the call that asks for it, so no session of anyone else can fall to `owner`.
+ */
+export function claimBoardSessions<T>(owner: BoardSessionOwner, run: () => T): T {
+  const before = claimant;
+  claimant = owner;
+  try {
+    return run();
+  } finally {
+    claimant = before;
+  }
+}
+/** Closes the sessions `owner` started that are still kept. */
+export function closeOwnedBoardSessions(owner: BoardSessionOwner) {
+  for (const close of [...owner]) close();
+}
+/** Closes every session kept at a place. */
+export function closeBoardSessions(place: BoardClockPlace) {
+  for (const close of [...(sessions.get(place) ?? [])]) close();
 }
 
 /**
@@ -124,31 +142,39 @@ export function leaveBoardClock(place: BoardClockPlace, host: string) {
  *   begin  a request of the customer that tells the time starts at this place: what an earlier one left is forgotten
  *   reach  a session of such a request has reached its board (the pinned handshake is done): what an earlier session
  *          said about that board is forgotten, and this one says what it finds
- *   say    what the customer reads about session `by`; without a notice, only what `by` itself said is taken back
- *   keep   the screens of this place close the session with `close` when they are left; returns how to let go of it
+ *   say    what the customer reads about session `by`, which belongs to `request` (itself, when not given); without
+ *          a notice, only what `by` itself said is taken back
+ *   keep   how to close the session while it is kept; `owner` is the screen that has to, when it is not the screen
+ *          whose call is running (claimBoardSessions). Returns how to let go of it
  */
 export type BoardClock = {
   place: BoardClockPlace;
   agrees: () => Promise<ClockAgreement>;
   begin: (by: object) => void;
   reach: (by: object) => void;
-  say: (notice: BoardClockNotice | undefined, by: object) => void;
-  keep: (close: () => void) => () => void;
+  say: (notice: BoardClockNotice | undefined, by: object, request?: object) => void;
+  keep: (close: () => void, owner?: BoardSessionOwner) => () => void;
 };
 export function boardClockAt(place: BoardClockPlace): BoardClock {
   return {
     place,
     agrees: () => phoneClockAgrees(phoneClock.network),
-    begin: () => put(place),
+    begin: by => {
+      requests.set(by, ++serial);
+      put(place);
+    },
     reach: () => put(place),
-    say: (notice, by) => {
-      if (notice) put(place, {notice, by, serial: ++serial});
+    say: (notice, by, request = by) => {
+      if (notice) put(place, {notice, by, serial: ++serial, began: requests.get(request) ?? 0});
       else if (said.get(place)?.by === by) put(place);
     },
-    keep: close => {
-      if (!sessions.has(place)) sessions.set(place, new Map());
-      sessions.get(place)!.set(close, ++kept);
-      return () => { sessions.get(place)?.delete(close); };
+    keep: (close, owner = claimant) => {
+      const release = () => { sessions.get(place)?.delete(shut); owner?.delete(shut); };
+      const shut = () => { release(); close(); };
+      if (!sessions.has(place)) sessions.set(place, new Set());
+      sessions.get(place)!.add(shut);
+      owner?.add(shut);
+      return release;
     },
   };
 }

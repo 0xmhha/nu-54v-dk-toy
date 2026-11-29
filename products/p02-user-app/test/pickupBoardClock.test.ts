@@ -1,5 +1,5 @@
 import {ownerPickupBoard} from '../src/merchant/pickupBoard';
-import {closeBoardSessions, orderClock, phoneClock, walletClock} from '../src/wallet/boardClock';
+import {claimBoardSessions, closeBoardSessions, closeOwnedBoardSessions, orderClock, phoneClock, walletClock, type BoardSessionOwner} from '../src/wallet/boardClock';
 import {account, day, real, settle, shown, stops, world} from './fixtures/clockBoard';
 
 // The board search behind the pickup QR, the store entry proof and the board pages' question about unfinished orders
@@ -91,4 +91,46 @@ test('the link a search hands over is still only the screen\'s: leaving closes i
   const {disconnects} = mockWorld.b;
   closeBoardSessions('orders');
   expect(mockWorld.b.disconnects).toBe(disconnects);
+});
+
+test('the screen whose call asked for a search closes that search, and not one that another call asked for', async () => {
+  mockWorld = world({lag: 3 * day, near: ['mine']});
+  const screen: BoardSessionOwner = new Set(), other: BoardSessionOwner = new Set();
+  // As the pickup QR does: the search is asked for inside the screen's own call.
+  const searching = claimBoardSessions(screen, () => ownerPickupBoard.open(account));
+  searching.catch(() => {});
+  await jest.advanceTimersByTimeAsync(10_000);
+  expect(shown()).toBe('button');
+  expect(screen.size).toBe(1);
+  closeOwnedBoardSessions(other);
+  await jest.advanceTimersByTimeAsync(1000);
+  expect(mockWorld.b.radio).toBe(true);
+  const at = Date.now();
+  closeOwnedBoardSessions(screen);
+  await expect(settle(searching)).rejects.toThrow('BOARD_NOT_FOUND');
+  expect(Date.now() - at).toBeLessThan(200);
+  expect(mockWorld.b.radio).toBe(false);
+  expect(shown()).toBeUndefined();
+  expect(screen.size).toBe(0);
+});
+
+test('a board page names itself as the one that closes the search it asked for', async () => {
+  mockWorld = world({lag: 3 * day, near: ['mine']});
+  const page: BoardSessionOwner = new Set();
+  const searching = ownerPickupBoard.open(account, walletClock, page);
+  searching.catch(() => {});
+  await jest.advanceTimersByTimeAsync(10_000);
+  expect(page.size).toBe(1);
+  closeOwnedBoardSessions(page);
+  await expect(settle(searching)).rejects.toThrow('BOARD_NOT_FOUND');
+  expect(mockWorld.b.radio).toBe(false);
+});
+
+test('a search that found its board and was closed by whoever asked is no longer any screen\'s to close', async () => {
+  mockWorld = world({lag: 600, near: ['mine']});
+  const screen: BoardSessionOwner = new Set();
+  const link = await settle(claimBoardSessions(screen, () => ownerPickupBoard.open(account)));
+  expect(screen.size).toBe(1);
+  link.close();
+  expect(screen.size).toBe(0);
 });

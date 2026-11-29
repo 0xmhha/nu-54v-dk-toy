@@ -1,6 +1,7 @@
 import {encodeClock} from '@nu54/protocol';
 import {
-  boardClockAt, boardClockSaid, boardClockSentences, closeBoardSessions, orderClock, phoneClock, phoneClockAgrees, walletClock,
+  boardClockAt, boardClockSaid, boardClockSentences, claimBoardSessions, closeBoardSessions, closeOwnedBoardSessions, orderClock, phoneClock, phoneClockAgrees, walletClock,
+  type BoardSessionOwner,
 } from '../src/wallet/boardClock';
 import {OwnerSession} from '../src/wallet/ownerSession';
 import {day, real, seconds, settle, shown, stops, world} from './fixtures/clockBoard';
@@ -586,7 +587,25 @@ describe('a session that is closed, or that another session takes the board from
     expect(w.b.connects).toBe(1);
   });
 
-  test('the screen that is left closes the session that was telling the time for it', async () => {
+  test('a screen whose call opened the session closes it while it tells the time, and has nothing to close once it is through', async () => {
+    const w = world({lag: 3 * day});
+    const screen: BoardSessionOwner = new Set(), other: BoardSessionOwner = new Set();
+    const connecting = claimBoardSessions(screen, () => w.session.connect('board'));
+    connecting.catch(() => {});
+    await jest.advanceTimersByTimeAsync(10_000);
+    expect(shown()).toBe('button');
+    closeOwnedBoardSessions(other);
+    await jest.advanceTimersByTimeAsync(1000);
+    expect(shown()).toBe('button');
+    closeOwnedBoardSessions(screen);
+    await expect(settle(connecting)).rejects.toThrow('OWNER_DISCONNECTED');
+    expect(shown()).toBeUndefined();
+    const fine = world({lag: 600});
+    await settle(claimBoardSessions(screen, () => fine.session.connect('board')));
+    expect(screen.size).toBe(0);
+  });
+
+  test('the side a session belongs to closes it while it tells the time', async () => {
     const w = world({lag: 3 * day});
     const connecting = w.session.connect('board');
     connecting.catch(() => {});

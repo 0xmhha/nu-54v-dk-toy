@@ -1,7 +1,8 @@
-import React, {useEffect, useMemo, useRef, useState} from 'react';
+import React, {useEffect, useLayoutEffect, useMemo, useRef, useState} from 'react';
 import {AppState, Image, StyleSheet, Text, View} from 'react-native';
 import {Card, KitButton} from '../ui/kit.tsx';
 import {color, font, radius, type} from '../ui/theme.ts';
+import {claimBoardSessions, closeOwnedBoardSessions, type BoardSessionOwner} from '../wallet/boardClock.ts';
 import {BoardClockNotice} from '../wallet/BoardClockNotice.tsx';
 import {receiveQr} from '../wallet/receivePresentation.ts';
 import {shortAccount, type IssuedPickup} from './customerEntrance.ts';
@@ -32,8 +33,13 @@ const timeOfDay = (seconds: number) => {
  * minute; a new one is asked for shortly before the end while the screen is in front.
  */
 export function PickupQrScreen(props: React.ComponentProps<typeof PickupQrPage>) {
-  // Each QR asks the board for a proof in a session of its own; what such a session says about the board's clock is read here.
-  return <><BoardClockNotice host="pickup" /><PickupQrPage {...props} /></>;
+  // Each QR asks the board for a proof in a search of its own; what its session says about the board's clock is read
+  // here. Nothing else holds that search, and the proof is of no use without this screen: when the screen is left, the
+  // searches its QRs started are closed, and no other.
+  const [mine] = useState<BoardSessionOwner>(() => new Set());
+  useLayoutEffect(() => () => closeOwnedBoardSessions(mine), [mine]);
+  const {issue} = props;
+  return <><BoardClockNotice host="pickup" /><PickupQrPage {...props} issue={issue && (() => claimBoardSessions(mine, issue))} /></>;
 }
 
 function PickupQrPage({order, issue, back, contact, now = systemNow}: {

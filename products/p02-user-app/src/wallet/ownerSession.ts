@@ -133,7 +133,8 @@ export class OwnerSession {
     // The comparison with network time runs beside the handshake and is over before the phone reads its clock.
     const agreed = this.clock.agrees().catch((): ClockAgreement => 'unknown');
     this.clock.begin(this);
-    // Telling the time can take a minute and a half. The screen that asked for the session ends it when it is left.
+    // Telling the time can take a minute and a half. Whoever asked for the session can end it meanwhile: the screen
+    // whose call this is, when it is one that closes its own (boardClock.ts), and the side it belongs to.
     const release = this.clock.keep(() => this.close());
     try {
       await this.open(handle);

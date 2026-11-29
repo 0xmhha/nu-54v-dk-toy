@@ -1,6 +1,6 @@
 import OwnerWallet from '../specs/NativeOwnerWallet.ts';
 import Ble from '../specs/NativeRenterBle.ts';
-import {orderClock, type BoardClock} from '../wallet/boardClock.ts';
+import {orderClock, type BoardClock, type BoardSessionOwner} from '../wallet/boardClock.ts';
 import {OwnerSession} from '../wallet/ownerSession.ts';
 import {OWNER_GATT} from '../wallet/ownerWire.ts';
 import {decodeWalletStorage} from '../wallet/profile.ts';
@@ -28,57 +28,64 @@ async function scan(seconds = 6): Promise<string[]> {
 
 let lastHandle: string | undefined;
 
-/** `clock`: where the customer reads what to do about the board's clock; the order screens when not given. */
-export const ownerPickupBoard: PickupBoard & {open(expected: string, clock?: BoardClock): Promise<BoardLink>} = {
-  async open(expected, clock: BoardClock = orderClock) {
-    if (!OwnerWallet) throw new Error('BOARD_NOT_FOUND');
-    const local = decodeWalletStorage(await OwnerWallet.loadProfile());
-    if (!local.enrollment) throw new Error('BOARD_NOT_FOUND');
-    const enrollment = local.enrollment, native = OwnerWallet;
-    // One search is one request of the customer. What an earlier request left to read is forgotten when the search
-    // starts, not with every board it tries: another board near the phone must not wipe what was said about this one.
-    const search: BoardClock = {...clock, begin: () => {}};
-    clock.begin(search);
-    // Nothing but the screen that asked holds the search and its session. When that screen is left, or the app goes to
-    // the background, the session is closed and no further board is tried.
-    let left = false, trying: OwnerSession | undefined;
-    const release = clock.keep(() => { left = true; trying?.close(); });
-    const tryHandle = async (handle: string): Promise<BoardLink | undefined> => {
-      if (left) return undefined;
-      const session = trying = new OwnerSession(Ble, native, enrollment, !!local.spendingBoard, search);
-      try {
-        await session.connect(handle);
-        const status = await session.status();
-        const {account} = await session.spendingStatus(status.generation);
-        return {account, generation: String(status.generation), prove: challenge => session.proveAccount(account, challenge), close: () => session.close()};
-      } catch {
-        session.close();
-        return undefined;
-      }
-    };
-    try {
-      // Another board's account is kept only to say which board is near; its session is closed at once.
-      let other: string | undefined;
-      const handles = lastHandle ? [lastHandle] : [];
-      for (let round = 0; round < 2 && !left; round++) {
-        for (const handle of handles) {
-          const link = await tryHandle(handle);
-          if (!link) continue;
-          if (link.account === expected) { lastHandle = handle; return {...link, close: () => { release(); link.close(); }}; }
-          other ??= link.account;
-          link.close();
-        }
-        if (round === 0 && !left) handles.splice(0, handles.length, ...(await scan()).filter(handle => handle !== lastHandle));
-      }
-      // No board of this account answered; the first other one says which board is near.
-      if (other && !left) {
-        release();
-        return {account: other, generation: '', prove: async () => { throw new Error('ACCOUNT_PROOF'); }, close: () => {}};
-      }
-      throw new Error('BOARD_NOT_FOUND');
-    } catch (error) {
+/**
+ * `clock`: where the customer reads what to do about the board's clock; the order screens when not given. `owner`: the
+ * screen that closes the search when it is left, when that is not the screen whose call this is (boardClock.ts).
+ */
+export const ownerPickupBoard: PickupBoard & {open(expected: string, clock?: BoardClock, owner?: BoardSessionOwner): Promise<BoardLink>} = {
+  open(expected, clock: BoardClock = orderClock, owner?: BoardSessionOwner) {
+    // Nothing else holds the search and its session, so it is kept from the first step of the call that asks for it
+    // and for all its life: its side closes it when it goes away or the app goes to the background, and so does the
+    // screen that asked, when its request does not outlive it. Once closed, no further board is tried.
+    const held: Held = {left: false};
+    const release = clock.keep(() => { held.left = true; held.trying?.close(); }, owner);
+    return search(expected, clock, held, release).catch(error => {
       release();
       throw error;
-    }
+    });
   },
 };
+
+type Held = {left: boolean; trying?: OwnerSession};
+async function search(expected: string, clock: BoardClock, held: Held, release: () => void): Promise<BoardLink> {
+  if (!OwnerWallet) throw new Error('BOARD_NOT_FOUND');
+  const local = decodeWalletStorage(await OwnerWallet.loadProfile());
+  if (!local.enrollment) throw new Error('BOARD_NOT_FOUND');
+  const enrollment = local.enrollment, native = OwnerWallet;
+  // One search is one request of the customer. What an earlier request left to read is forgotten when the search
+  // starts, not with every board it tries: another board near the phone must not wipe what was said about this one.
+  const request: BoardClock = {...clock, begin: () => {}, say: (notice, by) => clock.say(notice, by, request)};
+  clock.begin(request);
+  const tryHandle = async (handle: string): Promise<BoardLink | undefined> => {
+    if (held.left) return undefined;
+    const session = held.trying = new OwnerSession(Ble, native, enrollment, !!local.spendingBoard, request);
+    try {
+      await session.connect(handle);
+      const status = await session.status();
+      const {account} = await session.spendingStatus(status.generation);
+      return {account, generation: String(status.generation), prove: challenge => session.proveAccount(account, challenge), close: () => session.close()};
+    } catch {
+      session.close();
+      return undefined;
+    }
+  };
+  // Another board's account is kept only to say which board is near; its session is closed at once.
+  let other: string | undefined;
+  const handles = lastHandle ? [lastHandle] : [];
+  for (let round = 0; round < 2 && !held.left; round++) {
+    for (const handle of handles) {
+      const link = await tryHandle(handle);
+      if (!link) continue;
+      if (link.account === expected) { lastHandle = handle; return {...link, close: () => { release(); link.close(); }}; }
+      other ??= link.account;
+      link.close();
+    }
+    if (round === 0 && !held.left) handles.splice(0, handles.length, ...(await scan()).filter(handle => handle !== lastHandle));
+  }
+  // No board of this account answered; the first other one says which board is near.
+  if (other && !held.left) {
+    release();
+    return {account: other, generation: '', prove: async () => { throw new Error('ACCOUNT_PROOF'); }, close: () => {}};
+  }
+  throw new Error('BOARD_NOT_FOUND');
+}

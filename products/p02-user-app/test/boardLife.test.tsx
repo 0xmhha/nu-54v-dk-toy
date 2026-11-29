@@ -709,41 +709,61 @@ describe('the board\'s clock', () => {
   const by = {};
   afterEach(async () => { await Renderer.act(async () => { walletClock.begin({}); orderClock.begin({}); }); });
   test.each(['return', 'reset', 'send', 'setup'] as const)('the %s page shows what a session of the wallet side says about it, and nothing an earlier request left', async screen => {
-    await Renderer.act(async () => { walletClock.say('phone-clock', by); });
+    await Renderer.act(async () => { walletClock.begin(by); walletClock.say('phone-clock', by); });
     await open(screen);
     for (const sentence of Object.values(boardClockSentences)) expect(text()).not.toContain(sentence);
-    await Renderer.act(async () => { walletClock.say('button', by); });
+    // What that earlier request says later is not this page's either.
+    await Renderer.act(async () => { walletClock.say('button-missed', by); });
+    for (const sentence of Object.values(boardClockSentences)) expect(text()).not.toContain(sentence);
+    const mine = {};
+    await Renderer.act(async () => { walletClock.begin(mine); walletClock.say('button', mine); });
     expect(text().split(boardClockSentences.button)).toHaveLength(2);
-    await Renderer.act(async () => { walletClock.say('permit-ended', by); });
+    await Renderer.act(async () => { walletClock.say('permit-ended', mine); });
     expect(text()).not.toContain(boardClockSentences.button);
     expect(text()).toContain(boardClockSentences['permit-ended']);
     // What a session of the order screens says is not shown here.
-    await Renderer.act(async () => { walletClock.begin({}); orderClock.say('button', by); });
+    const theirs = {};
+    await Renderer.act(async () => { walletClock.begin({}); orderClock.begin(theirs); orderClock.say('button', theirs); });
     for (const sentence of Object.values(boardClockSentences)) expect(text()).not.toContain(sentence);
   });
 });
 
-describe('a board page and the sessions that wait on it', () => {
+describe('a board page and the sessions its requests started', () => {
   afterEach(() => { closeBoardSessions('wallet'); closeBoardSessions('orders'); });
-  test('going to another board page, or back, closes them', async () => {
-    const first = jest.fn(), second = jest.fn(), orders = jest.fn();
-    await open('return');
-    walletClock.keep(first);
-    orderClock.keep(orders);
+  test('going to another board page, or back, closes them, and no session of anyone else', async () => {
+    const first = jest.fn(), second = jest.fn(), others = jest.fn();
+    stored = {...base, spendingBoard: undefined};
+    await open('setup');
+    walletClock.keep(others);
+    // As a session does when it connects: it says how to close it in the first step of the call that asked for it.
+    props = {...props, withBoard: () => { walletClock.keep(first); return new Promise<never>(() => {}); }};
+    await render();
+    await press('서명 시험 하기');
+    expect(first).not.toHaveBeenCalled();
     // Another page of the board: the page before it was left.
-    props = {...props, screen: 'reset'};
+    props = {...props, screen: 'return-address', withBoard: () => { walletClock.keep(second); return new Promise<never>(() => {}); }};
     await render();
     expect(first).toHaveBeenCalledTimes(1);
-    walletClock.keep(second);
-    await press('돌아가기');
     await Renderer.act(async () => { tree!.unmount(); });
     tree = undefined;
-    expect(second).toHaveBeenCalledTimes(1);
-    expect(orders).not.toHaveBeenCalled();
+    expect(second).not.toHaveBeenCalled(); // that page asked nothing of the board
+    expect(others).not.toHaveBeenCalled();
+  });
+  test('a session that is through with the clock is its caller\'s again: leaving the page does not close it', async () => {
+    const close = jest.fn();
+    stored = {...base, spendingBoard: undefined};
+    await open('setup');
+    props = {...props, withBoard: () => { walletClock.keep(close)(); return new Promise<never>(() => {}); }};
+    await render();
+    await press('서명 시험 하기');
+    props = {...props, screen: 'return-address'};
+    await render();
+    expect(close).not.toHaveBeenCalled();
   });
   test('what one board page was told is not shown on the next', async () => {
+    const by = {};
     await open('return');
-    await Renderer.act(async () => { walletClock.say('permit-ended', {}); });
+    await Renderer.act(async () => { walletClock.begin(by); walletClock.say('permit-ended', by); });
     expect(text()).toContain(boardClockSentences['permit-ended']);
     props = {...props, screen: 'reset'};
     await render();
