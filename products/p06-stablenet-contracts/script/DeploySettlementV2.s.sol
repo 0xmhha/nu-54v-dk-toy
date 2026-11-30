@@ -10,7 +10,8 @@ import {DeployChecks} from "./DeployChecks.sol";
 ///   NU54_V2_ASSET          the dollar test token (tUSDC) the contract settles in
 ///   NU54_V2_GOVERNOR       the governor seat: a multisig contract, never the deployer or the token's owner
 ///   NU54_V2_DIRECT         true to allow direct payments by owner payers
-///   NU54_ALLOW_KEY_SEATS   optional, local and test runs only: accept a key as the governor
+///   NU54_SEAT_CHECK        the SeatCheck (script/DeploySeatCheck.s.sol) the governor multisig sent `confirm()` to
+///   NU54_ALLOW_KEY_SEATS   optional, local and test runs only: accept a key as the governor, ask no confirmation
 ///
 ///   NU54_V2_DEPLOYER=0x… NU54_V2_ASSET=0x… NU54_V2_GOVERNOR=0x… NU54_V2_DIRECT=false \
 ///     script/testnet-forge.sh script/DeploySettlementV2.s.sol deploy-stablenet
@@ -22,6 +23,7 @@ contract DeploySettlementV2 is DeployChecks {
         address governor;
         bool directEnabled;
         bool allowKeySeats;
+        address seatCheck;
     }
 
     function run() external returns (SettlementV2) {
@@ -31,7 +33,8 @@ contract DeploySettlementV2 is DeployChecks {
                 asset: vm.envAddress("NU54_V2_ASSET"),
                 governor: vm.envAddress("NU54_V2_GOVERNOR"),
                 directEnabled: vm.envBool("NU54_V2_DIRECT"),
-                allowKeySeats: vm.envOr("NU54_ALLOW_KEY_SEATS", false)
+                allowKeySeats: vm.envOr("NU54_ALLOW_KEY_SEATS", false),
+                seatCheck: vm.envOr("NU54_SEAT_CHECK", address(0))
             })
         );
     }
@@ -40,7 +43,7 @@ contract DeploySettlementV2 is DeployChecks {
         require(block.chainid == 8283, "not the StableNet test network");
         require(input.deployer != address(0), "role missing");
         require(input.governor != input.deployer, "the governor is not the deployer");
-        _seat(input.governor, input.allowKeySeats, "governor");
+        _seat(input.governor, input.allowKeySeats, input.seatCheck, "governor");
         // The dollar test token: six decimals and its list of trusted senders (it holds payouts to refusing accounts).
         require(input.asset.code.length != 0, "the asset has no code");
         require(

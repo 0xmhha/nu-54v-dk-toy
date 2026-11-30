@@ -2,15 +2,33 @@
 pragma solidity ^0.8.30;
 
 import {Script} from "forge-std/Script.sol";
+import {SeatCheck} from "../src/governance/SeatCheck.sol";
 
 /// Input checks the deployment scripts share. Reading the roles back after deployment only proves that the chain holds
 /// the inputs; these refuse inputs that are wrong before anything is sent.
 abstract contract DeployChecks is Script {
-    /// A governor, owner, arbiter or admin seat is a multisig contract. A key is accepted only when the run says so
-    /// (`NU54_ALLOW_KEY_SEATS=true`, for local and test runs).
-    function _seat(address account, bool allowKey, string memory name) internal view {
+    /// A governor, owner or arbiter seat is a wallet contract that has been seen sending a transaction: it sent
+    /// `confirm()` to the SeatCheck at `seatCheck` (`NU54_SEAT_CHECK`) before this run. That proves the wallet can act,
+    /// not how many signers it needs: a wallet with one signer passes too. A key is accepted, and no confirmation is
+    /// asked for, only when the run says so (`NU54_ALLOW_KEY_SEATS=true`, for local and test runs).
+    function _seat(address account, bool allowKey, address seatCheck, string memory name) internal view {
         require(account != address(0), string.concat(name, " missing"));
-        require(allowKey || account.code.length != 0, string.concat(name, " has no code: give the multisig address"));
+        if (allowKey) return;
+        require(account.code.length != 0, string.concat(name, " has no code: give the multisig address"));
+        _isSeatCheck(seatCheck);
+        require(
+            SeatCheck(seatCheck).confirmed(account),
+            string.concat(name, " has not confirmed: send confirm() to the SeatCheck from that wallet")
+        );
+    }
+
+    /// The SeatCheck is the contract of this repository, compared by its code, so a look-alike that confirms every
+    /// address is refused.
+    function _isSeatCheck(address seatCheck) internal view {
+        require(
+            seatCheck.code.length != 0 && keccak256(seatCheck.code) == keccak256(type(SeatCheck).runtimeCode),
+            "NU54_SEAT_CHECK is not a SeatCheck"
+        );
     }
 
     /// Whether `target` answers the view `call` with one 32-byte word.

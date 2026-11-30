@@ -16,7 +16,8 @@ import {DeployChecks} from "./DeployChecks.sol";
 ///   NU54_SPONSOR_RELAYS  optional, comma-separated: more gas accounts
 ///   NU54_ORDER_ESCROW    the OrderEscrow of a store
 ///   NU54_ORDER_ESCROWS   optional, comma-separated: the OrderEscrows of more stores
-///   NU54_ALLOW_KEY_SEATS optional, local and test runs only: accept a key as the owner
+///   NU54_SEAT_CHECK      the SeatCheck (script/DeploySeatCheck.s.sol) the owner multisig sent `confirm()` to
+///   NU54_ALLOW_KEY_SEATS optional, local and test runs only: accept a key as the owner, ask no confirmation
 /// The broadcasting account (keystore nu54-deploy-stablenet) is the run's sender. The escrow's `resolve` is left out:
 /// it asks for the arbiter itself. Once the setup has ended, a relay or an action is added only by
 /// `scheduleRelay`/`scheduleActions` and a day's wait. The server refuses a sponsor whose setup is still open.
@@ -26,6 +27,8 @@ contract DeployGasSponsor is DeployChecks {
         address owner;
         address[] relays;
         address[] escrows;
+        bool allowKeySeats;
+        address seatCheck;
     }
 
     /// One transaction of the setup, sent by the owner.
@@ -39,18 +42,27 @@ contract DeployGasSponsor is DeployChecks {
             _join(vm.envAddress("NU54_SPONSOR_RELAY"), vm.envOr("NU54_SPONSOR_RELAYS", ",", new address[](0)));
         address[] memory escrows =
             _join(vm.envAddress("NU54_ORDER_ESCROW"), vm.envOr("NU54_ORDER_ESCROWS", ",", new address[](0)));
-        address owner = vm.envAddress("NU54_SPONSOR_OWNER");
-        checkOwner(owner, vm.envOr("NU54_ALLOW_KEY_SEATS", false));
-        (sponsor,) = deploy(Inputs(msg.sender, owner, relays, escrows));
+        (sponsor,) = deploy(
+            Inputs({
+                deployer: msg.sender,
+                owner: vm.envAddress("NU54_SPONSOR_OWNER"),
+                relays: relays,
+                escrows: escrows,
+                allowKeySeats: vm.envOr("NU54_ALLOW_KEY_SEATS", false),
+                seatCheck: vm.envOr("NU54_SEAT_CHECK", address(0))
+            })
+        );
     }
 
-    /// The owner seat is a multisig contract; a key only when the run allows it (local and test runs).
-    function checkOwner(address owner, bool allowKey) public view {
-        _seat(owner, allowKey, "sponsor owner");
+    /// The owner seat is a multisig contract that confirmed it can send; a key only when the run allows it (local and
+    /// test runs).
+    function checkOwner(address owner, bool allowKey, address seatCheck) public view {
+        _seat(owner, allowKey, seatCheck, "sponsor owner");
     }
 
     function deploy(Inputs memory input) public returns (GasSponsor sponsor, Call[] memory setup) {
         require(block.chainid == 8283, "not the StableNet test network");
+        checkOwner(input.owner, input.allowKeySeats, input.seatCheck);
         require(input.owner != address(0) && input.deployer != address(0) && input.relays.length != 0, "role missing");
         require(input.owner != input.deployer, "the owner is not the deployer");
         // The sponsor's seats (its owner and relays) against the escrows' seats (governor and arbiter).

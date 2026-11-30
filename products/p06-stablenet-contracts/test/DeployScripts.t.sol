@@ -16,10 +16,26 @@ import {TestUSDC3009} from "../src/test-token/TestUSDC3009.sol";
 import {DeployCharge} from "../script/DeployCharge.s.sol";
 import {DeployGasSponsor} from "../script/DeployGasSponsor.s.sol";
 import {DeployOrderEscrow} from "../script/DeployOrderEscrow.s.sol";
+import {DeploySeatCheck} from "../script/DeploySeatCheck.s.sol";
 import {DeploySettlementV2} from "../script/DeploySettlementV2.s.sol";
+import {SeatCheck} from "../src/governance/SeatCheck.sol";
 
 /// Stands in for a multisig wallet: an address with code.
 contract SeatStandIn {}
+
+/// Answers `confirmed` with true for every address.
+contract SeatCheckLookAlike {
+    function confirmed(address) external pure returns (bool) {
+        return true;
+    }
+}
+
+/// Confirms while it is being created, then can send nothing.
+contract ConfirmsFromItsConstructor {
+    constructor(SeatCheck seatCheck) {
+        seatCheck.confirm();
+    }
+}
 
 /// The deployment scripts are called through their `deploy` functions with explicit inputs, so these tests never
 /// share environment variables with each other or with the scripts' own tests.
@@ -30,27 +46,45 @@ contract DeployScriptsTest is Test {
     address internal usdcOwner = makeAddr("dollar token owner");
     address internal krwOwner = makeAddr("won token owner");
 
+    SeatCheck internal seatCheck;
+
     function setUp() public {
         vm.chainId(8283);
         vm.warp(1_800_000_000);
+        seatCheck = new SeatCheck();
+    }
+
+    /// A stand-in multisig that has sent `confirm()` to the SeatCheck.
+    function _confirmedSeat() internal returns (address seat) {
+        seat = address(new SeatStandIn());
+        vm.prank(seat);
+        seatCheck.confirm();
+    }
+
+    function _v2(address asset, address seat, bool allowKey) internal view returns (DeploySettlementV2.Inputs memory) {
+        return DeploySettlementV2.Inputs({
+            deployer: deployer,
+            asset: asset,
+            governor: seat,
+            directEnabled: false,
+            allowKeySeats: allowKey,
+            seatCheck: address(seatCheck)
+        });
     }
 
     function testSettlementV2IsDeployedWithTheGovernorItWasGiven() public {
         TestUSDC3009 usdc = new TestUSDC3009(usdcOwner);
         DeploySettlementV2 script = new DeploySettlementV2();
-        SettlementV2 v2 = script.deploy(DeploySettlementV2.Inputs(deployer, address(usdc), governor, false, true));
+        SettlementV2 v2 = script.deploy(_v2(address(usdc), governor, true));
         assertEq(v2.governor(), governor);
-        // A multisig seat has code; then no setting is needed.
-        address multisig = address(new SeatStandIn());
-        assertEq(
-            script.deploy(DeploySettlementV2.Inputs(deployer, address(usdc), multisig, false, false)).governor(),
-            multisig
-        );
+        // A multisig seat that confirmed it can send; then no setting is needed.
+        address multisig = _confirmedSeat();
+        assertEq(script.deploy(_v2(address(usdc), multisig, false)).governor(), multisig);
         vm.expectRevert(bytes("the governor is not the deployer"));
-        script.deploy(DeploySettlementV2.Inputs(deployer, address(usdc), deployer, false, true));
+        script.deploy(_v2(address(usdc), deployer, true));
         vm.chainId(84532);
         vm.expectRevert(bytes("not the StableNet test network"));
-        script.deploy(DeploySettlementV2.Inputs(deployer, address(usdc), governor, false, true));
+        script.deploy(_v2(address(usdc), governor, true));
     }
 
     function testSettlementV2RefusesWrongInputs() public {
@@ -59,13 +93,42 @@ contract DeployScriptsTest is Test {
         DeploySettlementV2 script = new DeploySettlementV2();
         // A mistyped governor is an address without code.
         vm.expectRevert(bytes("governor has no code: give the multisig address"));
-        script.deploy(DeploySettlementV2.Inputs(deployer, address(usdc), address(0xdEaD), false, false));
+        script.deploy(_v2(address(usdc), address(0xdEaD), false));
         vm.expectRevert(bytes("the asset is not tUSDC"));
-        script.deploy(DeploySettlementV2.Inputs(deployer, address(usdt), governor, false, true));
+        script.deploy(_v2(address(usdt), governor, true));
         vm.expectRevert(bytes("the asset has no code"));
-        script.deploy(DeploySettlementV2.Inputs(deployer, makeAddr("no token"), governor, false, true));
+        script.deploy(_v2(makeAddr("no token"), governor, true));
         vm.expectRevert(bytes("one address holds two seats"));
-        script.deploy(DeploySettlementV2.Inputs(deployer, address(usdc), usdcOwner, false, true));
+        script.deploy(_v2(address(usdc), usdcOwner, true));
+    }
+
+    /// Code at the address does not show that the seat can act: a contract that can send nothing (the Anvil re-test
+    /// of 61bf992 accepted one as the governor) never confirms, so it is refused.
+    function testASeatThatHasNotSentATransactionIsRefused() public {
+        TestUSDC3009 usdc = new TestUSDC3009(usdcOwner);
+        DeploySettlementV2 script = new DeploySettlementV2();
+        address deadEnd = address(new SeatStandIn());
+        vm.expectRevert(bytes("governor has not confirmed: send confirm() to the SeatCheck from that wallet"));
+        script.deploy(_v2(address(usdc), deadEnd, false));
+        // A look-alike that reports every address as confirmed is not the SeatCheck.
+        DeploySettlementV2.Inputs memory input = _v2(address(usdc), deadEnd, false);
+        input.seatCheck = address(new SeatCheckLookAlike());
+        vm.expectRevert(bytes("NU54_SEAT_CHECK is not a SeatCheck"));
+        script.deploy(input);
+        input.seatCheck = address(0);
+        vm.expectRevert(bytes("NU54_SEAT_CHECK is not a SeatCheck"));
+        script.deploy(input);
+        // A key cannot confirm (it needs no confirmation), nor can a contract from its constructor.
+        vm.prank(makeAddr("a key"));
+        vm.expectRevert(SeatCheck.NotAWalletContract.selector);
+        seatCheck.confirm();
+        vm.expectRevert(SeatCheck.NotAWalletContract.selector);
+        new ConfirmsFromItsConstructor(seatCheck);
+        // The confirmation records the wallet and the block.
+        vm.roll(77);
+        address multisig = _confirmedSeat();
+        assertEq(seatCheck.confirmedAt(multisig), 77);
+        assertEq(script.deploy(_v2(address(usdc), multisig, false)).governor(), multisig);
     }
 
     function _escrowInputs(address usdc, bytes32 merchant) internal returns (DeployOrderEscrow.Inputs memory) {
@@ -79,7 +142,8 @@ contract DeployScriptsTest is Test {
             merchant: DeployOrderEscrow.Merchant(
                 merchant, makeAddr("store key"), makeAddr("store payout"), 2 days, 7 days
             ),
-            allowKeySeats: true
+            allowKeySeats: true,
+            seatCheck: address(seatCheck)
         });
     }
 
@@ -98,6 +162,30 @@ contract DeployScriptsTest is Test {
         input.krwOwner = governor;
         vm.expectRevert(bytes("one address holds two seats"));
         script.deploy(input);
+    }
+
+    function testTheEscrowSeatsMustHaveConfirmed() public {
+        TestUSDC3009 usdc = new TestUSDC3009(usdcOwner);
+        DeployOrderEscrow script = new DeployOrderEscrow();
+        DeployOrderEscrow.Inputs memory input = _escrowInputs(address(usdc), 0);
+        input.allowKeySeats = false;
+        input.governor = _confirmedSeat();
+        input.arbiter = address(new SeatStandIn());
+        vm.expectRevert(bytes("arbiter has not confirmed: send confirm() to the SeatCheck from that wallet"));
+        script.deploy(input);
+        input.arbiter = _confirmedSeat();
+        DeployOrderEscrow.Deployed memory out = script.deploy(input);
+        assertEq(out.usd.arbiter(), input.arbiter);
+        assertEq(out.won.governor(), input.governor);
+    }
+
+    function testTheSeatCheckIsDeployedOnStableNetOnly() public {
+        DeploySeatCheck script = new DeploySeatCheck();
+        SeatCheck deployed = script.run();
+        assertEq(keccak256(address(deployed).code), keccak256(type(SeatCheck).runtimeCode));
+        vm.chainId(84532);
+        vm.expectRevert(bytes("not the StableNet test network"));
+        script.run();
     }
 
     function testTheEscrowsTheWonTokenTheTrustAndTheMerchantAreSetAndReadBack() public {
@@ -141,10 +229,9 @@ contract DeployScriptsTest is Test {
         relays[0] = makeAddr("relay one");
         relays[1] = makeAddr("relay two");
         // The owner is a multisig: the script deploys with it as owner and only prints the setup.
-        address owner = address(new SeatStandIn());
+        address owner = _confirmedSeat();
         DeployGasSponsor script = new DeployGasSponsor();
-        (GasSponsor sponsor, DeployGasSponsor.Call[] memory setup) =
-            script.deploy(DeployGasSponsor.Inputs(deployer, owner, relays, escrows));
+        (GasSponsor sponsor, DeployGasSponsor.Call[] memory setup) = script.deploy(_sponsor(owner, relays, escrows));
         assertEq(sponsor.owner(), owner);
         assertEq(sponsor.pendingOwner(), address(0));
         assertTrue(sponsor.setupOpen());
@@ -176,12 +263,12 @@ contract DeployScriptsTest is Test {
         relays[0] = makeAddr("relay one");
         address owner = makeAddr("sponsor owner key");
         DeployGasSponsor script = new DeployGasSponsor();
-        (GasSponsor sponsor,) = script.deploy(DeployGasSponsor.Inputs(deployer, owner, relays, escrows));
+        (GasSponsor sponsor,) = script.deploy(_sponsor(owner, relays, escrows));
         assertEq(sponsor.owner(), owner);
         assertFalse(sponsor.setupOpen());
         assertTrue(sponsor.relays(relays[0]));
         vm.expectRevert(bytes("the owner is not the deployer"));
-        script.deploy(DeployGasSponsor.Inputs(deployer, deployer, relays, escrows));
+        script.deploy(_sponsor(deployer, relays, escrows));
     }
 
     /// A relay's first sponsored call ends the setup. The printed setup lists every action before any relay, so a
@@ -193,10 +280,9 @@ contract DeployScriptsTest is Test {
         address[] memory relays = new address[](2);
         relays[0] = makeAddr("relay one");
         relays[1] = makeAddr("relay two");
-        address owner = address(new SeatStandIn());
+        address owner = _confirmedSeat();
         DeployGasSponsor script = new DeployGasSponsor();
-        (GasSponsor sponsor, DeployGasSponsor.Call[] memory setup) =
-            script.deploy(DeployGasSponsor.Inputs(deployer, owner, relays, escrows));
+        (GasSponsor sponsor, DeployGasSponsor.Call[] memory setup) = script.deploy(_sponsor(owner, relays, escrows));
         // Actions first, then the relays, then `endSetup`.
         assertEq(setup.length, 2 + 2 + 1);
         for (uint256 i; i < 2; i++) {
@@ -241,33 +327,52 @@ contract DeployScriptsTest is Test {
         DeployGasSponsor script = new DeployGasSponsor();
         address key = makeAddr("sponsor owner key");
         vm.expectRevert(bytes("sponsor owner has no code: give the multisig address"));
-        script.checkOwner(key, false);
+        script.checkOwner(key, false, address(seatCheck));
         vm.expectRevert(bytes("sponsor owner missing"));
-        script.checkOwner(address(0), true);
-        script.checkOwner(key, true);
-        script.checkOwner(address(new SeatStandIn()), false);
+        script.checkOwner(address(0), true, address(seatCheck));
+        script.checkOwner(key, true, address(0));
+        script.checkOwner(_confirmedSeat(), false, address(seatCheck));
+        address unconfirmed = address(new SeatStandIn());
+        vm.expectRevert(bytes("sponsor owner has not confirmed: send confirm() to the SeatCheck from that wallet"));
+        script.checkOwner(unconfirmed, false, address(seatCheck));
+    }
+
+    function _sponsor(address owner, address[] memory relays, address[] memory escrows)
+        internal
+        view
+        returns (DeployGasSponsor.Inputs memory)
+    {
+        // A key owner only in a run that allows keys.
+        return DeployGasSponsor.Inputs({
+            deployer: deployer,
+            owner: owner,
+            relays: relays,
+            escrows: escrows,
+            allowKeySeats: owner.code.length == 0,
+            seatCheck: address(seatCheck)
+        });
     }
 
     function testTheSponsorScriptRefusesWrongTargetsAndSharedSeats() public {
         TestUSDC3009 usdc = new TestUSDC3009(usdcOwner);
         address[] memory relays = new address[](1);
         relays[0] = makeAddr("relay one");
-        address owner = address(new SeatStandIn());
+        address owner = _confirmedSeat();
         DeployGasSponsor script = new DeployGasSponsor();
         address[] memory wrong = new address[](1);
         wrong[0] = address(new SettlementV2(address(usdc), governor, false));
         vm.expectRevert(bytes("an escrow target is not an OrderEscrow"));
-        script.deploy(DeployGasSponsor.Inputs(deployer, owner, relays, wrong));
+        script.deploy(_sponsor(owner, relays, wrong));
         wrong[0] = makeAddr("not deployed yet");
         vm.expectRevert(bytes("an escrow target is not an OrderEscrow"));
-        script.deploy(DeployGasSponsor.Inputs(deployer, owner, relays, wrong));
+        script.deploy(_sponsor(owner, relays, wrong));
         address[] memory escrows = new address[](1);
         escrows[0] = address(new OrderEscrow(address(usdc), owner, arbiter));
         vm.expectRevert(bytes("one address holds two seats"));
-        script.deploy(DeployGasSponsor.Inputs(deployer, owner, relays, escrows));
+        script.deploy(_sponsor(owner, relays, escrows));
         escrows[0] = address(new OrderEscrow(address(usdc), governor, relays[0]));
         vm.expectRevert(bytes("one address holds two seats"));
-        script.deploy(DeployGasSponsor.Inputs(deployer, owner, relays, escrows));
+        script.deploy(_sponsor(owner, relays, escrows));
     }
 
     // ---- the top-up pair ----

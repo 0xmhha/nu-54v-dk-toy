@@ -20,7 +20,10 @@ import {DeployChecks} from "./DeployChecks.sol";
 ///                          optional: registers one new merchant on each escrow, sent by the governor. Only
 ///                          possible while the governor is a key this run can sign with; for a multisig
 ///                          leave it out and send `configureMerchant` from the multisig.
-///   NU54_ALLOW_KEY_SEATS   optional, local and test runs only: accept keys as the governor and the arbiter
+///   NU54_SEAT_CHECK        the SeatCheck (script/DeploySeatCheck.s.sol) the governor and the arbiter multisigs
+///                          each sent `confirm()` to
+///   NU54_ALLOW_KEY_SEATS   optional, local and test runs only: accept keys as the governor and the arbiter, ask no
+///                          confirmation
 /// The dollar token must take signed receipts (`receiveWithAuthorization`), and no address holds two seats: governor,
 /// arbiter, the deployer and the two token owners are five different accounts.
 contract DeployOrderEscrow is DeployChecks {
@@ -41,6 +44,7 @@ contract DeployOrderEscrow is DeployChecks {
         address krwOwner; // zero: no won token and escrow
         Merchant merchant; // id zero: no merchant
         bool allowKeySeats;
+        address seatCheck;
     }
 
     struct Deployed {
@@ -67,7 +71,8 @@ contract DeployOrderEscrow is DeployChecks {
                 usdcOwner: vm.envOr("NU54_USDC_OWNER", address(0)),
                 krwOwner: vm.envOr("NU54_KRW_OWNER", address(0)),
                 merchant: merchant,
-                allowKeySeats: vm.envOr("NU54_ALLOW_KEY_SEATS", false)
+                allowKeySeats: vm.envOr("NU54_ALLOW_KEY_SEATS", false),
+                seatCheck: vm.envOr("NU54_SEAT_CHECK", address(0))
             })
         );
     }
@@ -83,8 +88,8 @@ contract DeployOrderEscrow is DeployChecks {
             "token owners overlap"
         );
         require(input.usdc.code.length != 0, "the dollar token has no code");
-        _seat(input.governor, input.allowKeySeats, "governor");
-        _seat(input.arbiter, input.allowKeySeats, "arbiter");
+        _seat(input.governor, input.allowKeySeats, input.seatCheck, "governor");
+        _seat(input.arbiter, input.allowKeySeats, input.seatCheck, "arbiter");
         // The escrow pulls each order with the wallet's signed receipt.
         require(
             _answers(input.usdc, abi.encodeWithSignature("RECEIVE_WITH_AUTHORIZATION_TYPEHASH()"))
