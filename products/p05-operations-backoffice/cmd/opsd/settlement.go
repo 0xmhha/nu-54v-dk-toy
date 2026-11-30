@@ -46,8 +46,10 @@ var resolverSettings = []string{"P05_ESCROW_RESOLVER", "P05_ESCROW_RESOLVER_SIGN
 // The faucet is optional. Without it no store offers test tokens.
 var faucetSettings = []string{"P05_FAUCET_TOKENS", "P05_FAUCET_ADDRESS", "P05_FAUCET_SIGNER", "P05_FAUCET_SIGNER_SHA256"}
 
+// The payout worker signs no governor transaction: the governor seat is a multisig that sends what the worker
+// prepares. Its own account only sends automatic cancels of changes nobody approved.
 var payoutSettings = []string{
-	"P05_PAYOUT_DATABASE_URL", "P05_PAYOUT_GOVERNOR", "P05_PAYOUT_SIGNER", "P05_PAYOUT_SIGNER_SHA256",
+	"P05_PAYOUT_DATABASE_URL", "P05_PAYOUT_CANCEL_ACCOUNT", "P05_PAYOUT_CANCEL_SIGNER", "P05_PAYOUT_CANCEL_SIGNER_SHA256",
 }
 
 func anySetting(keys []string) bool {
@@ -325,12 +327,12 @@ func installSettlement(ctx, run context.Context, commerceDSN string, quoteCipher
 		}}
 	}
 	if anySetting(payoutSettings) {
-		governor := os.Getenv("P05_PAYOUT_GOVERNOR")
-		if !common.IsHexAddress(governor) || common.HexToAddress(governor) == (common.Address{}) ||
-			common.HexToAddress(governor) == worker.GasAccount {
-			return nil, nop, errors.New("payout governor must be enrolled separately from the gas account")
+		account := os.Getenv("P05_PAYOUT_CANCEL_ACCOUNT")
+		if !common.IsHexAddress(account) || common.HexToAddress(account) == (common.Address{}) ||
+			common.HexToAddress(account) == worker.GasAccount {
+			return nil, nop, errors.New("payout cancel account must be enrolled separately from the gas account")
 		}
-		signer, err := verifiedSigner("P05_PAYOUT_SIGNER")
+		signer, err := verifiedSigner("P05_PAYOUT_CANCEL_SIGNER")
 		if err != nil {
 			return nil, nop, err
 		}
@@ -348,7 +350,7 @@ func installSettlement(ctx, run context.Context, commerceDSN string, quoteCipher
 			return nil, nop, errors.New("payout worker requires uniquely scoped settlement merchant")
 		}
 		rotation := &settlement.PayoutWorker{Store: database, Client: client, Signer: signer,
-			Governor: common.HexToAddress(governor), Profiles: eligible, MaxGasPrice: limit}
+			CancelAccount: common.HexToAddress(account), MerchantSigner: quoteSigner, Profiles: eligible, MaxGasPrice: limit}
 		workers.Add(1)
 		go func() { defer workers.Done(); tickWorker(ctxWorker, gate, rotation.Step) }()
 	}

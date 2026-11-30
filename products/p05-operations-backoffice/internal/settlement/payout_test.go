@@ -31,7 +31,9 @@ import (
 
 func TestLoopbackPayoutApprovalAndFinalizedRotation(t *testing.T) {
 	settlementEndpoint(t)
-	endpoint := freshSettlementChain(t)
+	// The chain starts more than a day behind the issuing clock, so the contract's day of waiting passes when the
+	// test moves the chain to the issuing time.
+	endpoint := settlementChainSince(t, 26*time.Hour)
 	ctx, cancel := context.WithTimeout(t.Context(), 100*time.Second)
 	defer cancel()
 	db, dsn := scratchDB(t)
@@ -52,7 +54,11 @@ func TestLoopbackPayoutApprovalAndFinalizedRotation(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	issuedAt := time.Unix(int64(head.Time), 0).UTC()
+	// Quotes come from the issuing clock, a day and more ahead of the chain head.
+	issuedAt := time.Now().UTC().Truncate(time.Second)
+	if issuedAt.Unix() < int64(head.Time)+24*3600 {
+		t.Fatal("the chain does not lag the issuing clock by a day")
+	}
 	old := seedPayerOrder(t, db, target, issuedAt, "4", 174, fixtureSigner(102), 1)
 	expired := seedPayerIssue(t, db, seedPayerPreview(t, db, target, "4", fixtureSigner(102), old),
 		issuedAt, "4", 175, 1, 2*time.Second)
@@ -241,21 +247,64 @@ func TestLoopbackPayoutApprovalAndFinalizedRotation(t *testing.T) {
 		t.Fatalf("scheduled address did not retain the signed original quotes: %v", scheduled)
 	}
 	browser(3, "scheduled")
+	// The governor seat is a multisig: the worker prepares each exact call and this test sends it from the governor
+	// key, as a person would from the multisig wallet.
+	governorABI, err := v2.Settlementv2MetaData.GetAbi()
+	if err != nil {
+		t.Fatal(err)
+	}
+	multisig, err := bind.NewKeyedTransactorWithChainID(privateKey, big.NewInt(8283))
+	if err != nil {
+		t.Fatal(err)
+	}
+	multisig.Context, multisig.GasLimit = ctx, 3_000_000
+	prepared := func(view map[string]any, which string) map[string]any {
+		t.Helper()
+		onChain, _ := view["onChain"].(map[string]any)
+		call, _ := onChain[which].(map[string]any)
+		if call["to"] != lower(target.Contract) || call["chainId"] != float64(8283) || call["value"] != "0" ||
+			call["data"] == nil || call["description"] == nil {
+			t.Fatalf("no prepared %s for the multisig: %v", which, view)
+		}
+		return call
+	}
+	send := func(call map[string]any) common.Hash {
+		t.Helper()
+		sent, err := bind.NewBoundContract(target.Contract, *governorABI, client, client, client).
+			RawTransact(multisig, common.FromHex(call["data"].(string)))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return sent.Hash()
+	}
+	if moved, err := worker.Step(ctx); err != nil || !moved {
+		t.Fatalf("schedule not prepared after the approvals: %v %v", moved, err)
+	}
+	send(prepared(call(3, "?requestKey="+key, nil, 200), "schedule"))
+	mine(t, ctx, client, 5)
+	if moved, err := worker.Step(ctx); err != nil || !moved {
+		t.Fatalf("finalized schedule not recorded: %v %v", moved, err)
+	}
+	if readyAt := prepared(call(3, "?requestKey="+key, nil, 200), "schedule")["readyAt"]; readyAt == nil {
+		t.Fatal("the contract's ready time is not shown")
+	}
 	if moved, err := worker.Step(ctx); err != nil || moved {
 		t.Fatalf("effective delay ignored: %v %v", moved, err)
 	}
 	// The expired quote is excluded by the issuer clock. It can still be
 	// unexpired at the cutover block when the chain clock lags the issuer.
 	waitUntil(t, func() bool { return time.Now().After(expired.Order.Expires) })
-	// Advance only this synthetic approval record, preserving the production delay.
+	// Advance only this synthetic approval record, preserving the production delay. The chain started more than a
+	// day behind, so the contract's own day has passed when its clock reaches the issuing time.
 	fixtureExec(t, db, "UPDATE ledger.payout_change SET ready_at=now()-interval '1 second' WHERE branch_id=$1", old.Branch)
 	if moved, err := worker.Step(ctx); err != nil || !moved {
 		t.Fatalf("freeze and archive: %v %v", moved, err)
 	}
 	signed := call(3, "?requestKey="+key, nil, 200)
-	if signed["phase"] != "signed" || signed["txHash"] == nil {
+	if signed["phase"] != "frozen" || signed["txHash"] != nil {
 		t.Fatal(signed)
 	}
+	cutover := prepared(signed, "cutover")
 	var enabled bool
 	if err := db.QueryRow(ctx, "SELECT enabled FROM ledger.issuance_profile WHERE branch_id=$1", old.Branch).Scan(&enabled); err != nil || enabled {
 		t.Fatalf("new previews not fenced: %v %v", enabled, err)
@@ -263,9 +312,7 @@ func TestLoopbackPayoutApprovalAndFinalizedRotation(t *testing.T) {
 	if err := client.Client().CallContext(ctx, nil, "evm_setNextBlockTimestamp", issuedAt.Unix()+1); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := worker.Step(ctx); err != nil {
-		t.Fatal(err)
-	}
+	rotated := send(cutover)
 	mine(t, ctx, client, 5)
 	// Fresh worker process state, same private SQL credential and transaction.
 	recovered := worker
@@ -273,7 +320,7 @@ func TestLoopbackPayoutApprovalAndFinalizedRotation(t *testing.T) {
 		t.Fatalf("finalized registry did not activate: %v %v", moved, err)
 	}
 	active := call(3, "?requestKey="+key, nil, 200)
-	if active["phase"] != "active" || active["txHash"] != signed["txHash"] || active["currentVersion"] != float64(2) ||
+	if active["phase"] != "active" || active["txHash"] != rotated.Hex() || active["currentVersion"] != float64(2) ||
 		active["currentAddress"] != lower(nextWallet.Address()) || active["activatedAt"] == nil || active["effectiveBlock"] == nil {
 		t.Fatal(active)
 	}

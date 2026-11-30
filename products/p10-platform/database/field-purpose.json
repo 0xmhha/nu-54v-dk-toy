@@ -1664,6 +1664,69 @@
       "introducedVersion": 14,
       "basisRef": "docs/content/commercial/architecture/privacy.md",
       "periodRef": "p05-deployment-policy:ledger.subscription_command"
+    },
+    {
+      "table": "ledger.payout_change",
+      "columns": [
+        "call_target",
+        "schedule_arguments",
+        "schedule_call",
+        "schedule_description",
+        "schedule_change_id",
+        "schedule_block",
+        "chain_ready_at",
+        "cutover_call",
+        "cutover_description"
+      ],
+      "purpose": "Hold the exact governor multisig calls prepared for an approved payout rotation and the on-chain schedule that the finalized chain confirmed.",
+      "retentionTrigger": "payout change and associated payment audit retention end",
+      "disposal": "dispose together with the related payout change; the calls hold contract addresses and digests only",
+      "owner": "p05",
+      "introducedVersion": 129,
+      "basisRef": "docs/content/commercial/architecture/contract-governance.md",
+      "periodRef": "p05-deployment-policy:commercial-record-retention"
+    },
+    {
+      "table": "ledger.payout_unknown_change",
+      "columns": [
+        "contract",
+        "change_id",
+        "branch_id",
+        "kind",
+        "subject",
+        "arguments",
+        "tx_hash",
+        "ready_at",
+        "lapses_at",
+        "seen_at",
+        "state",
+        "attempts",
+        "cancel_tx_hash",
+        "cancel_signed_tx",
+        "note",
+        "updated_at"
+      ],
+      "purpose": "Record a change scheduled on a payout contract without an approved request, and each automatic cancel of it, for the operator alert and the audit.",
+      "retentionTrigger": "payout contract audit retention end",
+      "disposal": "dispose with the payout audit records; it holds public chain data and the worker's own signed cancels only",
+      "owner": "p05",
+      "introducedVersion": 129,
+      "basisRef": "docs/content/commercial/architecture/contract-governance.md",
+      "periodRef": "p05-deployment-policy:commercial-record-retention"
+    },
+    {
+      "table": "ledger.payout_watch",
+      "columns": [
+        "contract",
+        "next_block"
+      ],
+      "purpose": "Remember the first block the payout watcher has not read as final for each contract.",
+      "retentionTrigger": "the contract leaves the payout worker's configuration",
+      "disposal": "delete with the contract's watch; it holds a public address and a block number",
+      "owner": "p05",
+      "introducedVersion": 129,
+      "basisRef": "docs/content/commercial/architecture/contract-governance.md",
+      "periodRef": "p05-deployment-policy:commercial-record-retention"
     }
   ]
 }
