@@ -210,6 +210,13 @@ contract ChargeEmergencyExitTest is ChargeBase {
         proposeOn(deposit, "setKey", abi.encode(ChargeGovernance.Key.Pauser, address(0xE0A)), "salt");
         vm.warp(block.timestamp + 24 hours);
         deposit.setKey(ChargeGovernance.Key.Pauser, address(0xE0A), "salt");
+        deposit.acceptSeat(
+            0,
+            vm.addr(newKey),
+            "salt",
+            block.timestamp + 1 hours,
+            sign(newKey, deposit.acceptSeatDigest(0, vm.addr(newKey), "salt", block.timestamp + 1 hours))
+        );
         deposit.setSigner(0, vm.addr(newKey), "salt");
         assertEq(deposit.generation(), 4);
         assertEq(deposit.pauserRound(), 3);

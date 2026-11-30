@@ -116,6 +116,14 @@ contract ChargeDeposit is ChargeGovernance {
 
     mapping(bytes32 => Deposit) private deposits;
     mapping(bytes32 => bool) public strayReturned;
+    /// @notice The code hash the spender was set with. `spend` compares it with the spender's code every time.
+    bytes32 public spenderCodeHash;
+    /// @notice Refunds the token refused to put into the paying wallet, kept here for that wallet alone.
+    mapping(address => uint256) public creditOf;
+    /// @notice The sum of `creditOf`: USDC that belongs to wallets, not to deposits and not stray.
+    uint256 public totalCredited;
+    /// @notice Signer replacements whose new key signed for the seat, by `keccak256(abi.encode(action, round))`.
+    mapping(bytes32 => bool) public seatAccepted;
 
     event Deposited(
         bytes32 indexed id,
@@ -142,6 +150,9 @@ contract ChargeDeposit is ChargeGovernance {
     event DepositsPausedSet(bool paused);
     event LimitChanged(uint256 maxWon);
     event SpenderChanged(address indexed spender);
+    /// @notice The token refused the refund; the amount is kept for the paying wallet (`creditOf`).
+    event RefundCredited(bytes32 indexed id, address indexed payer, uint256 amount, RefundReason reason);
+    event CreditWithdrawn(address indexed payer, uint256 amount);
 
     error WrongChain();
     error DepositsPaused();
@@ -151,6 +162,7 @@ contract ChargeDeposit is ChargeGovernance {
     error InvalidRate();
     error AlreadyReturned();
     error NothingStray();
+    error SpenderCodeChanged();
 
     constructor(Keys memory keys, Config memory config)
         ChargeGovernance(keys, config.treasury, config.minRate, config.maxRate)
@@ -159,6 +171,7 @@ contract ChargeDeposit is ChargeGovernance {
         if (
             config.usdc.code.length == 0 || config.pool == address(0) || config.won == address(0)
                 || config.wonChainId == 0 || config.minWon == 0 || config.minWon > config.maxWon
+                || config.treasury == config.usdc
         ) revert InvalidParameters();
         usdc = config.usdc;
         chainId = config.chainId;
@@ -382,12 +395,51 @@ contract ChargeDeposit is ChargeGovernance {
         _refund(id, record, reason, bytes32(0));
     }
 
+    /// @notice The same refund, at the same time, for a wallet the token will not pay. It first sends the USDC
+    /// to the paying wallet, as `refundSelf` does. If the token refuses that transfer (a wallet on the token's
+    /// block list), the deposit is closed all the same and the amount is kept here for that wallet
+    /// (`creditOf`), so no deposit stays open for ever. Kept money leaves only to that wallet, by
+    /// `withdrawCredit`.
+    function refundToCredit(bytes32 id) external guarded {
+        Deposit storage record = deposits[id];
+        uint64 opensAt = selfRefundAt(id);
+        if (opensAt == 0) revert InvalidState();
+        if (block.timestamp < opensAt) revert InvalidTime();
+        RefundReason reason = record.state == State.Contested ? RefundReason.Unanswered : RefundReason.Unpaid;
+        address payer = record.payer;
+        uint256 amount = record.left;
+        record.state = State.Refunded;
+        record.left = 0;
+        record.round += 1;
+        totalHeld -= amount;
+        if (_trySend(payer, amount)) {
+            emit Refunded(id, payer, amount, reason, bytes32(0));
+            return;
+        }
+        creditOf[payer] += amount;
+        totalCredited += amount;
+        emit RefundCredited(id, payer, amount, reason);
+    }
+
+    /// @notice Sends what is kept for a wallet to that wallet and to nobody else. Anyone may send it. While the
+    /// token still refuses the wallet, the call fails and the money stays kept.
+    function withdrawCredit(address payer) external guarded {
+        uint256 amount = creditOf[payer];
+        if (amount == 0) revert InvalidState();
+        creditOf[payer] = 0;
+        totalCredited -= amount;
+        emit CreditWithdrawn(payer, amount);
+        _send(usdc, payer, amount);
+    }
+
     // ---- completed money ----
 
     /// @notice The later contract that turns won back into USDC takes completed money here: only from a
-    /// deposit that can no longer be contested, and never more than is left of it.
+    /// deposit that can no longer be contested, and never more than is left of it. The spender's code must
+    /// still have the hash it was set with: an address whose code was removed or replaced spends nothing.
     function spend(bytes32 id, uint256 amount, address to) external guarded {
         if (spender == address(0) || msg.sender != spender) revert Unauthorized();
+        if (msg.sender.codehash != spenderCodeHash) revert SpenderCodeChanged();
         Deposit storage record = deposits[id];
         _checkFinal(record);
         if (amount == 0 || amount > record.left || to == address(0) || to == address(this)) {
@@ -401,21 +453,26 @@ contract ChargeDeposit is ChargeGovernance {
 
     /// @notice A deployed contract or nothing. An account without code is a key, and so is an account whose
     /// code only names the contract a key lent it to (EIP-7702): that key can lend it elsewhere at any time.
-    /// The proposal names the hash of the code that was read. The code must be there with that hash when the
-    /// change is proposed and still when it is applied, so nothing can be deployed or exchanged at that
-    /// address during the day of waiting. `(0, 0)` empties the place. What the code lets its own keys do, and
-    /// whether it can change what it does without changing its code (a proxy, a delegated call), the contract
-    /// cannot tell: that is for whoever signs or reviews the proposal to read.
+    /// The proposal names the hash of the code that was read. The code must have that hash when the change is
+    /// proposed and when it is applied, and `spend` checks it again every time. Between those moments the
+    /// address may lose its code and get code again: a contract created and destroyed in one transaction
+    /// (EIP-6780) leaves no code behind. Code with another hash then spends nothing; the same code placed
+    /// again may hold other storage. `(0, 0)` empties the place. What the code lets its own keys do, whether
+    /// it can be created again at that address, and whether it can change what it does without changing its
+    /// code (a proxy, a delegated call), the contract cannot tell: that is for whoever signs or reviews the
+    /// proposal to read.
     function setSpender(address to, bytes32 codeHash, bytes32 salt) external {
         _apply(SET_SPENDER, abi.encode(to, codeHash), salt);
         if (!_canSpend(to, codeHash)) revert InvalidParameters();
         spender = to;
+        spenderCodeHash = codeHash;
         emit SpenderChanged(to);
     }
 
     /// @notice Stops the spending of completed money at once. Only two signers and a day name a spender again.
     function clearSpender() external onlyPauser {
         spender = address(0);
+        spenderCodeHash = bytes32(0);
         emit SpenderChanged(address(0));
     }
 
@@ -448,7 +505,9 @@ contract ChargeDeposit is ChargeGovernance {
     // ---- coins sent here by mistake ----
 
     /// @notice Two signers send back coins that arrived without a deposit, to the address they found as the
-    /// sender in the named log. Each log is used once, and money of deposits can never leave this way.
+    /// sender in the named log. Each log is used once, and money of deposits can never leave this way: a call
+    /// that leaves less USDC here than the deposits and the kept refunds own is undone, whichever token it
+    /// named, so a token that moves the same balances under a second address takes nothing either.
     function returnStray(
         address token,
         address to,
@@ -464,10 +523,14 @@ contract ChargeDeposit is ChargeGovernance {
             revert InvalidParameters();
         }
         _checkTwo(RETURN_STRAY, keccak256(abi.encode(token, to, amount, txHash, logIndex)), 0, until, signatures);
-        if (token == usdc && _balanceOf(usdc, address(this)) < totalHeld + amount) revert NothingStray();
+        uint256 owned = totalHeld + totalCredited;
+        uint256 held = _balanceOf(usdc, address(this));
+        if (token == usdc && held < owned + amount) revert NothingStray();
         strayReturned[log] = true;
         emit StrayReturned(token, to, amount, txHash, logIndex);
         _send(token, to, amount);
+        uint256 left = _balanceOf(usdc, address(this));
+        if (left < held && left < owned) revert NothingStray();
     }
 
     // ---- stopping and limits ----
@@ -507,6 +570,14 @@ contract ChargeDeposit is ChargeGovernance {
         return super._shape(kind);
     }
 
+    function _seatAccepted(bytes32 key) internal view override returns (bool) {
+        return seatAccepted[key];
+    }
+
+    function _acceptSeat(bytes32 key) internal override {
+        seatAccepted[key] = true;
+    }
+
     function _checkProposed(bytes32 kind, bytes calldata arguments) internal view override {
         if (kind != SET_SPENDER) return;
         (address to, bytes32 codeHash) = abi.decode(arguments, (address, bytes32));
@@ -517,15 +588,6 @@ contract ChargeDeposit is ChargeGovernance {
     function _canSpend(address to, bytes32 codeHash) private view returns (bool) {
         if (to == address(0)) return codeHash == bytes32(0);
         return to != address(this) && _isContract(to) && to.codehash == codeHash;
-    }
-
-    /// @dev Code that starts with 0xef0100 is the mark of a lent key account (EIP-7702), not a contract. No
-    /// deployed contract starts with 0xef (EIP-3541).
-    function _isContract(address account) private view returns (bool) {
-        bytes memory code = account.code;
-        // Only the first three bytes are looked at.
-        // forge-lint: disable-next-line(unsafe-typecast)
-        return code.length != 0 && bytes3(code) != bytes3(0xef0100);
     }
 
     /// @dev Completed money the payer can no longer contest: two signers settled it, or seven days passed
@@ -543,7 +605,7 @@ contract ChargeDeposit is ChargeGovernance {
     }
 
     /// @dev If the token does not put the money into the payer's balance the call reverts and the deposit
-    /// stays as it was, to be refunded later.
+    /// stays as it was, to be refunded later, or closed into a kept refund by `refundToCredit`.
     function _refund(bytes32 id, Deposit storage record, RefundReason reason, bytes32 wonBlockHash) private {
         uint256 amount = record.left;
         record.state = State.Refunded;
@@ -552,5 +614,26 @@ contract ChargeDeposit is ChargeGovernance {
         totalHeld -= amount;
         emit Refunded(id, record.payer, amount, reason, wonBlockHash);
         _send(usdc, record.payer, amount);
+    }
+
+    /// @dev Sends USDC as `_send` does, but answers false instead of failing when the token refuses: the call
+    /// reverted or answered false, and this contract's balance did not move. A call that ran out of gas is no
+    /// refusal and fails the whole call, so nobody makes a refund look refused by sending too little gas. A
+    /// transfer that went through but did not arrive in full fails as in `_send`.
+    function _trySend(address to, uint256 amount) private returns (bool) {
+        uint256 held = _balanceOf(usdc, address(this));
+        uint256 beforeBalance = _balanceOf(usdc, to);
+        uint256 gasBefore = gasleft();
+        (bool ok, bytes memory answer) = usdc.call(abi.encodeWithSignature("transfer(address,uint256)", to, amount));
+        if (!ok && gasleft() <= gasBefore / 63) revert TokenTransferFailed();
+        if (!ok || (answer.length == 32 && abi.decode(answer, (uint256)) == 0)) {
+            if (_balanceOf(usdc, address(this)) != held) revert TokenBalanceMismatch();
+            return false;
+        }
+        if (answer.length != 0 && (answer.length != 32 || abi.decode(answer, (uint256)) != 1)) {
+            revert TokenTransferFailed();
+        }
+        if (_balanceOf(usdc, to) != beforeBalance + amount) revert TokenBalanceMismatch();
+        return true;
     }
 }

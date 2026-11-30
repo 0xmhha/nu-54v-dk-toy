@@ -66,10 +66,12 @@ contract WonPool is ChargeGovernance {
     }
 
     /// @notice The current hour and the 24 before it are counted, so no 24 hours ever exceed a limit. A
-    /// payout can therefore be held back for up to 25 hours.
+    /// payout can therefore be held back for up to 25 hours. A limit filled in the last second of an hour is
+    /// free again 24 hours and one second later, so two full limits can be paid that far apart and no closer.
     uint256 public constant BUCKETS = 25;
 
     bytes32 private constant UNPAUSE = keccak256("unpausePays");
+    bytes32 private constant PAUSE_BY_SIGNERS = keccak256("pausePaysBySigners");
     bytes32 private constant WITHDRAW = keccak256("withdraw");
     bytes32 private constant RAISE_LIMITS = keccak256("raiseLimits");
     bytes32 private constant ADD_ORIGIN = keccak256("addOrigin");
@@ -93,6 +95,8 @@ contract WonPool is ChargeGovernance {
     mapping(bytes32 => bool) private origins;
     mapping(bytes32 => Payout) private payouts;
     mapping(bytes32 => Bucket[25]) private windows;
+    /// @notice Signer replacements whose new key signed for the seat, by `keccak256(abi.encode(action, round))`.
+    mapping(bytes32 => bool) public seatAccepted;
 
     event Paid(
         bytes32 indexed id,
@@ -130,7 +134,7 @@ contract WonPool is ChargeGovernance {
         if (
             config.asset.code.length == 0 || config.minWon == 0 || !_validLimits(config.limits, config.minWon)
                 || config.assetDecimals < ChargeTypes.WON_DECIMALS || config.assetDecimals > 36
-                || config.origin.chainId == 0 || config.origin.deposit == address(0)
+                || config.origin.chainId == 0 || config.origin.deposit == address(0) || config.treasury == config.asset
         ) revert InvalidParameters();
         (bool ok, bytes memory answer) = config.asset.staticcall(abi.encodeWithSignature("decimals()"));
         if (!ok || answer.length != 32 || abi.decode(answer, (uint256)) != config.assetDecimals) {
@@ -276,6 +280,18 @@ contract WonPool is ChargeGovernance {
         emit PaysPausedSet(true);
     }
 
+    /// @notice Two signers stop every payout at once, as the pauser does: for when the pauser's key is in the
+    /// wrong hands together with the keys that pay. It only stops. Unpausing is `unpausePays`, as before. They
+    /// sign `actionDigest(keccak256("pausePaysBySigners"), 0, pauseRound, until)` and anyone may send it; the
+    /// round then moves, so the signature works once and never as an unpause.
+    function pausePaysBySigners(uint256 until, bytes[2] calldata signatures) external {
+        if (paysPaused) revert InvalidState();
+        _checkTwo(PAUSE_BY_SIGNERS, bytes32(0), pauseRound, until, signatures);
+        paysPaused = true;
+        pauseRound += 1;
+        emit PaysPausedSet(true);
+    }
+
     function unpausePays(uint256 until, bytes[2] calldata signatures) external {
         _checkTwo(UNPAUSE, bytes32(0), pauseRound, until, signatures);
         paysPaused = false;
@@ -355,6 +371,14 @@ contract WonPool is ChargeGovernance {
         if (kind == RETURN_TOKEN) return (64, 1);
         if (kind == RAISE_LIMITS) return (160, 0);
         return super._shape(kind);
+    }
+
+    function _seatAccepted(bytes32 key) internal view override returns (bool) {
+        return seatAccepted[key];
+    }
+
+    function _acceptSeat(bytes32 key) internal override {
+        seatAccepted[key] = true;
     }
 
     /// @dev How the USDC arrived (`quote.method`) is the business of the deposit contract that took it; a
