@@ -184,6 +184,59 @@ contract DeployScriptsTest is Test {
         script.deploy(DeployGasSponsor.Inputs(deployer, deployer, relays, escrows));
     }
 
+    /// A relay's first sponsored call ends the setup. The printed setup lists every action before any relay, so a
+    /// relay cannot end the setup while an action is still missing (the Anvil re-test of 61bf992 ended it after 2 of 4).
+    function testARelayCannotEndTheSponsorSetupBeforeEveryActionIsListed() public {
+        TestUSDC3009 usdc = new TestUSDC3009(usdcOwner);
+        address[] memory escrows = new address[](1);
+        escrows[0] = address(new OrderEscrow(address(usdc), governor, arbiter));
+        address[] memory relays = new address[](2);
+        relays[0] = makeAddr("relay one");
+        relays[1] = makeAddr("relay two");
+        address owner = address(new SeatStandIn());
+        DeployGasSponsor script = new DeployGasSponsor();
+        (GasSponsor sponsor, DeployGasSponsor.Call[] memory setup) =
+            script.deploy(DeployGasSponsor.Inputs(deployer, owner, relays, escrows));
+        // Actions first, then the relays, then `endSetup`.
+        assertEq(setup.length, 2 + 2 + 1);
+        for (uint256 i; i < 2; i++) {
+            assertEq(bytes4(setup[i].data), GasSponsor.setActions.selector);
+        }
+        assertEq(bytes4(setup[2].data), GasSponsor.setRelay.selector);
+        assertEq(bytes4(setup[3].data), GasSponsor.setRelay.selector);
+        assertEq(bytes4(setup[4].data), GasSponsor.endSetup.selector);
+        // The call that closed the setup on Anvil: a claim that succeeds and pays nothing.
+        bytes32[] memory none = new bytes32[](1);
+        none[0] = keccak256("unknown order");
+        bytes memory claim = abi.encodeCall(OrderEscrow.claimBatch, (bytes32(uint256(50)), relays[0], none));
+        // While any action is missing, no relay is registered, so the call is refused and the setup stays open.
+        for (uint256 i; i < 2; i++) {
+            vm.prank(owner);
+            (bool sent,) = setup[i].to.call(setup[i].data);
+            assertTrue(sent);
+            vm.prank(relays[0]);
+            vm.expectRevert(GasSponsor.NotRelay.selector);
+            sponsor.sponsor(escrows[0], claim);
+            assertTrue(sponsor.setupOpen());
+        }
+        // Once the first relay is in, it can end the setup early, but every action is already listed.
+        vm.prank(owner);
+        (bool ok,) = setup[2].to.call(setup[2].data);
+        assertTrue(ok);
+        vm.prank(relays[0]);
+        sponsor.sponsor(escrows[0], claim);
+        assertFalse(sponsor.setupOpen());
+        assertTrue(sponsor.actions(escrows[0], OrderEscrow.claimBatch.selector) == GasSponsor.Kind.SIGNED);
+        assertTrue(
+            sponsor.actions(address(usdc), TestUSDC3009.transferWithAuthorization.selector) == GasSponsor.Kind.SIGNED
+        );
+        // What is left is a second relay (now scheduled with a day's wait) and `endSetup`, which the multisig avoids
+        // by sending the setup as one batch.
+        vm.prank(owner);
+        (ok,) = setup[3].to.call(setup[3].data);
+        assertFalse(ok);
+    }
+
     function testTheSponsorOwnerSeatIsAMultisigUnlessAKeyIsAllowed() public {
         DeployGasSponsor script = new DeployGasSponsor();
         address key = makeAddr("sponsor owner key");

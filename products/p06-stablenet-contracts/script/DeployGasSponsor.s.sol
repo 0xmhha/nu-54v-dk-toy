@@ -8,9 +8,9 @@ import {TestUSDC3009} from "../src/test-token/TestUSDC3009.sol";
 import {DeployChecks} from "./DeployChecks.sol";
 
 /// Deploys the contract that pays the gas of users' signed actions, for one or more stores. The owner seat is given
-/// to the constructor, so the deploying account holds no seat at any moment. The setup (relays, actions, `endSetup`)
-/// is the owner's: a multisig owner gets the exact transactions printed to send in this order; an owner that is a
-/// key (local and test runs) sends them in this run.
+/// to the constructor, so the deploying account holds no seat at any moment. The setup (actions, relays, `endSetup`)
+/// is the owner's: a multisig owner gets the exact transactions printed to send in this order, as one batch if the
+/// wallet can; an owner that is a key (local and test runs) sends them in this run.
 ///   NU54_SPONSOR_OWNER   the owner seat (a multisig address); never the deployer, an escrow's governor or arbiter
 ///   NU54_SPONSOR_RELAY   a store's gas account (keystore nu54-sponsor-stablenet)
 ///   NU54_SPONSOR_RELAYS  optional, comma-separated: more gas accounts
@@ -91,7 +91,8 @@ contract DeployGasSponsor is DeployChecks {
             _readBack(sponsor, input);
         } else {
             require(sponsor.owner() == input.owner && sponsor.setupOpen(), "owner differs");
-            console2.log("send these from the owner multisig, in this order; the setup ends with the last one");
+            console2.log("send these from the owner multisig in this order, as one batch if the wallet can;");
+            console2.log("a relay's first sponsored call ends the setup, so the relays come after every action");
             for (uint256 i; i < setup.length; i++) {
                 console2.log(setup[i].to);
                 console2.logBytes(setup[i].data);
@@ -100,13 +101,12 @@ contract DeployGasSponsor is DeployChecks {
         console2.log("GasSponsor", address(sponsor));
     }
 
-    /// The owner's setup: every relay, every escrow's actions and its token's signed transfer, then `endSetup`.
+    /// The owner's setup: every escrow's actions and its token's signed transfer, then every relay, then `endSetup`.
+    /// The relays come last: the first sponsored call that succeeds ends the setup, so a relay registered before the
+    /// actions could end it halfway and leave the remaining actions to a day's wait.
     function setupCalls(GasSponsor sponsor, Inputs memory input) public view returns (Call[] memory calls) {
         calls = new Call[](input.relays.length + 2 * input.escrows.length + 1);
         uint256 n;
-        for (uint256 i; i < input.relays.length; i++) {
-            calls[n++] = Call(address(sponsor), abi.encodeCall(GasSponsor.setRelay, (input.relays[i], true)));
-        }
         bytes4[] memory transfer = new bytes4[](1);
         transfer[0] = TestUSDC3009.transferWithAuthorization.selector;
         for (uint256 i; i < input.escrows.length; i++) {
@@ -118,6 +118,9 @@ contract DeployGasSponsor is DeployChecks {
             calls[n++] = Call(
                 address(sponsor), abi.encodeCall(GasSponsor.setActions, (token, transfer, GasSponsor.Kind.SIGNED))
             );
+        }
+        for (uint256 i; i < input.relays.length; i++) {
+            calls[n++] = Call(address(sponsor), abi.encodeCall(GasSponsor.setRelay, (input.relays[i], true)));
         }
         calls[n] = Call(address(sponsor), abi.encodeCall(GasSponsor.endSetup, ()));
     }
