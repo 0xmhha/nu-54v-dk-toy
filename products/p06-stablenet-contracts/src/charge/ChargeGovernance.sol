@@ -171,6 +171,10 @@ abstract contract ChargeGovernance {
                 if (all[i] == all[j]) revert InvalidParameters();
             }
         }
+        // A signer signs with `ecrecover`, which no contract can: such a seat would be dead from the start.
+        for (uint256 i = 4; i < 7; ++i) {
+            if (_isContract(all[i])) revert InvalidParameters();
+        }
         // A fixed rate is the range with both ends equal.
         if (treasury_ == address(this) || minRate_ == 0 || minRate_ > maxRate_) revert InvalidParameters();
         treasury = treasury_;
@@ -304,9 +308,13 @@ abstract contract ChargeGovernance {
         emit KeyChanged(which, to);
     }
 
+    /// @notice A contract cannot be a signer: signatures are checked with `ecrecover`, so it could never sign,
+    /// and two such seats would stop every action of two signers for good. A key account lent to a contract
+    /// (EIP-7702) still signs with its key and is taken. Whether the new key can sign at all is not proven.
     function setSigner(uint8 index, address to, bytes32 salt) external {
         _apply(SET_SIGNER, abi.encode(index, to), salt);
         _checkUnused(to);
+        if (_isContract(to)) revert InvalidParameters();
         signers[index] = to;
         generation += 1;
         pauserRound += 1;
@@ -409,6 +417,15 @@ abstract contract ChargeGovernance {
 
     function _isSigner(address account) internal view returns (bool) {
         return _seatOfSigner(account) != Seat.None;
+    }
+
+    /// @dev Code that starts with 0xef0100 is the mark of a lent key account (EIP-7702), not a contract. No
+    /// deployed contract starts with 0xef (EIP-3541).
+    function _isContract(address account) internal view returns (bool) {
+        bytes memory code = account.code;
+        // Only the first three bytes are looked at.
+        // forge-lint: disable-next-line(unsafe-typecast)
+        return code.length != 0 && bytes3(code) != bytes3(0xef0100);
     }
 
     function _seatOfSigner(address account) private view returns (Seat) {
