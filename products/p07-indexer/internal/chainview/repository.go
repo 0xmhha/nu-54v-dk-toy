@@ -311,7 +311,7 @@ func finalize(ctx context.Context, tx pgx.Tx, generation string, prior *int64, f
 		FROM chainview.observed_event ev JOIN chainview.block b
 			ON (b.generation_id,b.block_hash)=(ev.generation_id,ev.block_hash)
 		WHERE ev.generation_id=$1 AND b.canonical AND b.height BETWEEN COALESCE($5::bigint+1,0) AND $2
-			AND ev.kind IN ('paid','refunded','invalidated','locked','delivered','disputed','released','cancelled','claim-skipped')
+			AND ev.kind IN ('paid','refunded','invalidated','locked','delivered','disputed','released','cancelled','claim-skipped','credited')
 		ON CONFLICT(generation_id,log_block,tx_hash,log_index) WHERE log_block IS NOT NULL DO NOTHING`,
 		generation, final.Height, hash, policy, prior)
 	return err
