@@ -16,6 +16,7 @@ import {DeployChecks} from "./DeployChecks.sol";
 ///   NU54_SPONSOR_RELAYS  optional, comma-separated: more gas accounts
 ///   NU54_ORDER_ESCROW    the OrderEscrow of a store
 ///   NU54_ORDER_ESCROWS   optional, comma-separated: the OrderEscrows of more stores
+///   NU54_ALLOW_KEY_SEATS optional, local and test runs only: accept a key as the owner
 /// The broadcasting account (keystore nu54-deploy-stablenet) is the run's sender. The escrow's `resolve` is left out:
 /// it asks for the arbiter itself. Once the setup has ended, a relay or an action is added only by
 /// `scheduleRelay`/`scheduleActions` and a day's wait. The server refuses a sponsor whose setup is still open.
@@ -38,7 +39,14 @@ contract DeployGasSponsor is DeployChecks {
             _join(vm.envAddress("NU54_SPONSOR_RELAY"), vm.envOr("NU54_SPONSOR_RELAYS", ",", new address[](0)));
         address[] memory escrows =
             _join(vm.envAddress("NU54_ORDER_ESCROW"), vm.envOr("NU54_ORDER_ESCROWS", ",", new address[](0)));
-        (sponsor,) = deploy(Inputs(msg.sender, vm.envAddress("NU54_SPONSOR_OWNER"), relays, escrows));
+        address owner = vm.envAddress("NU54_SPONSOR_OWNER");
+        checkOwner(owner, vm.envOr("NU54_ALLOW_KEY_SEATS", false));
+        (sponsor,) = deploy(Inputs(msg.sender, owner, relays, escrows));
+    }
+
+    /// The owner seat is a multisig contract; a key only when the run allows it (local and test runs).
+    function checkOwner(address owner, bool allowKey) public view {
+        _seat(owner, allowKey, "sponsor owner");
     }
 
     function deploy(Inputs memory input) public returns (GasSponsor sponsor, Call[] memory setup) {

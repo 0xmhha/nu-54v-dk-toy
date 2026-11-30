@@ -264,6 +264,7 @@ contract GasSponsorTest is Test {
         TestUSDC3009 usdc = new TestUSDC3009(address(this));
         OrderEscrow escrow = new OrderEscrow(address(usdc), address(this), makeAddr("arbiter"));
         vm.setEnv("NU54_SPONSOR_OWNER", vm.toString(shop));
+        vm.setEnv("NU54_ALLOW_KEY_SEATS", "true");
         vm.setEnv("NU54_SPONSOR_RELAY", vm.toString(relay));
         vm.setEnv("NU54_ORDER_ESCROW", vm.toString(address(escrow)));
         DeployGasSponsor script = new DeployGasSponsor();

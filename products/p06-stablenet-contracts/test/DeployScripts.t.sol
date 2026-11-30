@@ -184,6 +184,17 @@ contract DeployScriptsTest is Test {
         script.deploy(DeployGasSponsor.Inputs(deployer, deployer, relays, escrows));
     }
 
+    function testTheSponsorOwnerSeatIsAMultisigUnlessAKeyIsAllowed() public {
+        DeployGasSponsor script = new DeployGasSponsor();
+        address key = makeAddr("sponsor owner key");
+        vm.expectRevert(bytes("sponsor owner has no code: give the multisig address"));
+        script.checkOwner(key, false);
+        vm.expectRevert(bytes("sponsor owner missing"));
+        script.checkOwner(address(0), true);
+        script.checkOwner(key, true);
+        script.checkOwner(address(new SeatStandIn()), false);
+    }
+
     function testTheSponsorScriptRefusesWrongTargetsAndSharedSeats() public {
         TestUSDC3009 usdc = new TestUSDC3009(usdcOwner);
         address[] memory relays = new address[](1);
