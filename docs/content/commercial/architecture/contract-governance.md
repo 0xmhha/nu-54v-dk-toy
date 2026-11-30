@@ -474,3 +474,13 @@ P05의 감시 작업은 `ChangeScheduled`를 읽는다. 관리 쪽 기록(`ledge
 - **보드의 다른 주소 인출 서명은 아직 앱·펌웨어에 없다.** 자기 주소로의 인출은 서명 없이 된다.
 - **토큰이 계약 자신을 막으면** 적립한 돈도 인출되지 않는다. 주문은 닫힌다.
 - **잉여의 받는 주소는 governor가 정한다.** 24시간 공개 대기와 취소가 있지만 받는 곳을 고르는 것은 한 자리다.
+
+### 구현과 확인(같은 날)
+
+설계대로 구현했다. 줄 번호는 이 브랜치 기준이다.
+
+- **SettlementV2.** `requestReserveWithdrawal`·`cancelReserveWithdrawal`·`withdrawRefundReserve`(`SettlementV2.sol:393-429`), `surplus`·`scheduleSurplusRecovery`·`recoverSurplus`(`:431-450`). 저장 변수는 `reserveWithdrawals` 하나를 끝(슬롯 20)에 붙였다. 슬롯 0-17은 그대로다. 호환성 기록 `products.p06.SettlementV2`의 두 값을 검사가 관측한 값으로 바꿨다.
+- **OrderEscrow.** 타입 해시(`OrderEscrow.sol:108-110`), `actionDigest`·`storeActionDigest`(`:377-389`), `closeOrCredit`·`pushOut`·`withdrawClaimable`·`surplus`·`scheduleSurplusRecovery`·`recoverSurplus`(`:577-646`), `_payOut`(`:753`). 적립 표시 `crediting`은 transient 변수다.
+- **ABI 해시.** OrderEscrow `88b08ff3…` → `c95220fa…`, SettlementV2 `ea47b8b9…` → `c1d46923…`, 이름 붙은 토큰 표시 `86151f6a…` → `50d00534…`. 바꾼 곳은 `quote.go`, `commerce-payment.ts`, P07 `decode.go`와 문서다. **종단 시험대의 `order_flow_anvil_test.go:67`(`namedTokenABI`)은 기존 시험 줄이라 바꾸지 않았다.** 이 줄이 옛 값이면 원화·코인 매장의 휴대전화 결제 프로필이 거절된다. 소유자 승인 뒤 `86151f6a…`를 `50d00534…`로 바꾼다.
+- **P07.** 마이그레이션 `021_order_escrow_credited.sql`이 `credited` 사실을 받고, `escrow_receipt`·`escrow_transaction`이 함께 돌려준다. 재무 일자는 그대로다.
+- **Anvil.** `origin/main`과 이 브랜치를 같은 배포 스크립트로 각각 배포하고 같은 증명을 거래로 보냈다. main에서는 결함 일곱 가지가 모두 재현됐고(적립금 10 tUSDC와 직접 보낸 3·2 tUSDC가 남음, 버려진 취소가 배송된 주문과 분쟁 주문을 돌려줌, 막힌 계정의 주문 세 건과 거절하는 구매자의 주문이 닫히지 않음), 브랜치에서는 모두 출구가 열리거나 거절됐다. 이전 재시험 드라이버 네 개는 브랜치에서 결함 A의 판정 한 줄("적립금을 꺼내는 함수가 없다")만 달라졌다.
