@@ -7,7 +7,9 @@ import {DeployChecks} from "./DeployChecks.sol";
 
 /// Deploys SettlementV2 on the StableNet test network and reads its roles back.
 ///   NU54_V2_DEPLOYER       the broadcasting account (keystore nu54-deploy-stablenet); holds no role afterwards
-///   NU54_V2_ASSET          the dollar test token (tUSDC) the contract settles in
+///   NU54_V2_ASSET          the dollar test token (tUSDC) the contract settles in; one of NU54_SYSTEM_TOKENS
+///   NU54_USDC_OWNER        the owner tUSDC must report (the operator's usdc-owner account): a look-alike token
+///                          deployed by anyone else is refused
 ///   NU54_V2_GOVERNOR       the governor seat: a multisig contract, never the deployer or the token's owner
 ///   NU54_V2_DIRECT         true to allow direct payments by owner payers
 ///   NU54_SEAT_CHECK        the SeatCheck (script/DeploySeatCheck.s.sol) the governor multisig sent `confirm()` to
@@ -16,13 +18,15 @@ import {DeployChecks} from "./DeployChecks.sol";
 ///   NU54_ALLOW_KEY_SEATS   optional, local and test runs only: accept a key as the governor, ask no confirmation,
 ///                          and allow the deployed contracts to be left out
 ///
-///   NU54_V2_DEPLOYER=0x… NU54_V2_ASSET=0x… NU54_V2_GOVERNOR=0x… NU54_V2_DIRECT=false \
+///   NU54_V2_DEPLOYER=0x… NU54_V2_ASSET=0x… NU54_V2_GOVERNOR=0x… NU54_V2_DIRECT=false NU54_SEAT_CHECK=0x… \
+///   NU54_SYSTEM_TOKENS=0x…,0x…,0x… \
 ///     script/testnet-forge.sh script/DeploySettlementV2.s.sol deploy-stablenet
 /// Merchants and payers are registered afterwards by the governor multisig.
 contract DeploySettlementV2 is DeployChecks {
     struct Inputs {
         address deployer;
         address asset;
+        address assetOwner;
         address governor;
         bool directEnabled;
         bool allowKeySeats;
@@ -35,6 +39,7 @@ contract DeploySettlementV2 is DeployChecks {
             Inputs({
                 deployer: vm.envAddress("NU54_V2_DEPLOYER"),
                 asset: vm.envAddress("NU54_V2_ASSET"),
+                assetOwner: vm.envAddress("NU54_USDC_OWNER"),
                 governor: vm.envAddress("NU54_V2_GOVERNOR"),
                 directEnabled: vm.envBool("NU54_V2_DIRECT"),
                 allowKeySeats: vm.envOr("NU54_ALLOW_KEY_SEATS", false),
@@ -58,6 +63,16 @@ contract DeploySettlementV2 is DeployChecks {
         require(
             _answers(input.asset, abi.encodeWithSignature("trustedSender(address)", address(0))),
             "the asset is not tUSDC"
+        );
+        // Any account can deploy a token of the same code: the asset must be the system's tUSDC, owned by the owner
+        // this operator gave it.
+        require(
+            input.assetOwner != address(0) && _ownerOf(input.asset) == input.assetOwner,
+            "the asset is not the expected tUSDC: its owner is not NU54_USDC_OWNER"
+        );
+        require(
+            input.system.tokens.length == 0 || _contains(input.system.tokens, input.asset),
+            "the asset is not one of NU54_SYSTEM_TOKENS"
         );
         // The governor against every seat of the system deployed so far, read from the chain.
         _requireSystem(input.system, input.allowKeySeats, false);

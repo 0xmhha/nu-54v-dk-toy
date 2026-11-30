@@ -79,13 +79,15 @@ contract DeployScriptsTest is Test {
     }
 
     function _v2(address asset, address seat, bool allowKey) internal view returns (DeploySettlementV2.Inputs memory) {
-        // Only the test tokens are deployed before SettlementV2.
+        // Only the test tokens are deployed before SettlementV2; the asset is one of them.
         DeployChecks.System memory system;
-        system.tokens = new address[](1);
+        system.tokens = new address[](2);
         system.tokens[0] = address(systemUsdt);
+        system.tokens[1] = asset;
         return DeploySettlementV2.Inputs({
             deployer: deployer,
             asset: asset,
+            assetOwner: usdcOwner,
             governor: seat,
             directEnabled: false,
             allowKeySeats: allowKey,
@@ -153,8 +155,11 @@ contract DeployScriptsTest is Test {
         assertEq(script.deploy(_v2(address(usdc), multisig, false)).governor(), multisig);
     }
 
-    function _escrowInputs(address usdc, bytes32 merchant) internal returns (DeployOrderEscrow.Inputs memory) {
-        return DeployOrderEscrow.Inputs({
+    function _escrowInputs(address usdc, bytes32 merchant) internal returns (DeployOrderEscrow.Inputs memory input) {
+        // The SettlementV2 deployed before settles in the same dollar token.
+        DeployChecks.System memory system = _system();
+        system.settlement = address(new SettlementV2(usdc, settlementGovernor, false));
+        input = DeployOrderEscrow.Inputs({
             deployer: deployer,
             governor: governor,
             arbiter: arbiter,
@@ -166,7 +171,7 @@ contract DeployScriptsTest is Test {
             ),
             allowKeySeats: true,
             seatCheck: address(seatCheck),
-            system: _system()
+            system: system
         });
     }
 
@@ -519,6 +524,48 @@ contract DeployScriptsTest is Test {
         input.system = _system();
         (GasSponsor sponsor,) = script.deploy(input);
         assertEq(sponsor.owner(), input.owner);
+    }
+
+    // ---- the dollar token is the system's tUSDC ----
+
+    /// The Anvil re-test of 61bf992 accepted a TestUSDC3009 a stranger deployed as SettlementV2's asset.
+    function testSettlementV2RefusesALookAlikeDollarToken() public {
+        DeploySettlementV2 script = new DeploySettlementV2();
+        TestUSDC3009 strangers = new TestUSDC3009(makeAddr("stranger"));
+        vm.expectRevert(bytes("the asset is not the expected tUSDC: its owner is not NU54_USDC_OWNER"));
+        script.deploy(_v2(address(strangers), governor, true));
+        // Owned by the right account but not one of the system's tokens.
+        TestUSDC3009 usdc = new TestUSDC3009(usdcOwner);
+        DeploySettlementV2.Inputs memory input = _v2(address(usdc), governor, true);
+        input.system.tokens[1] = address(new TestUSDC3009(usdcOwner));
+        vm.expectRevert(bytes("the asset is not one of NU54_SYSTEM_TOKENS"));
+        script.deploy(input);
+        // No expected owner given.
+        input = _v2(address(usdc), governor, true);
+        input.assetOwner = address(0);
+        vm.expectRevert(bytes("the asset is not the expected tUSDC: its owner is not NU54_USDC_OWNER"));
+        script.deploy(input);
+        assertEq(script.deploy(_v2(address(usdc), governor, true)).asset(), address(usdc));
+    }
+
+    function testTheEscrowRefusesALookAlikeDollarToken() public {
+        DeployOrderEscrow script = new DeployOrderEscrow();
+        TestUSDC3009 usdc = new TestUSDC3009(usdcOwner);
+        // A token of the same code with another owner.
+        DeployOrderEscrow.Inputs memory input = _escrowInputs(address(new TestUSDC3009(makeAddr("stranger"))), 0);
+        vm.expectRevert(bytes("not the dollar token's owner"));
+        script.deploy(input);
+        // The right owner, but not the token SettlementV2 settles in.
+        input = _escrowInputs(address(usdc), 0);
+        input.usdc = address(new TestUSDC3009(usdcOwner));
+        vm.expectRevert(bytes("the dollar token is not the asset of NU54_SYSTEM_SETTLEMENT"));
+        script.deploy(input);
+        // Without NU54_ALLOW_KEY_SEATS the expected owner must be given.
+        input = _escrowInputs(address(usdc), 0);
+        (input.allowKeySeats, input.governor, input.arbiter, input.usdcOwner) =
+        (false, _confirmedSeat(), _confirmedSeat(), address(0));
+        vm.expectRevert(bytes("NU54_USDC_OWNER missing: the dollar token's owner"));
+        script.deploy(input);
     }
 
     // ---- the top-up pair ----

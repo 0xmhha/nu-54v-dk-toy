@@ -12,8 +12,9 @@ import {DeployChecks} from "./DeployChecks.sol";
 ///   NU54_ESCROW_DEPLOYER   the broadcasting account (keystore nu54-deploy-stablenet); holds no role afterwards
 ///   NU54_ESCROW_GOVERNOR   the governor seat: a multisig address
 ///   NU54_ESCROW_ARBITER    the arbiter seat: a multisig address other than the governor
-///   NU54_ESCROW_USDC       the deployed TestUSDC3009
-///   NU54_USDC_OWNER        optional: the token's owner, to trust the escrow as a sender (needs that keystore)
+///   NU54_ESCROW_USDC       the deployed TestUSDC3009: the asset of NU54_SYSTEM_SETTLEMENT
+///   NU54_USDC_OWNER        the owner the token must report; the run also trusts the escrow as a sender with it (needs
+///                          that keystore). Only a local or test run may leave it out (then no trust is set)
 ///   NU54_KRW_OWNER         optional: the owner of a new TestKRW3009 (its own seat, not shared with another token)
 ///   NU54_MERCHANT_ID, NU54_MERCHANT_SIGNER, NU54_MERCHANT_BENEFICIARY, NU54_MERCHANT_CONFIRM_WINDOW,
 ///   NU54_MERCHANT_DELIVERY_WINDOW
@@ -102,6 +103,18 @@ contract DeployOrderEscrow is DeployChecks {
                 && _answers(input.usdc, abi.encodeWithSignature("DOMAIN_SEPARATOR()")),
             "the dollar token does not take signed receipts"
         );
+        // The dollar token is the system's tUSDC: owned by the owner this operator gave, and the asset of the
+        // SettlementV2 deployed before. A token of the same code deployed by anyone else is refused.
+        require(
+            input.allowKeySeats || input.usdcOwner != address(0), "NU54_USDC_OWNER missing: the dollar token's owner"
+        );
+        require(
+            input.usdcOwner == address(0) || _ownerOf(input.usdc) == input.usdcOwner, "not the dollar token's owner"
+        );
+        require(
+            input.system.settlement == address(0) || _addressOf(input.system.settlement, "asset()") == input.usdc,
+            "the dollar token is not the asset of NU54_SYSTEM_SETTLEMENT"
+        );
         // The new seats against each other and against every seat of the system deployed so far, read from the chain.
         // The two escrows of this run, and the escrows of this operator deployed before, share governor and arbiter.
         _requireSystem(input.system, input.allowKeySeats, true);
@@ -125,7 +138,6 @@ contract DeployOrderEscrow is DeployChecks {
         // that hold. The won token has no refusal mode.
         if (input.usdcOwner != address(0)) {
             TestUSDC3009 usdc = TestUSDC3009(input.usdc);
-            require(usdc.owner() == input.usdcOwner, "not the dollar token's owner");
             vm.broadcast(input.usdcOwner);
             usdc.setTrustedSender(address(out.usd), true);
             require(usdc.trustedSender(address(out.usd)), "escrow not trusted");

@@ -186,6 +186,13 @@ abstract contract DeployChecks is Script {
         return address(uint160(uint256(_word(token, abi.encodeWithSignature("owner()")))));
     }
 
+    function _contains(address[] memory list, address item) internal pure returns (bool) {
+        for (uint256 i; i < list.length; i++) {
+            if (list[i] == item) return true;
+        }
+        return false;
+    }
+
     function _append(address[] memory list, address item) internal pure returns (address[] memory longer) {
         longer = new address[](list.length + 1);
         for (uint256 i; i < list.length; i++) {
