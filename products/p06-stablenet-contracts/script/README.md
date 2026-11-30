@@ -41,3 +41,30 @@ NU54_SETTLEMENT=0x... script/testnet-forge.sh script/SoftwareSettle.s.sol \
 `--private-keys`를 역할 수만큼 넘긴다.
 
 keystore 파일과 Keychain 항목을 잃으면 그 계정의 WKRC와 역할을 되찾을 수 없다. 백업이 필요하면 keystore 폴더를 암호화한 저장 매체에 따로 둔다.
+
+## 결제·주문·가스·충전 계약 배포
+
+네 스크립트는 역할 주소를 모두 입력으로 받고, 어떤 역할도 배포 계정으로 채우지 않으며, 배포 뒤 역할을 체인에서 다시 읽어
+입력과 다르면 실패한다. 관리 자리(governor, owner, arbiter)에는 다중 서명 주소를 넣는다. 설계는
+[계약 관리 권한의 예약·지연·교체](../../../docs/content/commercial/architecture/contract-governance.md)에 있다.
+
+| 스크립트 | 보내는 계정(keystore) | 자리에 들어가는 주소 |
+|---|---|---|
+| `DeploySettlementV2.s.sol` | `deploy-stablenet` | `NU54_V2_GOVERNOR` 다중 서명 |
+| `DeployOrderEscrow.s.sol` | `deploy-stablenet`, 신뢰 등록에는 달러 토큰 owner | `NU54_ESCROW_GOVERNOR`, `NU54_ESCROW_ARBITER`는 서로 다른 다중 서명, `NU54_KRW_OWNER`는 원화 토큰 전용 owner |
+| `DeployGasSponsor.s.sol` | `deploy-stablenet`(`NU54_SPONSOR_DEPLOYER`) | `NU54_SPONSOR_OWNER` 다중 서명이 나중에 `acceptOwnership`으로 받는다. `NU54_SPONSOR_RELAY(S)`는 `sponsor-stablenet` |
+| `DeployCharge.s.sol` | 출발 체인 `deploy-base`, StableNet `deploy-stablenet` | 일곱 키와 금고. 중계는 체인마다 `sponsor-base`, `sponsor-stablenet`. 견적 키는 두 체인에서 같은 주소 |
+
+- `DeployGasSponsor`는 설정 기간에 목록을 넣고 소유자를 지명한 뒤 설정 기간을 닫는다. 그 뒤로 중계자와 행위를 더하려면
+  `scheduleRelay`/`scheduleActions`를 보내고 24시간 뒤에 적용한다. `NU54_ORDER_ESCROWS`, `NU54_SPONSOR_RELAYS`에 쉼표로
+  여러 매장을 넣는다. 다중 서명이 받기 전까지 소유자 자리는 배포 계정에 있고, 그동안 배포 계정도 넓히는 변경은 24시간을
+  기다려야 한다.
+- `DeployCharge`는 체인 번호를 보고 할 일을 고른다. 출발 체인에서 입금 계약을 먼저 배포한다. 이때 풀 주소는
+  `NU54_CHARGE_POOL_DEPLOYER`와 `NU54_CHARGE_POOL_NONCE`로 계산한다. 다음에 StableNet에서 풀을 배포한다. 배포 계정의
+  nonce가 그 값이 아니거나 계산한 주소가 `NU54_CHARGE_EXPECTED_POOL`이 아니면 풀을 만들지 않고 멈춘다. 이때는 입금
+  계약부터 다시 배포한다.
+- 출발 체인에서는 `NU54_RPC_URL`로 `testnet-forge.sh`에 RPC를 준다. 저장소에는 출발 체인 RPC를 적지 않았다.
+- 가맹점과 지급자 등록은 관리 다중 서명이 직접 보낸다. `DeployOrderEscrow`의 `NU54_MERCHANT_*`는 관리 자리가 이번
+  실행이 서명할 수 있는 키일 때만 쓴다.
+- `DeployTestTokens.s.sol`은 아직 토큰 셋에 owner 하나(`NU54_TOKEN_OWNER`)를 쓴다. 토큰마다 owner를 나누려면 기존 시험
+  `TestToken3009.t.sol:127-147`의 입력을 바꿔야 해서 승인을 기다린다.
