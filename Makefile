@@ -14,6 +14,7 @@
 #   make build P=protocol    # one shared package (packages/protocol)
 #   make sandbox-up          # local docker sandbox (anvil 8283, PostgreSQL)
 #   make commercial-integration-test # strict local PostgreSQL and Anvil tests
+#   make commercial-integration-test COMMERCIAL_GROUP=settlement # one part of it, as one CI job runs it
 #   make commercial-pilot-test PILOT_OUT=/tmp/new-report # local software pilot
 #   make docs-check          # design register validators and link check
 
@@ -55,7 +56,7 @@ run docker:
 	@for p in $(PROJECTS); do $(MAKE) -C $$p $@ || exit 1; done
 
 commercial-integration-test:
-	python3 -B scripts/test_commercial_integrations.py
+	python3 -B scripts/test_commercial_integrations.py $(if $(COMMERCIAL_GROUP),--group "$(COMMERCIAL_GROUP)")
 
 commercial-pilot-test:
 	python3 -B scripts/test_commercial_integrations.py --human-units --pilot-output "$${PILOT_OUT:?set PILOT_OUT to an empty report directory}"
