@@ -35,8 +35,8 @@ const (
 type Action string
 
 const (
-	Delivered Action = "OrderDelivered(bytes32 merchantId,bytes32 orderId)"
-	Cancel    Action = "OrderCancel(bytes32 merchantId,bytes32 orderId)"
+	Delivered Action = "OrderDelivered(bytes32 merchantId,bytes32 orderId,uint8 state)"
+	Cancel    Action = "OrderCancel(bytes32 merchantId,bytes32 orderId,uint8 state)"
 	Receipt   Action = "OrderReceipt(bytes32 merchantId,bytes32 orderId,uint64 claimableAt)"
 	Dispute   Action = "OrderDispute(bytes32 merchantId,bytes32 orderId,uint64 claimableAt)"
 	Withdraw  Action = "OrderDisputeWithdraw(bytes32 merchantId,bytes32 orderId,uint64 claimableAt)"
@@ -95,20 +95,44 @@ func NewLockFor(tokenName string, unsigned []byte, confirmer common.Address) (Lo
 	return Lock{Nonce: nonce, Digest: crypto.Keccak256Hash(preimage), Preimage: preimage}, nil
 }
 
-// ActionDigest is what the store signs (claimableAt 0) or the phone signs (claimableAt set).
+// The order states the store acts in, as the contract numbers them.
+const (
+	StateLocked    uint8 = 1
+	StateDelivered uint8 = 2
+	StateDisputed  uint8 = 3
+)
+
+// ActionDigest is what the phone signs (claimableAt set) or what the store signs for a Locked order (claimableAt 0).
+// A store's cancel of a delivered or disputed order is StoreActionDigest.
 func ActionDigest(action Action, escrow common.Address, merchantID, orderID common.Hash, claimableAt uint64) (common.Hash, error) {
 	buyer := action == Receipt || action == Dispute || action == Withdraw
-	if !buyer && action != Delivered && action != Cancel || buyer != (claimableAt != 0) ||
-		escrow == (common.Address{}) || merchantID == (common.Hash{}) || orderID == (common.Hash{}) {
+	if !buyer && action != Delivered && action != Cancel || buyer != (claimableAt != 0) {
+		return common.Hash{}, errInput
+	}
+	if !buyer {
+		return StoreActionDigest(action, escrow, merchantID, orderID, StateLocked)
+	}
+	return digest(escrow, text(string(action)), merchantID[:], orderID[:],
+		common.LeftPadBytes(binary.BigEndian.AppendUint64(nil, claimableAt), 32))
+}
+
+// StoreActionDigest is what the store signs to act on an order in a given state. The signature is good only while the
+// order is in that state, so a cancel made before the delivery or the dispute cannot be used after it.
+func StoreActionDigest(action Action, escrow common.Address, merchantID, orderID common.Hash, state uint8) (common.Hash, error) {
+	if action == Delivered && state != StateLocked || action == Cancel && (state < StateLocked || state > StateDisputed) ||
+		action != Delivered && action != Cancel {
+		return common.Hash{}, errInput
+	}
+	return digest(escrow, text(string(action)), merchantID[:], orderID[:], common.LeftPadBytes([]byte{state}, 32))
+}
+
+func digest(escrow common.Address, typeHash, merchantID, orderID, last []byte) (common.Hash, error) {
+	if escrow == (common.Address{}) || common.BytesToHash(merchantID) == (common.Hash{}) || common.BytesToHash(orderID) == (common.Hash{}) {
 		return common.Hash{}, errInput
 	}
 	domain := crypto.Keccak256(domainType, text("NU54 Payment Settlement"), text("2"),
 		common.LeftPadBytes(big.NewInt(ChainID).Bytes(), 32), common.LeftPadBytes(escrow[:], 32))
-	fields := [][]byte{text(string(action)), merchantID[:], orderID[:]}
-	if buyer {
-		fields = append(fields, common.LeftPadBytes(binary.BigEndian.AppendUint64(nil, claimableAt), 32))
-	}
-	return crypto.Keccak256Hash([]byte{0x19, 0x01}, domain, crypto.Keccak256(fields...)), nil
+	return crypto.Keccak256Hash([]byte{0x19, 0x01}, domain, crypto.Keccak256(typeHash, merchantID, orderID, last)), nil
 }
 
 // SignedBy accepts a 65-byte low-s signature with v 27 or 28.

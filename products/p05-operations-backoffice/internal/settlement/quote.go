@@ -18,10 +18,10 @@ import (
 	"github.com/ethereum/go-ethereum/crypto"
 )
 
-const ABIHash = "ea47b8b9bcae1b18bc2a312e6cc010f3d88c0c605f03263b749a93c7d11d9663"
+const ABIHash = "c1d469235afb4c231347d070e3c501b5d9cd5a5193477cf69d623a2f0dbe4dca"
 
 // EscrowABIHash is the OrderEscrow entry of packages/contracts-abi/abi/manifest.json.
-const EscrowABIHash = "88b08ff35ad47a4c63427d8e5c477aacd1ef7dc65ae17b1a07bd059be997a136"
+const EscrowABIHash = "59373002ebf06dcdaa3ab586f32b818d6025cd9d026871ec476824769b2f144b"
 
 type Target struct {
 	Stream        string         `json:"streamId"`

@@ -8,6 +8,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"log"
 	"math/big"
 	"slices"
 	"strconv"
@@ -44,6 +45,8 @@ type escrowAction struct {
 	ciphers, sums, signed [][]byte
 	transfer              *walletTransfer // a wallet return or send
 	faucet                *faucetTransfer // a test token claim
+	// storeState is the order state a store cancel names (the contract refuses it in any other state). Zero is Locked.
+	storeState uint8
 }
 
 // moves reports a board-signed transfer of the token: a return home or a send.
@@ -319,10 +322,47 @@ func (w *Worker) actionArgs(job work, target Target) (method string, args []any,
 		}
 		args = append(args, *action.outcome == "pay-merchant")
 	}
-	if signer != nil {
+	if signer != nil && action.kind == "cancel" {
+		state := action.storeState
+		if state == 0 {
+			state = orderescrow.StateLocked
+		}
+		digest, err = orderescrow.StoreActionDigest(signed, target.Contract, merchant, order, state)
+	} else if signer != nil {
 		digest, err = orderescrow.ActionDigest(signed, target.Contract, merchant, order, at)
 	}
 	return method, args, digest, signer, err
+}
+
+// orderStateChain reads an order's state, which a store cancel must name.
+type orderStateChain interface {
+	orderState(ctx context.Context, contract common.Address, merchant, order [32]byte) (uint8, error)
+}
+
+func (c LiveChain) orderState(ctx context.Context, contract common.Address, merchant, order [32]byte) (uint8, error) {
+	escrow, err := escrowabi.NewOrderescrowCaller(contract, c.Client)
+	if err != nil {
+		return 0, err
+	}
+	held, err := escrow.Orders(&bind.CallOpts{Context: ctx}, merchant, order)
+	return held.State, err
+}
+
+// cancelState is the state a store cancel is signed for: the chain's, or from the record when the chain cannot say.
+// A state that moves before the cancel is mined makes it fail; the action is then judged again and signed anew.
+func (w *Worker) cancelState(ctx context.Context, job work, target Target) (uint8, error) {
+	quote := job.action.quotes[0]
+	if source, ok := w.Chain.(orderStateChain); ok {
+		state, err := source.orderState(ctx, target.Contract, quote.Args.MerchantId, quote.Args.OrderId)
+		if err != nil || state >= orderescrow.StateLocked && state <= orderescrow.StateDisputed {
+			return state, err
+		}
+		return orderescrow.StateLocked, nil // closed or unknown: the call fails on its state either way
+	}
+	if job.action.resolveBy != nil {
+		return orderescrow.StateDisputed, nil
+	}
+	return orderescrow.StateLocked, nil
 }
 
 func (w *Worker) actionCall(ctx context.Context, job work, target Target, now time.Time) (relayCall, error) {
@@ -331,6 +371,13 @@ func (w *Worker) actionCall(ctx context.Context, job work, target Target, now ti
 	}
 	if job.action.faucet != nil {
 		return job.action.faucet.call(job.id, job.expires, now)
+	}
+	if job.action.kind == "cancel" {
+		state, err := w.cancelState(ctx, job, target)
+		if err != nil {
+			return relayCall{}, err
+		}
+		job.action.storeState = state
 	}
 	method, args, digest, signer, err := w.actionArgs(job, target)
 	if err != nil {
@@ -379,6 +426,22 @@ func (w *Worker) validateAction(job work, target Target, data []byte) error {
 	contract, err := escrowabi.OrderescrowMetaData.GetAbi()
 	if err != nil {
 		return err
+	}
+	if job.action.kind == "cancel" && len(data) >= 4 {
+		// A stored cancel was signed for the state the order had then; find which one.
+		if stored, err := contract.Methods[method].Inputs.Unpack(data[4:]); err == nil {
+			if signature, ok := stored[len(stored)-1].([]byte); ok {
+				for state := orderescrow.StateLocked; state <= orderescrow.StateDisputed; state++ {
+					job.action.storeState = state
+					if method, args, digest, signer, err = w.actionArgs(job, target); err != nil {
+						return err
+					}
+					if orderescrow.SignedBy(digest, signature, *signer) {
+						break
+					}
+				}
+			}
+		}
 	}
 	call := contract.Methods[method]
 	if len(data) < 4 || !bytes.Equal(data[:4], call.ID) {
@@ -513,6 +576,12 @@ func (s *Store) recordEvent(ctx context.Context, sale string, target Target, quo
 		due = f.claimableAt
 	case "disputed":
 		due = f.resolveBy
+	case "credited":
+		// The token refused the transfer and the order closed anyway: the money waits in the contract for this account
+		// (withdrawClaimable). The order's released or cancelled fact is its outcome; the account was not paid yet.
+		log.Printf("ALERT: order %s of sale %s closed with its %s units credited to %s in %s, not transferred; it must be withdrawn",
+			f.order, sale, f.amount, f.beneficiary, target.Contract.Hex())
+		return nil
 	case "released", "cancelled":
 		if f.amount != quote.Args.Amount.String() || f.reason == nil ||
 			(f.kind == "released" && f.beneficiary != lower(quote.Args.Beneficiary)) ||
@@ -554,6 +623,11 @@ func (w *Worker) readAction(ctx context.Context, facts escrowFacts, job work, ta
 	}
 	byOrder := map[string]escrowFact{}
 	for _, f := range rows {
+		if f.kind == "credited" { // follows the order's released fact; the outcome is that fact
+			log.Printf("ALERT: claimed order %s credited %s units to %s in %s instead of paying them; they must be withdrawn",
+				f.order, f.amount, f.beneficiary, target.Contract.Hex())
+			continue
+		}
 		byOrder[f.order] = f
 	}
 	for i, quote := range job.action.quotes {

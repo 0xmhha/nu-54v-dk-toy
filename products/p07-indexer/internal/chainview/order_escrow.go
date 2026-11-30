@@ -10,9 +10,11 @@ import (
 )
 
 // orderKinds are the OrderEscrow events the operations server acts on. Settings events are not facts about an order.
+// "credited" follows a released or cancelled order whose transfer the token refused: the money waits in the contract.
 var orderKinds = map[string]string{
 	"OrderLocked": "locked", "OrderDelivered": "delivered", "OrderDisputed": "disputed",
 	"OrderReleased": "released", "OrderCancelled": "cancelled", "ClaimSkipped": "claim-skipped",
+	"OrderCredited": "credited",
 }
 
 var unknownOrder = common.Hash{31: 1} // SkipReason.Unknown
@@ -99,6 +101,12 @@ func (d *Decoder) decodeOrder(log types.Log) (Event, error) {
 		}
 		out.Asset, out.Amount, out.Payer = lower(d.profile.Asset), cancelled.Amount.String(), lower(cancelled.Payer)
 		out.Reason = reason(cancelled.Reason)
+	case "OrderCredited":
+		credited, err := d.escrow.ParseOrderCredited(log)
+		if err != nil || credited.Account == (common.Address{}) || !positive(credited.Amount) {
+			return Event{}, errOrderEvent
+		}
+		out.Asset, out.Amount, out.Recipient = lower(d.profile.Asset), credited.Amount.String(), lower(credited.Account)
 	default:
 		skipped, err := d.escrow.ParseClaimSkipped(log)
 		if err != nil || skipped.Reason == 0 || skipped.Reason > 6 {

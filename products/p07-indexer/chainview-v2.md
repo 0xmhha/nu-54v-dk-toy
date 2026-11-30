@@ -46,7 +46,7 @@ For local verification, set `P07_CHAINVIEW_TEST_URL` to a disposable migrated Po
 
 ## OrderEscrow profile
 
-Profile version 3 pins the OrderEscrow ABI digest `88b08ff3…`. It runs through the same `indexer chainview` command, generation lease, receipt-root checks, finality, reorganization, hold, signed approval and replay as versions 1 and 2. Migration 017 adds the order columns to `observed_event`; there is no second event store. The operations server reads the confirmed facts with `chainview.escrow_receipt(stream_id, merchant, order)` as specified in the [shared wire contract](../../docs/content/commercial/architecture/spending-wallet-wire.md), under the existing `receipt_scope` grant and the `nu54_p07_reconcile` role. `reconciliation_ready` and `reconciliation_absence` are used unchanged.
+Profile version 3 pins the OrderEscrow ABI digest `59373002…`. It runs through the same `indexer chainview` command, generation lease, receipt-root checks, finality, reorganization, hold, signed approval and replay as versions 1 and 2. Migration 017 adds the order columns to `observed_event`; there is no second event store. The operations server reads the confirmed facts with `chainview.escrow_receipt(stream_id, merchant, order)` as specified in the [shared wire contract](../../docs/content/commercial/architecture/spending-wallet-wire.md), under the existing `receipt_scope` grant and the `nu54_p07_reconcile` role. `reconciliation_ready` and `reconciliation_absence` are used unchanged.
 
 | Event | Fact | Carries |
 |---|---|---|
@@ -56,6 +56,9 @@ Profile version 3 pins the OrderEscrow ABI digest `88b08ff3…`. It runs through
 | `OrderReleased` | `released` | beneficiary, amount, `reason` (contract `Payout`) |
 | `OrderCancelled` | `cancelled` | payer, amount, `reason` (contract `Refund`) |
 | `ClaimSkipped` | `claim-skipped` | `reason` (contract `SkipReason`) |
+| `OrderCredited` | `credited` | account (in `beneficiary_ref`), amount |
+
+`credited` follows the order's `released` or `cancelled` in the same transaction when the token refused the transfer and the call went through `closeOrCredit`: the order is closed, and the amount waits in the contract for that account (`claimable`). It is not money paid out, and the finance day does not count it. Migration 021 admits it.
 
 The contract events do not carry the token, so the asset is the one in the profile. A batch may emit many facts in one transaction; the log index orders them. An event with a wrong topic count, a noncanonical word, an unknown reason or a zero identity stops the poll like a malformed settlement event. There are two exceptions, because anyone can cause them. A `ClaimSkipped` for an order that was never locked, including a zero merchant or order, is ignored, and one transaction keeps one skip for each order. A lock whose quote lies outside the SDK form (the contract does not check payer role and generation) keeps its event and only loses the quote window.
 

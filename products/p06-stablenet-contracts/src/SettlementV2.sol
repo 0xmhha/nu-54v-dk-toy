@@ -31,6 +31,10 @@ contract SettlementV2 {
     bytes32 public constant SET_GOVERNOR = keccak256("setGovernor");
     /// @notice What a merchant's current signer signs to stop a change of its own merchant.
     bytes32 public constant CHANGE_CANCEL_TYPEHASH = keccak256("ChangeCancel(bytes32 changeId)");
+    bytes32 public constant RECOVER_SURPLUS = keccak256("recoverSurplus");
+    /// @notice How long a refund reserve withdrawal waits. The operations server signs a refund for 90 seconds, so
+    /// every refund signed before the request has ended long before it; refunds sent while it waits are paid first.
+    uint64 public constant RESERVE_WITHDRAWAL_DELAY = 7 days;
 
     struct Merchant {
         uint64 keyVersion;
@@ -51,6 +55,14 @@ contract SettlementV2 {
         uint64 generation;
         uint8 role;
         bool active;
+    }
+
+    /// @dev The payout address that asked, at the beneficiary version it had then.
+    struct ReserveWithdrawal {
+        address recipient;
+        uint64 beneficiaryVersion;
+        uint64 readyAt; // 0: none waits
+        uint256 amount;
     }
 
     struct Payment {
@@ -83,6 +95,8 @@ contract SettlementV2 {
     address public governor;
     address public pendingGovernor;
     DelayedChanges.Book private changes;
+    /// @notice The refund reserve withdrawal waiting for each merchant.
+    mapping(bytes32 => ReserveWithdrawal) public reserveWithdrawals;
 
     error WrongDomain();
     error Unauthorized();
@@ -118,6 +132,12 @@ contract SettlementV2 {
     event ChangeApplied(bytes32 indexed changeId);
     event GovernorNominated(address indexed next, bytes32 changeId);
     event GovernorChanged(address indexed previous, address indexed next);
+    event ReserveWithdrawalRequested(
+        bytes32 indexed merchantId, address indexed recipient, uint256 amount, uint64 readyAt, uint64 lapsesAt
+    );
+    event ReserveWithdrawalCancelled(bytes32 indexed merchantId, address by);
+    event RefundReserveWithdrawn(bytes32 indexed merchantId, address indexed recipient, uint256 amount);
+    event SurplusRecovered(address indexed to, uint256 amount);
     event Paid(
         bytes32 indexed merchantId,
         bytes32 indexed orderId,
@@ -363,6 +383,70 @@ contract SettlementV2 {
         _transferExact(msg.sender, address(this), amount);
         refundReserve[merchantId] += amount;
         totalRefundReserve += amount;
+    }
+
+    // ---- leaving the refund reserve and recovering surplus ----
+
+    /// @notice The merchant's current payout address asks for `amount` of the unused refund reserve, to itself. It
+    /// can be sent by anyone from `RESERVE_WITHDRAWAL_DELAY` later, within `CHANGE_WINDOW`. A new request replaces a
+    /// waiting one. It works for a deactivated merchant too, so a merchant moved to a new id keeps its old reserve.
+    function requestReserveWithdrawal(bytes32 merchantId, uint256 amount) external {
+        Merchant storage merchant = merchants[merchantId];
+        if (merchant.keyVersion == 0) revert InvalidMerchant();
+        if (msg.sender != beneficiaries[merchantId][merchant.beneficiaryVersion].account) revert Unauthorized();
+        if (amount == 0) revert InvalidParameters();
+        if (amount > refundReserve[merchantId]) revert InsufficientFunds();
+        uint64 readyAt = _timestamp() + RESERVE_WITHDRAWAL_DELAY;
+        reserveWithdrawals[merchantId] = ReserveWithdrawal(msg.sender, merchant.beneficiaryVersion, readyAt, amount);
+        emit ReserveWithdrawalRequested(merchantId, msg.sender, amount, readyAt, readyAt + CHANGE_WINDOW);
+    }
+
+    /// @notice The payout address that asked, or the governor, stops a waiting withdrawal.
+    function cancelReserveWithdrawal(bytes32 merchantId) external {
+        ReserveWithdrawal memory request = reserveWithdrawals[merchantId];
+        if (request.readyAt == 0) revert InvalidParameters();
+        if (msg.sender != request.recipient && msg.sender != governor) revert Unauthorized();
+        delete reserveWithdrawals[merchantId];
+        emit ReserveWithdrawalCancelled(merchantId, msg.sender);
+    }
+
+    /// @notice Sends a withdrawal that has waited. Refunds paid in the meantime come first: it needs the whole
+    /// amount still in the reserve, and the payout address must not have changed.
+    function withdrawRefundReserve(bytes32 merchantId) external guarded {
+        ReserveWithdrawal memory request = reserveWithdrawals[merchantId];
+        if (request.readyAt == 0) revert InvalidParameters();
+        if (block.timestamp < request.readyAt || block.timestamp > uint256(request.readyAt) + CHANGE_WINDOW) {
+            revert InvalidTime();
+        }
+        if (merchants[merchantId].beneficiaryVersion != request.beneficiaryVersion) revert InvalidMerchant();
+        if (refundReserve[merchantId] < request.amount) revert InsufficientFunds();
+        delete reserveWithdrawals[merchantId];
+        refundReserve[merchantId] -= request.amount;
+        totalRefundReserve -= request.amount;
+        _transferExact(address(this), request.recipient, request.amount);
+        emit RefundReserveWithdrawn(merchantId, request.recipient, request.amount);
+    }
+
+    /// @notice Tokens that belong to no escrow balance and no refund reserve.
+    function surplus() public view returns (uint256) {
+        uint256 balance = IERC20Minimal(asset).balanceOf(address(this));
+        uint256 owed = totalEscrow + totalRefundReserve;
+        return balance > owed ? balance - owed : 0;
+    }
+
+    /// @notice Starts the day's wait of sending `amount` of surplus to `to`. Both are fixed now.
+    function scheduleSurplusRecovery(address to, uint256 amount) external onlyGovernor returns (bytes32 changeId) {
+        if (!_validRecipient(to) || amount == 0) revert InvalidParameters();
+        return _schedule(RECOVER_SURPLUS, 0, abi.encode(to, amount));
+    }
+
+    /// @notice Applies a surplus recovery scheduled at least `CHANGE_DELAY` earlier. Owed balances are never touched.
+    function recoverSurplus(address to, uint256 amount) external onlyGovernor guarded {
+        if (!_validRecipient(to) || amount == 0) revert InvalidParameters();
+        _apply(RECOVER_SURPLUS, abi.encode(to, amount));
+        if (amount > surplus()) revert InsufficientFunds();
+        _transferExact(address(this), to, amount);
+        emit SurplusRecovered(to, amount);
     }
 
     function settle(Types.MerchantQuote calldata quote, bytes calldata merchantSignature, bytes calldata payerSignature)

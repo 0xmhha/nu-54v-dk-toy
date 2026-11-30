@@ -7,7 +7,7 @@
 | 무엇 | 누가 서명 | 만드는 곳 | 벡터 |
 |---|---|---|---|
 | 주문 잠금(EIP-3009 `ReceiveWithAuthorization`, nonce가 견적과 휴대전화 키를 묶음) | 보드 | `orderLock`(TS), `orderescrow.NewLock`(Go), `nu54_order.c` | `order-lock.vectors` |
-| 전달 완료, 매장 취소 | 매장 견적 키 | `orderMerchantDigest`, `orderescrow.ActionDigest` | `order-actions.vectors` |
+| 전달 완료, 매장 취소(주문 상태 `state`를 포함, 그 상태에서만 유효) | 매장 견적 키 | `orderMerchantDigest`, `orderescrow.ActionDigest`(Locked), `orderescrow.StoreActionDigest` | `order-actions.vectors`, `order-store-actions.vectors` |
 | 수령, 이의, 이의 취소(`claimableAt`을 포함) | 휴대전화 키 | `signOrderBuyerAction`, `orderescrow.ActionDigest` | `order-actions.vectors` |
 | 주소 확인 | 보드 | `accountProofDigest`, `nu54_account_preimage` | `test_order.c`의 기지값 |
 | 반납 | 보드 | `nu54_spending.c` | `wallet-return.vectors` |
