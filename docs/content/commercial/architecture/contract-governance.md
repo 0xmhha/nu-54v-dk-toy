@@ -432,7 +432,7 @@ P05의 감시 작업은 `ChangeScheduled`를 읽는다. 관리 쪽 기록(`ledge
 **해결: 서명이 주문의 상태를 담는다.** 타입을 `OrderDelivered(bytes32 merchantId,bytes32 orderId,uint8 state)`, `OrderCancel(bytes32 merchantId,bytes32 orderId,uint8 state)`로 바꾸고, 계약은 저장된 주문 상태로 다이제스트를 만든다. 주문 상태는 Locked → Delivered → Disputed로 한 방향으로만 가고 각 상태에 한 번만 있으므로, 앞 상태에서 만든 서명은 다음 상태에서 쓸 수 없다. 함수 인자와 이름은 그대로다. 옛 형식 서명은 다이제스트가 달라 `InvalidSignature`로 거절된다.
 
 - 주문이 아직 없을 때(`None`) 계약의 `actionDigest`는 Locked로 계산한다. 공유 벡터 시험(`OrderLockVector.t.sol:107-108`)이 주문 없이 다이제스트를 읽고, Go·TypeScript 기본값(Locked)과 같은 파일을 비교하기 때문이다. 그래서 매장 키 보유자가 주문 전에 미리 만든 서명은 그 주문이 Locked인 동안 유효하다.
-- **시간 만료는 넣지 않았다(규칙상 멈춤).** 만료 시각은 서명자가 정하는 값이라 호출 인자나 서명 바이트에 실려야 한다. 그러면 `markDelivered`·`cancel`을 부르는 기존 시험 줄이 모두 바뀐다(아래 "바꿔야 했을 시험 줄"). 상태 결속만으로 증명된 두 공격(배송 뒤 옛 취소, 분쟁 중 옛 취소)은 막힌다. 같은 상태 안에서의 늦은 사용은 남는다(남는 위험).
+- **시간 만료는 넣지 않는다(2026-11-30 소유자 결정).** 만료 시각은 서명자가 정하는 값이라 호출 인자나 서명 바이트에 실려야 하고, 그러면 `markDelivered`·`cancel`을 부르는 기존 시험 줄이 모두 바뀐다(아래 "바꿔야 했을 시험 줄"). 상태 결속만으로 증명된 두 공격(배송 뒤 옛 취소, 분쟁 중 옛 취소)은 막힌다. 같은 상태 안에서의 늦은 사용은 남는다(남는 위험).
 - **체인 밖.** 가맹점 행위에 서명하는 곳은 P05 서버뿐이다. 보드(`nu54_order.c`)와 휴대전화는 잠금과 구매자 행위만 만든다. Go `orderescrow.ActionDigest`는 가맹점 행위를 Locked 상태로 계산하고, 새 `StoreActionDigest`가 상태를 받는다. 서버(`order_actions.go:279-327`)는 취소에 서명할 때 체인의 주문 상태를 읽어 넣고, 저장된 호출을 다시 검사할 때는 Locked·Delivered·Disputed 중 하나로 서명됐으면 받는다. TypeScript `orderMerchantDigest`는 선택 인자 `state`를 받는다(기본 Locked). 벡터 `order-actions.vectors`를 다시 만든다.
 
 ### C. OrderEscrow 출구 없는 상태와 직접 보낸 토큰
@@ -443,7 +443,8 @@ P05의 감시 작업은 `ChangeScheduled`를 읽는다. 관리 쪽 기록(`ledge
 
 - `closeOrCredit(bytes call)`: 종료 함수 여덟 개(`release`, `withdrawDispute`, `resolve`, `refundExpiredDispute`, `cancel`, `refundUndelivered`, `claim`, `claimBatch`) 중 하나의 호출 데이터를 받아 같은 계약에서 `delegatecall`로 실행한다. 검사·서명·호출자(`resolve`의 중재자)는 그 함수 그대로다. 송금을 먼저 시도하고, 토큰이 거절하면 주문은 닫히고 금액을 `claimable[account]`에 적는다. 송금이 되는 경우 결과는 직접 부른 것과 같다.
 - **거절 판정.** 송금과 잔액 확인은 자기 호출 `pushOut`에서 하고, 되돌림 데이터가 있는 실패만 적립한다. 보류 이체(`TestUSDC` 거절 모드)는 `pushOut`이 되돌리므로 토큰에 묶인 돈이 없다. 빈 되돌림(가스 부족 등)은 거래 전체를 되돌리므로 가스를 줄여 적립을 강요할 수 없다.
-- **인출.** `withdrawClaimable(account, to, validUntil, signature)`. `to`가 `account`이면 누구나 보낸다(가스가 없는 보드 계정도 서버나 중계가 대신 보낸다). 다른 주소면 `account`가 직접 부르거나 EIP-712 `ClaimableWithdrawal(address account,address to,uint256 nonce,uint64 validUntil)`에 서명한다. nonce가 있어 같은 서명은 한 번만 쓰인다. 이 송금은 실패하면 되돌린다.
+- **인출은 그 계정 자신에게만 간다(2026-11-30 소유자 결정).** `withdrawClaimable(account)`는 누구나 보낼 수 있고(가스가 없는 보드 계정도 서버나 중계가 대신 보낸다), 돈은 `account`로만 간다. 다른 주소로 보내는 서명 경로는 두지 않는다. 거래소 계약과 같은 규칙이다. 이유는 둘이다. 토큰 발행자가 막은 계정이 다른 주소를 지정할 수 있으면 이 계약이 발행자의 동결을 피해 가는 길이 된다. 그러면 발행자가 이 계약 자체를 막을 수 있고, 그 순간 모든 매장의 열린 주문이 멈춘다. 막힌 계정의 돈은 발행자가 풀 때까지 계약에 남는다. 이 송금은 실패하면 되돌린다.
+- **가스 대납 목록에는 넣지 않는다.** `closeOrCredit`과 `withdrawClaimable`은 사용자 서명 없이 누구나 보낼 수 있고, 돈은 그 주문의 당사자에게만 간다. 그래서 보드가 서명할 것이 없고, 운영 서버나 중계 계정이 자기 가스로 바로 보내면 된다. `GasSponsor`의 `SIGNED` 목록(`DeployGasSponsor.s.sol:146-154`)은 보드·휴대전화·매장의 서명이 호출을 허가하는 행위를 위한 것이다. 누구나 부를 수 있는 함수를 넣으면 아무나 매장의 대납 예산을 쓰게 할 수 있고, 이미 배포된 대납 계약에는 넓히기 예약이 필요하다.
 - **사건.** `OrderCredited(bytes32 indexed merchantId, bytes32 indexed orderId, address account, uint256 amount)`를 `OrderReleased`/`OrderCancelled` 바로 뒤에 낸다. `ClaimableWithdrawn(account, to, amount)`. P07은 `credited` 사실을 기록하고, P05는 이를 지급 결과로 읽지 않는다(묶음 청구의 결과는 `released`로 정하고, 적립은 경보로 남긴다).
 - **직접 보낸 토큰.** A(c)와 같은 규칙이다. 잉여 = 잔액 − (`totalHeld` + `totalClaimable`).
 
@@ -469,9 +470,9 @@ P05의 감시 작업은 `ChangeScheduled`를 읽는다. 관리 쪽 기록(`ledge
 
 ### 남는 위험
 
-- **같은 상태 안의 늦은 사용.** Locked에서 서명한 취소가 버려진 뒤, 매장이 물건을 건네고 배송 표시를 보내기 직전에 그 취소가 먼저 들어갈 수 있다. 서버는 취소 서명을 만든 주문의 배송 표시를 보내기 전에 취소 거래의 결과를 확인해야 한다. 시간 만료가 이 틈을 줄인다(소유자 결정).
+- **같은 상태 안의 늦은 사용(시간 만료를 넣지 않기로 한 결정의 대가).** 같은 상태에서 만든 서명은 그 상태가 끝날 때까지 유효하다. Locked에서 서명한 취소가 버려진 뒤, 매장이 물건을 건네고 배송 표시를 보내기 직전에 그 취소가 먼저 들어갈 수 있다. Delivered에서 서명한 취소는 확인 기간이 끝나도 청구 전까지 쓰일 수 있다. 어느 경우든 돈은 그 주문의 지급자에게만 가고, 서명은 매장 키가 그 주문에 만든 것이어야 한다. 서버는 취소 서명을 만든 주문의 배송 표시를 보내기 전에 취소 거래의 결과를 확인해야 한다.
 - **적립금 인출이 환불 승인 대기열보다 먼저 실행될 수 있다.** 7일 안에 처리하지 못한 승인은 적립금 부족으로 보류된다. P05는 아직 `ReserveWithdrawalRequested`를 감시하지 않는다.
-- **보드의 다른 주소 인출 서명은 아직 앱·펌웨어에 없다.** 자기 주소로의 인출은 서명 없이 된다.
+- **막힌 계정의 적립금은 발행자가 풀 때까지 나가지 않는다.** 소유자 결정이다.
 - **토큰이 계약 자신을 막으면** 적립한 돈도 인출되지 않는다. 주문은 닫힌다.
 - **잉여의 받는 주소는 governor가 정한다.** 24시간 공개 대기와 취소가 있지만 받는 곳을 고르는 것은 한 자리다.
 
@@ -480,7 +481,7 @@ P05의 감시 작업은 `ChangeScheduled`를 읽는다. 관리 쪽 기록(`ledge
 설계대로 구현했다. 줄 번호는 이 브랜치 기준이다.
 
 - **SettlementV2.** `requestReserveWithdrawal`·`cancelReserveWithdrawal`·`withdrawRefundReserve`(`SettlementV2.sol:393-429`), `surplus`·`scheduleSurplusRecovery`·`recoverSurplus`(`:431-450`). 저장 변수는 `reserveWithdrawals` 하나를 끝(슬롯 20)에 붙였다. 슬롯 0-17은 그대로다. 호환성 기록 `products.p06.SettlementV2`의 두 값을 검사가 관측한 값으로 바꿨다.
-- **OrderEscrow.** 타입 해시(`OrderEscrow.sol:108-110`), `actionDigest`·`storeActionDigest`(`:377-389`), `closeOrCredit`·`pushOut`·`withdrawClaimable`·`surplus`·`scheduleSurplusRecovery`·`recoverSurplus`(`:577-646`), `_payOut`(`:753`). 적립 표시 `crediting`은 transient 변수다.
-- **ABI 해시.** OrderEscrow `88b08ff3…` → `c95220fa…`, SettlementV2 `ea47b8b9…` → `c1d46923…`, 이름 붙은 토큰 표시 `86151f6a…` → `50d00534…`. 바꾼 곳은 `quote.go`, `commerce-payment.ts`, P07 `decode.go`와 문서다. **종단 시험대의 `order_flow_anvil_test.go:67`(`namedTokenABI`)은 기존 시험 줄이라 바꾸지 않았다.** 이 줄이 옛 값이면 원화·코인 매장의 휴대전화 결제 프로필이 거절된다. 소유자 승인 뒤 `86151f6a…`를 `50d00534…`로 바꾼다.
+- **OrderEscrow.** 타입 해시(`OrderEscrow.sol:108-110`), `actionDigest`·`storeActionDigest`(`:373-384`), `closeOrCredit`·`pushOut`·`withdrawClaimable`·`surplus`·`scheduleSurplusRecovery`·`recoverSurplus`(`:566-624`), `_payOut`(`:732`). 적립 표시 `crediting`은 transient 변수다.
+- **ABI 해시.** OrderEscrow `88b08ff3…` → `59373002…`, SettlementV2 `ea47b8b9…` → `c1d46923…`, 이름 붙은 토큰 표시 `86151f6a…` → `a6addef8…`. 바꾼 곳은 `quote.go`, `commerce-payment.ts`, P07 `decode.go`, 문서, 그리고 종단 시험대의 `order_flow_anvil_test.go:67`(`namedTokenABI`)이다. 이 기존 시험 줄은 2026-11-30 소유자가 승인했고, 주문 계약의 ABI가 바뀔 때마다 같은 줄을 바꾸는 것도 승인했다(기록은 [traveller-services.md](../traveller-services.md) 9장 1번).
 - **P07.** 마이그레이션 `021_order_escrow_credited.sql`이 `credited` 사실을 받고, `escrow_receipt`·`escrow_transaction`이 함께 돌려준다. 재무 일자는 그대로다.
 - **Anvil.** `origin/main`과 이 브랜치를 같은 배포 스크립트로 각각 배포하고 같은 증명을 거래로 보냈다. main에서는 결함 일곱 가지가 모두 재현됐고(적립금 10 tUSDC와 직접 보낸 3·2 tUSDC가 남음, 버려진 취소가 배송된 주문과 분쟁 주문을 돌려줌, 막힌 계정의 주문 세 건과 거절하는 구매자의 주문이 닫히지 않음), 브랜치에서는 모두 출구가 열리거나 거절됐다. 이전 재시험 드라이버 네 개는 브랜치에서 결함 A의 판정 한 줄("적립금을 꺼내는 함수가 없다")만 달라졌다.
