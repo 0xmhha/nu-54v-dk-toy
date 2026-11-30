@@ -2,7 +2,7 @@
 
 2026-11-27 · 상태: **계약과 Foundry 시험만 있다. 어느 체인에도 배포하지 않았다.** 서버와 앱은 없다. 배포 스크립트는 `script/DeployCharge.s.sol`이다(2026-11-30). 되바꾸기는 만들지 않았다.
 
-[충전과 되바꾸기 규격](traveller-exchange.md)의 충전 부분을 계약으로 옮긴 기록이다. 규격 1장과 2026-11-27 결정을 따랐고, 규격 2~10장에서 아직 확인받지 않은 것은 10장에 모았다. 같은 날 독립 감사와 재감사의 지적을 반영했고, 소유자 결정 두 가지(비상 인출, 정지 키 교체의 일괄 무효)를 넣었다. 2026-11-28에 셋째 감사가 남긴 낮은 등급의 항목을 반영했다. 코드가 바뀐 것은 하나다. 비상 인출이 남은 것이 없는 입금을 건너뛴다(14장). 대기 중인 변경을 멈추는 규칙과 키가 샜을 때의 표는 5장, 남은 위험은 9장, 그대로 둔 기본값은 10장, 비상 인출은 14장, 서버가 쓰는 함수·이벤트·서명은 15장, 배포 점검표는 16장에 있다. 코드는 [`products/p06-stablenet-contracts/src/charge`](../../../products/p06-stablenet-contracts/src/charge)에 있다.
+[충전과 되바꾸기 규격](traveller-exchange.md)의 충전 부분을 계약으로 옮긴 기록이다. 규격 1장과 2026-11-27 결정을 따랐고, 규격 2~10장에서 아직 확인받지 않은 것은 10장에 모았다. 같은 날 독립 감사와 재감사의 지적을 반영했고, 소유자 결정 두 가지(비상 인출, 정지 키 교체의 일괄 무효)를 넣었다. 2026-11-28에 셋째 감사가 남긴 낮은 등급의 항목을 반영했다. 코드가 바뀐 것은 하나다. 비상 인출이 남은 것이 없는 입금을 건너뛴다(14장). 대기 중인 변경을 멈추는 규칙과 키가 샜을 때의 표는 5장, 남은 위험은 9장, 그대로 둔 기본값은 10장, 비상 인출은 14장, 서버가 쓰는 함수·이벤트·서명은 15장, 배포 점검표는 16장에 있다. 2026-11-30 넷째 감사의 결함 수정은 17장에 있다. 코드는 [`products/p06-stablenet-contracts/src/charge`](../../../products/p06-stablenet-contracts/src/charge)에 있다.
 
 ## 1. 만든 것
 
@@ -16,7 +16,7 @@
 | `src/test-token/TestChargeUSDC.sol` | 시험 USDC. 6자리, `version()`은 `"2"`, 거절 기능 없음 |
 | `test/vectors/charge.vectors` | 서버와 지갑이 만들어야 하는 서명의 기준값 |
 
-두 계약은 업그레이드할 수 없고 소유자 키가 없다. 체인 번호, 상대 계약 주소, 금고 주소는 생성자 값이고 바꿀 수 없다. 다른 체인에 배포하면 생성자가 실패한다. 배포되는 코드는 `ChargeDeposit` 21,409바이트, `WonPool` 18,495바이트이고 한도는 24,576바이트다(solc 0.8.39, 최적화 200회).
+두 계약은 업그레이드할 수 없고 소유자 키가 없다. 체인 번호, 상대 계약 주소, 금고 주소는 생성자 값이고 바꿀 수 없다. 다른 체인에 배포하면 생성자가 실패한다. 배포되는 코드는 `ChargeDeposit` 23,301바이트, `WonPool` 18,896바이트이고(2026-11-30, 17장의 수정 뒤) 한도는 24,576바이트다(solc 0.8.39, 최적화 200회).
 
 ## 2. 한 건의 흐름
 
@@ -74,7 +74,7 @@ sequenceDiagram
 
 - `until`은 서명을 쓰는 블록의 시각보다 뒤이고 그 시각에서 7일 안이어야 한다. 이 값은 서명을 쓰는 순간만 묶는다. 서명을 언제 만들었는지는 묶지 않으며, `until` 전에 올린 제안은 `until`이 지난 뒤에도 대기하고 적용된다. 시험 `testTheEndOfASignatureBindsOnlyTheMomentOfUse`.
 - 입금의 회차는 상태가 바뀔 때마다 1씩 는다. 정지 풀기는 정지 회차를 쓴다. 제안과 그 취소는 `proposalRound(kind, arguments)`가 답하는 회차를 쓴다(5장). 정지 키 교체의 일괄 무효는 `pauserRound`, 비상 인출의 제안과 취소는 `exitRound`를 쓴다(15장).
-- `Action`의 `kind`는 이름의 keccak256이다. 입금 계약: `complete`, `confirmPaid`, `reject`, `refund`, `returnStray`, `unpauseDeposits`. 풀: `unpausePays`. 둘 다: `propose`, `cancel`, `voidPauserReplacements`, `proposeEmergencyExit`, `cancelEmergencyExit`.
+- `Action`의 `kind`는 이름의 keccak256이다. 입금 계약: `complete`, `confirmPaid`, `reject`, `refund`, `returnStray`, `unpauseDeposits`. 풀: `unpausePays`, `pausePaysBySigners`(17장). 둘 다: `propose`, `cancel`, `voidPauserReplacements`, `proposeEmergencyExit`, `cancelEmergencyExit`.
 - `refund`의 `subject`는 `keccak256(abi.encode(입금 번호, StableNet 블록 해시))`다. 서명자는 `D`가 지난 최종 확정 블록에서 지급이 없음을 읽고 그 해시를 넣는다. 계약은 그 블록을 확인하지 못한다.
 - 기준값 파일의 각 줄은 `이름=16진수`다. `quote`, `authorization`, `confirmation`, `paid`, `refund`, `contest` 줄은 `abi.encode(체인 번호, 도메인의 계약 주소)` 뒤에 `abi.encode(타입해시, 칸…)`을 붙인 것이고, `…Preimage` 줄은 `0x1901 ‖ 도메인 ‖ 구조체 해시`다. 시험 키는 `test/ChargeVectors.t.sol`의 상수다.
 - 같은 형식의 줄이 더 있다. `confirmationFinal`은 `fast`가 거짓인 입금 확인이다. `complete`, `reject`, `confirmPaid`, `returnStray`, `unpauseDeposits`, `unpausePays`, `proposePauser`, `proposeWithdraw`는 서명자 1·2가 서명한 `Action`이고 `…Signatures` 줄에 두 서명이 이어져 있다. `cancelPauser`는 서명자 3 혼자의 취소다. `returnStrayArguments`의 keccak256이 `returnStray`의 `subject`다.
@@ -111,9 +111,10 @@ sequenceDiagram
 | 중계 | 입금 제출, 지급 호출, 지급 기록 호출 | 지급(입금 확인 서명과 견적 서명이 필요), 지급 기록(입금 확인 서명이 필요) |
 | 견적 | 견적 서명 | 환율 범위 밖의 견적, 지급 |
 | 입금 확인 | 입금 확인 서명, 지급 기록 서명 | 지급과 지급 기록의 호출(중계 키만 부른다) |
-| 서명자 1·2·3 | 둘이서 환불, 완료, 거절, 이의 답, 그냥 보낸 코인 돌려주기, 정지 풀기. 둘 + 24시간으로 키 교체, 서명자 교체, 한도 올리기, 환율 범위, 풀 인출, 잘못 온 토큰 돌려보내기, 출발지 더하기, spender. 둘 + 7일로 비상 인출, 둘이서 그 취소 | 한 명으로는 대기 중인 변경의 취소와 정지 키 교체의 일괄 무효만. 자기 자리를 바꾸는 변경과 비상 인출은 취소하지 못한다 |
+| 서명자 1·2·3 | 둘이서 환불, 완료, 거절, 이의 답, 그냥 보낸 코인 돌려주기, 정지 풀기, 지급 정지(17장). 둘 + 24시간으로 키 교체, 서명자 교체, 한도 올리기, 환율 범위, 풀 인출, 잘못 온 토큰 돌려보내기, 출발지 더하기, spender. 둘 + 7일로 비상 인출, 둘이서 그 취소 | 한 명으로는 대기 중인 변경의 취소와 정지 키 교체의 일괄 무효만. 자기 자리를 바꾸는 변경과 비상 인출은 취소하지 못한다 |
 | 정지 | 입금 정지, 지급 정지, 중계·견적·입금 확인 키 끄기, 한도 내리기, 환율 범위 좁히기, 출발지 빼기, spender 비우기, 대기 중인 변경 취소 | 올리기와 넓히기 전부, 정지 풀기, 자기를 바꾸는 변경의 취소와 무효화, 비상 인출의 취소 |
 
+- 서명자 자리에는 계약 코드가 있는 주소가 들어가지 못한다. 생성자와 `setSigner`가 거절한다. EIP-7702로 계정을 빌려준 키는 받는다. 새 키가 실제로 서명할 수 있는지는 확인하지 않는다(17장).
 - 일곱 키는 서로 다른 주소여야 하고 금고 주소도 일곱 키와 달라야 한다. 생성자와 키 교체가 이를 확인하므로 중계 키와 입금 확인 키가 같은 주소가 될 수 없고, 어떤 키도 금고 주소가 될 수 없다. 두 키를 다른 프로세스에 두는 것은 서버의 일이다.
 - 둘 + 24시간의 변경은 제안 뒤 24시간부터 3일 동안만 적용된다. 취소되거나 지난 제안은 같은 서명으로 다시 올릴 수 없다.
 - 한 사람이 일곱 키를 모두 맡는 동안에는 서명 둘이 실수 하나를 막지 못한다.
@@ -173,7 +174,7 @@ sequenceDiagram
 | 빠른 경로 하루 | 500,000원 | 50000000 | 풀 |
 | 환율 | 1 USDC = 1,345.00원 (시험용 고정 환율, 2026-11-27 기준) | 134500 | 입금 계약, 풀 (최소 = 최대) |
 
-- 하루는 시간 칸 25개로 센다. 지급한 시간과 그 뒤 24개 시간에 그 지급을 센다. 어느 24시간에도 한도를 넘지 않고, 한 번 찬 한도는 길면 25시간 뒤에 풀린다.
+- 하루는 시간 칸 25개로 센다. 지급한 시간과 그 뒤 24개 시간에 그 지급을 센다. 어느 24시간에도 한도를 넘지 않고, 한 번 찬 한도는 길면 25시간 뒤에 풀린다. 한 시간 칸의 마지막 초에 찬 한도는 24시간 1초 뒤에 다시 전부 풀린다. 그래서 한도 두 번이 나가는 가장 짧은 간격은 24시간 1초다. 시험 `testTheDailyWindowOpensAgainAfterTwentyFourHoursAndOneSecond`.
 - 풀의 크기 5,000,000원은 채우는 양이다. 계약은 들어오는 양을 막지 않는다. 풀이 모자라면 지급 거래 전체가 실패하고 기록과 한도에 아무것도 남지 않는다.
 - 입금 계약은 하루 한도를 세지 않는다. 한도를 넘는 입금은 견적 서버가 막아야 하고, 그래도 들어온 입금은 환불로 끝난다.
 - 수수료는 0만 받는다. 수수료를 켜려면 다시 배포한다.
@@ -209,7 +210,7 @@ sequenceDiagram
 
 | 만들지 않은 것 | 남긴 자리 |
 |---|---|
-| 되바꾸기(원화 → USDC) | 완료된 USDC는 `spender` 계약 하나만 `spend`로 꺼낸다(그 밖의 길은 금고로 가는 비상 인출뿐이다, 14장). 처음에는 비어 있고 서명자 둘 + 24시간으로 정한다. 배포된 계약만 될 수 있다. 코드가 없는 계정과, 코드가 `0xef0100`으로 시작하는 계정(EIP-7702로 계약에 계정을 빌려준 키)은 거절한다. 제안에는 주소와 그 주소의 코드 해시가 함께 들어가고, 제안할 때와 적용할 때 둘 다 그 주소의 코드 해시가 제안의 값과 같아야 한다. 코드가 없는 주소는 제안부터 거절되므로 대기 24시간 동안 그 주소에 코드를 새로 넣거나 바꿔 넣을 수 없다. 계약이 확인하는 것은 해시뿐이다. 그 코드가 자기 키에 무엇을 허락하는지, 프록시나 위임 호출처럼 코드를 바꾸지 않고 동작을 바꿀 수 있는지는 확인하지 못한다. 코드를 읽는 것은 서명하는 두 사람과 24시간 안에 취소할 수 있는 정지 키·셋째 서명자의 일이고, 계약은 읽었는지를 강제하지 않는다. 시험 `testTheSpenderMustHoldTheCodeThatWasProposed`. 정지 키는 `clearSpender`로 바로 비운다. 꺼낼 수 있는 입금은 이의 없이 완료 7일이 지났거나 서명자 둘이 확정한 것이다 |
+| 되바꾸기(원화 → USDC) | 완료된 USDC는 `spender` 계약 하나만 `spend`로 꺼낸다(그 밖의 길은 금고로 가는 비상 인출뿐이다, 14장). 처음에는 비어 있고 서명자 둘 + 24시간으로 정한다. 배포된 계약만 될 수 있다. 코드가 없는 계정과, 코드가 `0xef0100`으로 시작하는 계정(EIP-7702로 계약에 계정을 빌려준 키)은 거절한다. 제안에는 주소와 그 주소의 코드 해시가 함께 들어가고, 제안할 때와 적용할 때 둘 다 그 주소의 코드 해시가 제안의 값과 같아야 한다. 그리고 `spend`가 부를 때마다 그 계정의 지금 코드 해시를 적용된 값(`spenderCodeHash`)과 다시 견준다(2026-11-30, 17장). 2026-11-30 전에는 이 장이 "코드가 없는 주소는 제안부터 거절되므로 대기 24시간 동안 그 주소에 코드를 새로 넣거나 바꿔 넣을 수 없다"고 적었는데 틀렸다. 한 거래 안에서 만들고 지운 계약은 코드를 남기지 않으므로(EIP-6780) 대기 동안 그 주소는 비어 있을 수 있고, 적용 뒤에 다른 코드가 들어올 수 있다. 이제 다른 코드는 돈을 꺼내지 못한다. 같은 코드를 다시 놓으며 저장소를 다르게 채우는 것은 막지 못한다. 계약이 확인하는 것은 해시뿐이다. 그 코드가 자기 키에 무엇을 허락하는지, 프록시나 위임 호출처럼 코드를 바꾸지 않고 동작을 바꿀 수 있는지는 확인하지 못한다. 코드를 읽는 것은 서명하는 두 사람과 24시간 안에 취소할 수 있는 정지 키·셋째 서명자의 일이고, 계약은 읽었는지를 강제하지 않는다. 시험 `testTheSpenderMustHoldTheCodeThatWasProposed`, `testOnlyTheReviewedCodeSpends`, `testTheSpendersCodeIsCheckedAtEverySpend`. 정지 키는 `clearSpender`로 바로 비운다. 꺼낼 수 있는 입금은 이의 없이 완료 7일이 지났거나 서명자 둘이 확정한 것이다 |
 | 다른 입금 방식(직접 호출) | 견적에 `method` 칸이 있다(지금은 1만 받는다). 검사와 기록은 `_accept` 한 곳에 있다. 새 방식은 새 입금 계약을 배포해 풀의 출발지에 더한다 |
 | USDT | 위와 같다. 이체 서명이 없는 토큰은 다른 입금 방식이 필요하다 |
 | 둘째 출발 체인 | 풀의 출발지는 (체인 번호, 입금 계약)의 목록이다. 더하기는 서명자 둘 + 24시간, 빼기는 정지 키 |
@@ -229,6 +230,8 @@ sequenceDiagram
 - 샌 정지 키 하나는 교체가 적용될 때까지 24시간 동안 지급을 멈추고 다른 변경을 취소한다. 꺼진 키와 한도를 되살리는 데 24시간이 더 든다. 그동안의 입금은 환불로 끝난다. 시험 `testALeakedPauserDelaysButCannotLockThePool`.
 - 거짓 이의에 서명자가 14일 동안 답하지 않으면 두 번 나간다.
 - 서명자 둘이 지급된 입금의 환불에 잘못 서명하면 두 번 나간다. 확정되지 않았고 USDC가 계약에 남아 있는 완료 입금은 기간 제한 없이 거절하고 환불할 수 있으므로, 서명자 둘이 새면 그런 입금 전부가 대상이다. USDC는 입금한 지갑으로만 간다. 시험 `testTwoLeakedSignersSendCompletedDepositsBackToTheirPayers`.
+- 토큰이 입금한 지갑으로의 이체를 거절하면(거래 금지 목록) 환불은 `refundToCredit`이 그 지갑 앞으로 적어 두고, 지갑은 토큰이 다시 받을 때 `withdrawCredit`으로 받는다. 지갑이 계속 목록에 있으면 그 돈은 계약에 남는다. 2026-11-30 전에는 답이 없던 이의의 입금이 영원히 묶였다(17장).
+- 중계·견적·입금 확인 키와 정지 키가 함께 새면, 정직한 서명자 둘이 `pausePaysBySigners`로 지급을 바로 멈춘다. 그때까지 나간 것은 잃는다. 2026-11-30 전에는 정지 키 교체까지 24시간이 걸려 한도 창이 다시 열리고 풀 전부가 나갈 수 있었다(17장).
 - 빠른 경로로 지급한 입금이 출발 체인에서 뒤집히면 풀이 손해를 본다. 1건 50,000원, 하루 500,000원까지다.
 - 여행자가 남의 견적에 서명하면 남의 보드로 간다. 계약은 막지 못한다.
 
@@ -295,6 +298,7 @@ sequenceDiagram
 - 10장의 항목.
 - 두 체인의 금고 주소, 그리고 금고 키를 누가 어느 장치에 둘지(16장). 금고는 배포 뒤에 바꿀 수 없다.
 - 14장에서 정한 비상 인출의 세부: 취소는 서명자 둘, 무효가 되는 일은 없음, 실행은 누구나, 열린 기간 7일.
+- 17장에서 하지 않은 것 둘. 새 서명자가 변경 번호에 서명해 서명할 수 있음을 보인 뒤에만 자리를 주는 것(`main`의 시험 줄을 바꿔야 한다), 그리고 거절된 환불을 지갑이 서명한 다른 주소나 금고로 보내는 길(거래 금지 목록의 동결을 피하는 길이 될 수 있다).
 - 서명자 둘이 샜을 때 정직한 정지 키와 셋째 서명자에게 돈을 금고로 보내는 길을 줄지. 지금은 없다(9장). 주면 그 둘이 함께 샜을 때 서비스를 멈출 수 있게 된다.
 
 ## 13. 확인하지 않은 것
@@ -305,7 +309,8 @@ sequenceDiagram
 - Circle USDC의 서명 도메인(이름, 버전)과 거래 금지 목록의 동작.
 - 서버를 멈추며 하는 두 체인 종단 시험. 계약 시험은 한 EVM에서 체인 번호를 바꿔 가며 했다.
 - 금고 주소가 출발 체인에서 USDC를, StableNet에서 원화 자산을 받을 수 있는지. 금고가 거래 금지 목록에 오르면 인출과 비상 인출이 실패하고 돈은 계약에 남는다.
-- spender로 쓸 계약. 아직 없다. 코드 해시 비교는 `vm.etch`로 코드를 바꿔 가며 시험했고, 자기 파괴 뒤 같은 주소에 다시 배포하는 경우는 체인에서 시험하지 않았다. 적용된 뒤에 코드가 바뀌는 것은 계약이 보지 못한다.
+- spender로 쓸 계약. 아직 없다. 코드 해시 비교는 `vm.etch`로, 한 거래 안의 자기 파괴와 CREATE2 재배포는 `FOUNDRY_ISOLATE=true`와 로컬 anvil의 실제 거래로 시험했다(2026-11-30, 17장). 공개 체인에서는 하지 않았다.
+- Circle USDC의 거래 금지 목록이 실제로 어떻게 거절하는지. `refundToCredit`은 되돌리기와 거짓 답을 거절로 본다. 시험은 `vm.mockCallRevert`와 시험용 `BlockListDollar`로 했다.
 - 비상 인출을 실제 체인의 블록 시각과 가스 한도로 실행하는 것. 한 거래에 넣을 수 있는 입금 수를 재지 않았다.
 
 ## 14. 비상 인출 (2026-11-27 결정)
@@ -373,6 +378,9 @@ sequenceDiagram
 | 입금 계약 | **(새로)** `emergencyExit(bytes32[] ids)` | 누구나, 비상 인출이 열려 있는 동안 |
 | 풀 | `pay`, `pausePays`, `unpausePays`, `lowerLimits`, `raiseLimits`, `addOrigin`, `removeOrigin`, `withdraw`, `returnToken` | 5장, 7장 |
 | 풀 | **(새로)** `emergencyExit()` | 누구나, 비상 인출이 열려 있는 동안 |
+| 입금 계약 | **(새로, 2026-11-30)** `refundToCredit(id)`, `withdrawCredit(payer)` | 누구나. 돈은 입금한 지갑으로만 간다(17장) |
+| 입금 계약, 읽기 | **(새로, 2026-11-30)** `creditOf(payer)`, `totalCredited()`, `spenderCodeHash()` | |
+| 풀 | **(새로, 2026-11-30)** `pausePaysBySigners(until, signatures[2])` | 누구나. 서명자 둘의 서명 |
 
 ### 이벤트
 
@@ -386,6 +394,7 @@ sequenceDiagram
 | **(새로)** `EmergencyExitProposed(round, readyAt, lapsesAt)`, `EmergencyExitCancelled(round)`, `EmergencyExitTaken(id indexed, treasury indexed, amount)` | 14장 |
 | 입금 계약: `Deposited`, `Completed`, `Contested`, `ContestAnswered`, `CompletionRejected`, `Refunded`, `Spent`, `StrayReturned`, `DepositsPausedSet`, `LimitChanged`, `SpenderChanged` | 바뀌지 않았다 |
 | 풀: `Paid`, `OriginSet`, `LimitsChanged`, `PaysPausedSet`, `Withdrawn`, `TokenReturned`, `CoinReceived` | 바뀌지 않았다 |
+| **(새로, 2026-11-30)** 입금 계약: `RefundCredited(id indexed, payer indexed, amount, reason)`, `CreditWithdrawn(payer indexed, amount)` | 거절된 환불이 지갑 앞으로 적혔다, 적힌 돈이 지갑으로 갔다. `refundToCredit`이 지갑으로 보내는 데 성공하면 `Refunded`가 나온다 |
 
 정지 키 교체가 적용되거나 서명자가 바뀌어 제안이 무효가 될 때는 제안마다 이벤트가 나오지 않는다. 서버는 `KeyChanged(3, …)`, `SignerChanged`, `KeyChanged(…, 0)`, `PauserReplacementsVoided`를 보고 회차를 다시 읽거나 `proposalStatus(action)`을 부른다.
 
@@ -404,6 +413,7 @@ sequenceDiagram
 | `refund` | `keccak256(abi.encode(입금 번호, StableNet 블록 해시))` | 입금의 회차 | 둘 | 입금 계약 |
 | `returnStray` | `keccak256(abi.encode(token, to, amount, txHash, logIndex))` | 0 | 둘 | 입금 계약 |
 | `unpauseDeposits`, `unpausePays` | 0 | `pauseRound()` | 둘 | 각각 |
+| **(새로, 2026-11-30)** `pausePaysBySigners` | 0 | `pauseRound()` | 둘 | 풀 |
 
 ### `arguments` 만들기
 
@@ -445,7 +455,8 @@ sequenceDiagram
 | 서명자 셋이 `voidPauserReplacements`와 `cancel` 서명을 24시간 안에 만들 수 있다. 정지 키가 `cancelProposal`을 24시간 안에 보낼 수 있다 | `ChangeProposed`를 보고 24시간 안에 취소하지 못하면 그 변경은 적용된다(9장) |
 | 정지 키 교체가 대기하는 동안 서명자 교체를 대기에 두지 않는다. 둘 다 바꿔야 하면 정지 키 교체를 적용한 뒤에 서명자 교체를 제안한다 | 서명자 교체는 24시간 뒤 누구나 적용할 수 있고, 적용되면 `pauserRound`가 늘어 대기 중인 정지 키 교체가 모두 무효가 된다(5장). 샌 정지 키가 그 적용 거래를 먼저 보내면 자기 교체를 다시 24시간 미룬다 |
 | `ChangeProposed`, `EmergencyExitProposed`, `KeyChanged`, `SignerChanged`에 경보를 건다 | 비상 인출은 7일 전에 보이고, 원치 않으면 서명자 둘이 취소한다 |
-| spender를 정할 때: 그 계약이 프록시가 아니고, 위임 호출과 자기 파괴가 없고, 제안에 넣은 코드 해시가 읽은 코드의 것이다 | 계약은 해시만 비교한다(8장) |
+| spender를 정할 때: 그 계약이 프록시가 아니고, 위임 호출과 자기 파괴가 없고, 제안에 넣은 코드 해시가 읽은 코드의 것이다. 그 주소를 만든 계정이 누구나 부를 수 있는 CREATE2 팩토리가 아니고, 생성자가 저장소를 채우지 않는다 | 계약은 해시만 비교한다(8장). 같은 코드를 같은 주소에 다시 놓으며 저장소를 다르게 채우면 해시는 같다(17장) |
+| 서명자 주소는 그 키로 실제 서명해 본 주소다. 배포 전에, 그리고 `setSigner`를 제안하기 전에 그 키로 아무 메시지에 서명해 주소를 되찾아 본다 | 계약은 계약 주소만 거절한다. 오타 난 주소나 키를 잃은 주소가 둘이면 서명자 둘의 일이 영원히 막힌다(17장) |
 
 ## 17. 넷째 감사의 결함 수정 (2026-11-30)
 
@@ -533,3 +544,10 @@ sequenceDiagram
 | 계약 주소에 서명자 자리 둘 | 표에 없었다. 서명자 둘의 일 전부가 영원히 막힌다 | 계약 주소는 들어가지 못한다. 키 없는 EOA 주소 둘은 여전히 같다 |
 
 어느 줄도 나빠지지 않았다.
+
+### 시험
+
+- `test/ChargeAuditFixes.t.sol`: 감사 시험 다섯을 옮겨 이제 막히거나 빠져나가는지 본다. 새 길마다 거절되는 경우를 함께 본다. 거절된 환불은 `testAnUnansweredContestOfABlockedWalletIsClosedAndKeptForIt`, `testKeptMoneyLeavesOnlyToItsWallet`, `testWhereTheTokenPaysItIsTheSelfRefund`, `testRunningOutOfGasIsNoRefusal` 등 일곱, spender는 `testOnlyTheReviewedCodeSpends`, `testTheSpendersCodeIsCheckedAtEverySpend`, 두 주소 토큰은 `testASecondAddressOfTheTokenTakesNoDepositMoney`, 서명자 자리는 `testAContractIsNeverASigner`, `testADeploymentWithAContractSignerFails`, 지급 정지는 `testTwoSignersStopTheLeakedHotKeysAtOnce`, `testAPauseBySignersIsTwoSignersOnceAndOnlyAPause`, 금고는 `testTheTreasuryIsNeverTheToken`이다.
+- `test/ChargeFixesInvariant.t.sol`: 기존 불변식의 처리기를 그대로 물려받고 거래 금지와 해제, 거절된 환불과 그 인출, 서명자 둘의 지급 정지, 계약을 서명자로 넣으려는 시도를 더했다. 입금된 USDC가 보낸 환불, 적힌 환불, 쓴 돈, 금고, 남은 입금 중 정확히 한 곳에 있는지, 적힌 돈이 지갑 말고는 나가지 않는지, 서명자 둘이 언제나 지급을 멈출 수 있는지, 서명자 자리에 계약이 없는지 본다.
+- 시험용 토큰 `BlockListDollar`, `TwoDoorDollar`와 spender 대역은 `test/ChargeStandIns.sol`에 있고 배포하지 않는다.
+- `main`에 있던 시험 파일은 한 줄도 바꾸지 않았다. 가스 스냅숏(`.gas-snapshot`)은 충전 계약을 부르는 줄의 값이 바뀌어 다시 만들었다.
