@@ -23,8 +23,8 @@ import (
 
 const (
 	v1ABIHash     = "05bbfd86dc59243e5456ce494036f33870e319d66aa96a91ee82e7054670ca4d"
-	v2ABIHash     = "06f5bad7c462de2835bb3054583d7d962b179424bd67e411360313d47da02814"
-	escrowABIHash = "e326762a55880c673cec09249bab8a76725183e812f3b3709dec2b92bd936c29"
+	v2ABIHash     = "ea47b8b9bcae1b18bc2a312e6cc010f3d88c0c605f03263b749a93c7d11d9663"
+	escrowABIHash = "88b08ff35ad47a4c63427d8e5c477aacd1ef7dc65ae17b1a07bd059be997a136"
 )
 
 var ErrUnknownABI = errors.New("unapproved settlement ABI")

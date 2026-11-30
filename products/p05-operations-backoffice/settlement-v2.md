@@ -51,10 +51,10 @@ A branch pays either through SettlementV2 or through OrderEscrow ([wire agreemen
 // P05_COMMERCE_PROFILES
 {"<branch uuid>": {"chainId": 8283, "contract": "0x<OrderEscrow>", "asset": "0x<TestUSDC3009>", "beneficiary": "0x<payout>",
   "signer": "0x<quote key>", "merchantId": "<64 hex>", "keyVersion": 1, "beneficiaryVersion": 1,
-  "abiSha256": "e326762a55880c673cec09249bab8a76725183e812f3b3709dec2b92bd936c29"}}
+  "abiSha256": "88b08ff35ad47a4c63427d8e5c477aacd1ef7dc65ae17b1a07bd059be997a136"}}
 // P05_SETTLEMENT_TARGETS (refundSigner and refundKeyVersion are not used by an escrow branch)
 {"<branch uuid>": {"streamId": "<uuid>", "manifestSha256": "<64 hex>", "contract": "0x<OrderEscrow>", "codeHash": "0x<64 hex>",
-  "asset": "0x<TestUSDC3009>", "abiSha256": "e326762a55880c673cec09249bab8a76725183e812f3b3709dec2b92bd936c29"}}
+  "asset": "0x<TestUSDC3009>", "abiSha256": "88b08ff35ad47a4c63427d8e5c477aacd1ef7dc65ae17b1a07bd059be997a136"}}
 ```
 
 - **Before switching a branch**: register the merchant with `OrderEscrow.configureMerchant` and call the token's `setTrustedSender(escrow, true)`.

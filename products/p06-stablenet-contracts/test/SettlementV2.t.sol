@@ -160,6 +160,8 @@ contract SettlementV2Test is Test {
     }
 
     function testRefundRequiresSeparateSignerAndHasIndependentReserve() public {
+        settlement.scheduleRefundSignerRotation(MERCHANT, vm.addr(123));
+        vm.warp(block.timestamp + 24 hours);
         Types.MerchantQuote memory q = _quote(address(asset), 1, 1);
         _pay(settlement, q, MERCHANT_KEY, PAYER_KEY);
         Types.RefundAuthorization memory a = _refund(q, 10, 1);
@@ -231,6 +233,8 @@ contract SettlementV2Test is Test {
     }
 
     function testCutoverPreservesOnlySnapshottedDigestsAndEmergencyRevocationWins() public {
+        settlement.scheduleMerchantRotation(MERCHANT, vm.addr(NEXT_MERCHANT_KEY), makeAddr("next-beneficiary"));
+        vm.warp(block.timestamp + 24 hours);
         Types.MerchantQuote memory before = _quote(address(asset), 1, 1);
         Types.MerchantQuote memory revoked = _quote(address(asset), 2, 2);
         Types.MerchantQuote memory backdated = _quote(address(asset), 3, 3);
@@ -259,6 +263,8 @@ contract SettlementV2Test is Test {
     }
 
     function testCutoverSameSecondAcceptsOnlyFrozenOriginalQuote() public {
+        settlement.scheduleMerchantRotation(MERCHANT, vm.addr(MERCHANT_KEY), makeAddr("same-second-beneficiary"));
+        vm.warp(block.timestamp + 24 hours);
         Types.MerchantQuote memory original = _quote(address(asset), 1, 1);
         Types.MerchantQuote memory backdated = _quote(address(asset), 2, 2);
         bytes32[] memory snapshot = new bytes32[](1);
@@ -274,6 +280,8 @@ contract SettlementV2Test is Test {
     }
 
     function testCutoverDoesNotExtendQuoteExpiryOrPermitFutureIssuedOldVersion() public {
+        settlement.scheduleMerchantRotation(MERCHANT, vm.addr(MERCHANT_KEY), makeAddr("new-beneficiary"));
+        vm.warp(block.timestamp + 24 hours);
         Types.MerchantQuote memory expired = _quote(address(asset), 1, 1);
         Types.MerchantQuote memory future = _quote(address(asset), 2, 2);
         future.issuedAt += 2;
