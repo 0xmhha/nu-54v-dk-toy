@@ -51,10 +51,10 @@ A branch pays either through SettlementV2 or through OrderEscrow ([wire agreemen
 // P05_COMMERCE_PROFILES
 {"<branch uuid>": {"chainId": 8283, "contract": "0x<OrderEscrow>", "asset": "0x<TestUSDC3009>", "beneficiary": "0x<payout>",
   "signer": "0x<quote key>", "merchantId": "<64 hex>", "keyVersion": 1, "beneficiaryVersion": 1,
-  "abiSha256": "88b08ff35ad47a4c63427d8e5c477aacd1ef7dc65ae17b1a07bd059be997a136"}}
+  "abiSha256": "c95220fae839dc158283eefeffc94b3da4e50c7f00b87357e7f32fbe448b93b5"}}
 // P05_SETTLEMENT_TARGETS (refundSigner and refundKeyVersion are not used by an escrow branch)
 {"<branch uuid>": {"streamId": "<uuid>", "manifestSha256": "<64 hex>", "contract": "0x<OrderEscrow>", "codeHash": "0x<64 hex>",
-  "asset": "0x<TestUSDC3009>", "abiSha256": "88b08ff35ad47a4c63427d8e5c477aacd1ef7dc65ae17b1a07bd059be997a136"}}
+  "asset": "0x<TestUSDC3009>", "abiSha256": "c95220fae839dc158283eefeffc94b3da4e50c7f00b87357e7f32fbe448b93b5"}}
 ```
 
 - **Before switching a branch**: register the merchant with `OrderEscrow.configureMerchant` and call the token's `setTrustedSender(escrow, true)` (`script/DeployOrderEscrow.s.sol` does both when it holds the keys). A later change of that merchant is `scheduleMerchantConfiguration` first and the same `configureMerchant` a day later; until then the store's current signer can cancel it.
