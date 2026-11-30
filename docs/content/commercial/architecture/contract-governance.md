@@ -322,6 +322,20 @@ P05의 감시 작업은 `ChangeScheduled`를 읽는다. 관리 쪽 기록(`ledge
 
 가맹점 등록은 스크립트가 하지 않는다. 관리 주소가 다중 서명 지갑이기 때문이다. 스크립트는 보낼 calldata만 출력한다.
 
+### 배포 전에 스크립트가 거절하는 것(2026-11-30, Anvil 재시험 뒤)
+
+`61bf992`를 Anvil에서 다시 시험했더니 다섯 가지 잘못된 입력이 통과했다. 스크립트가 이제 각각을 배포 전에 거절한다. 절차는 [`script/README.md`](../../../../products/p06-stablenet-contracts/script/README.md)의 "배포 순서"에 있다.
+
+| 통과했던 것 | 이제 하는 일 |
+|---|---|
+| 중계자를 행위보다 먼저 등록해, 중계자의 대납 호출 하나가 설정 기간을 반쯤에서 닫았다(4건 중 2건 뒤) | 출력하는 설정 거래가 행위 → 중계자 → `endSetup()` 순서다. 다중 서명은 이 순서로, 묶을 수 있으면 한 거래로 보낸다. 첫 중계자 등록과 `endSetup()` 사이에 중계자가 설정을 닫는 틈은 남지만, 그때 행위는 모두 들어가 있다 |
+| 다른 계약의 자리와 겹치는 주소(escrow governor = SettlementV2 governor, 스폰서 소유자 = SettlementV2 governor, 중계자 = 달러 토큰 owner, 원화 토큰 owner = tKRWC owner, 달러 토큰 owner = 배포 계정) | 앞 단계 계약을 주소로 받아(`NU54_SYSTEM_*`) 그 자리를 체인에서 읽고, 새 자리와 겹치면 멈춘다. 허용하는 겹침은 한 운영자의 escrow끼리 governor와 arbiter를 같이 쓰는 것뿐이다. 시험 토큰 스크립트는 보내는 계정이 owner이면 멈춘다 |
+| 코드만 있고 아무 거래도 보낼 수 없는 계약을 governor로 받았다 | 자리 확인. 배포자가 `SeatCheck`(`src/governance/SeatCheck.sol`)를 먼저 배포하고, 자리를 맡을 지갑마다 그 지갑에서 `confirm()`을 보낸다. 스크립트는 `confirmed(seat)`가 거짓이면 멈춘다. 특정 지갑 제품에 기대지 않는다. **지갑의 정족수는 확인하지 않는다(서명자 하나인 지갑도 통과한다).** 확인하는 것은 "이 자리가 거래를 보내는 것이 관찰됐다"뿐이다 |
+| 다른 사람이 배포한 같은 코드의 TestUSDC3009를 SettlementV2 자산으로 받았다 | 자산의 owner가 `NU54_USDC_OWNER`이고 `NU54_SYSTEM_TOKENS`에 든 토큰이어야 한다. escrow의 달러 토큰은 owner를 배포 전에 확인하고, SettlementV2의 자산과 같아야 한다 |
+| 충전 풀 단계가 운영자의 두 입력(자기 키와 `NU54_CHARGE_DEPOSIT_KEYS`)을 비교해, 같은 틀린 견적 키를 두 곳에 넣으면 통과했다 | 입금 단계가 입금 계약을 체인에서 다시 읽어 `deployments/charge-deposit.json`에 쓴다. 풀 단계는 입금 계약 주소·체인·풀 주소를 이 파일에서 읽고, 키·금고·환율·최소 금액·풀 배포 계정과 nonce·원화 자산이 다르면 멈춘다. 사람이 다시 입력하는 값이 없다 |
+
+`NU54_ALLOW_KEY_SEATS=true`(로컬·시험 실행)는 키 자리를 받고, 자리 확인을 하지 않고, 앞 단계 계약을 생략하게 하고, 배포 계정이 다른 계약의 자리를 갖는 것을 허용한다. 공개 시험망 배포에는 주지 않는다.
+
 ---
 
 ## 14. 2단계 시험 계획
@@ -384,4 +398,4 @@ P05의 감시 작업은 `ChangeScheduled`를 읽는다. 관리 쪽 기록(`ledge
 | GasSponsor 설정 확인 | `opsd`는 설정 기간이 열린 GasSponsor를 쓰는 지점을 켜지 않고, 소유자가 `endSetup()`을 불러야 한다고 기록한다(`CheckSponsor`) | 소유자 결정 2A |
 | 배포 스크립트 | `DeploySettlementV2`, `DeployOrderEscrow`(TestKRW3009, 신뢰 등록, 가맹점 등록 포함), `DeployCharge`(체인 번호로 입금 계약 또는 풀, 풀은 입금 계약의 키 목록과 같아야 한다), `DeployGasSponsor`(생성자에서 소유자 다중 서명, 설정은 소유자의 거래로 출력하거나 키 소유자가 보냄, 배포 계정은 어느 순간에도 자리가 없다), `DeployTestTokens`(토큰마다 owner). 공통 입력 검사는 `script/DeployChecks.sol`. 시험은 `test/DeployScripts.t.sol` | 13장, 독립 Anvil 검증의 지적 |
 
-남은 것: `DeployGasSponsor`의 소유자 자리에는 아직 "코드가 있는 주소" 검사를 하지 않는다. 기존 시험 `GasSponsor.t.sol:263-282`가 키 소유자로 스크립트를 돌리기 때문이고, 검사를 켜려면 그 시험에 `NU54_ALLOW_KEY_SEATS`를 주는 한 줄이 필요하다. 매장이 직접 가진 취소 주소는 다음 단계다(12장 결정 2). OrderEscrow 가맹점의 예약은 아직 감시하지 않는다(P05 전환 작업이 SettlementV2 지점만 다룬다).
+남은 것: `DeployGasSponsor`의 소유자 자리도 다른 자리와 같은 검사(코드가 있고 `SeatCheck`에 확인한 지갑)를 한다. 기존 시험 `GasSponsor.t.sol:263-282`는 `NU54_ALLOW_KEY_SEATS`를 주고 키 소유자로 돌린다. 배포 전 검사는 13장 끝에 있다. 매장이 직접 가진 취소 주소는 다음 단계다(12장 결정 2). OrderEscrow 가맹점의 예약은 아직 감시하지 않는다(P05 전환 작업이 SettlementV2 지점만 다룬다).

@@ -10,8 +10,19 @@ import {TestUSDC3009} from "../src/test-token/TestUSDC3009.sol";
 ///   NU54_USDC_OWNER  the owner of tUSDC
 ///   NU54_USDT_OWNER  the owner of tUSDT
 ///   NU54_KRWC_OWNER  the owner of tKRWC
-/// Refuses every chain that is not a test network of this product or the local sandbox, and reads the owners back.
+/// Refuses every chain that is not a test network of this product or the local sandbox, refuses an owner that is the
+/// broadcasting account, and reads the owners back.
 contract DeployTestTokens is Script {
+    function refuseDeployerAsOwner(address broadcaster, address usdcOwner, address usdtOwner, address krwcOwner)
+        public
+        pure
+    {
+        require(
+            broadcaster != usdcOwner && broadcaster != usdtOwner && broadcaster != krwcOwner,
+            "a token owner is the deploying account"
+        );
+    }
+
     function run() external returns (TestUSDC3009 usdc, TestToken3009 usdt, TestToken3009 krwc) {
         require(
             block.chainid == 8283 || block.chainid == 11155111 || block.chainid == 84532 || block.chainid == 31337,
@@ -22,6 +33,9 @@ contract DeployTestTokens is Script {
         address krwcOwner = vm.envAddress("NU54_KRWC_OWNER");
         require(usdcOwner != usdtOwner && usdcOwner != krwcOwner && usdtOwner != krwcOwner, "token owners overlap");
         vm.startBroadcast();
+        // The deploying account mints nothing: it is never a token's owner.
+        (, address broadcaster,) = vm.readCallers();
+        refuseDeployerAsOwner(broadcaster, usdcOwner, usdtOwner, krwcOwner);
         usdc = new TestUSDC3009(usdcOwner); // the one OrderEscrow and the board already know
         usdt = new TestToken3009(usdtOwner, "NU54 Test USDT", "tUSDT", 6);
         krwc = new TestToken3009(krwcOwner, "NU54 Test KRWC", "tKRWC", 18);
