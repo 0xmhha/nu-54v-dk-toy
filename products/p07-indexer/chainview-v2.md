@@ -46,7 +46,7 @@ For local verification, set `P07_CHAINVIEW_TEST_URL` to a disposable migrated Po
 
 ## OrderEscrow profile
 
-Profile version 3 pins the OrderEscrow ABI digest `c95220fa…`. It runs through the same `indexer chainview` command, generation lease, receipt-root checks, finality, reorganization, hold, signed approval and replay as versions 1 and 2. Migration 017 adds the order columns to `observed_event`; there is no second event store. The operations server reads the confirmed facts with `chainview.escrow_receipt(stream_id, merchant, order)` as specified in the [shared wire contract](../../docs/content/commercial/architecture/spending-wallet-wire.md), under the existing `receipt_scope` grant and the `nu54_p07_reconcile` role. `reconciliation_ready` and `reconciliation_absence` are used unchanged.
+Profile version 3 pins the OrderEscrow ABI digest `59373002…`. It runs through the same `indexer chainview` command, generation lease, receipt-root checks, finality, reorganization, hold, signed approval and replay as versions 1 and 2. Migration 017 adds the order columns to `observed_event`; there is no second event store. The operations server reads the confirmed facts with `chainview.escrow_receipt(stream_id, merchant, order)` as specified in the [shared wire contract](../../docs/content/commercial/architecture/spending-wallet-wire.md), under the existing `receipt_scope` grant and the `nu54_p07_reconcile` role. `reconciliation_ready` and `reconciliation_absence` are used unchanged.
 
 | Event | Fact | Carries |
 |---|---|---|
