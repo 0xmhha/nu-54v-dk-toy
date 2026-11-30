@@ -101,8 +101,8 @@ export function orderBoardRequest(confirmer: string, signedQuote: Uint8Array): U
 
 export type OrderBuyerAction = "receipt" | "dispute" | "withdraw";
 export const orderActionTypes = {
-  delivered: "OrderDelivered(bytes32 merchantId,bytes32 orderId)",
-  cancel: "OrderCancel(bytes32 merchantId,bytes32 orderId)",
+  delivered: "OrderDelivered(bytes32 merchantId,bytes32 orderId,uint8 state)",
+  cancel: "OrderCancel(bytes32 merchantId,bytes32 orderId,uint8 state)",
   receipt: "OrderReceipt(bytes32 merchantId,bytes32 orderId,uint64 claimableAt)",
   dispute: "OrderDispute(bytes32 merchantId,bytes32 orderId,uint64 claimableAt)",
   withdraw: "OrderDisputeWithdraw(bytes32 merchantId,bytes32 orderId,uint64 claimableAt)",
@@ -117,11 +117,20 @@ function actionDigest(type: string, escrow: string, merchantId: string, orderKey
   return keccak_256(concat(Uint8Array.of(0x19, 0x01), domain, keccak_256(concat(...fields))));
 }
 
+/** The order states the store acts in, as the contract numbers them. */
+export const orderStates = { locked: 1, delivered: 2, disputed: 3 } as const;
+export type OrderStoreState = (typeof orderStates)[keyof typeof orderStates];
+
+/** The store's signature names the order state, Locked unless given, so it is good only while the order is in it. */
 export function orderMerchantDigest(
   action: "delivered" | "cancel",
-  order: { escrow: string; merchantId: string; orderKey: string }
+  order: { escrow: string; merchantId: string; orderKey: string; state?: OrderStoreState }
 ): Uint8Array {
-  return actionDigest(orderActionTypes[action], order.escrow, order.merchantId, order.orderKey);
+  const state = order.state ?? orderStates.locked;
+  if ((action === "delivered" && state !== orderStates.locked) || state < orderStates.locked || state > orderStates.disputed) {
+    throw new Error("ORDER_STATE");
+  }
+  return actionDigest(orderActionTypes[action], order.escrow, order.merchantId, order.orderKey, BigInt(state));
 }
 
 /** `claimableAt` names the delivery this answers, so nothing signed earlier can be reused. */

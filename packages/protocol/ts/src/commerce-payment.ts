@@ -54,14 +54,14 @@ export type CommercePaymentProfile = {
   rpc?: string;
 };
 // packages/contracts-abi/abi/manifest.json; test/order-escrow.test.ts keeps these in sync.
-export const settlementAbiSha256 = "ea47b8b9bcae1b18bc2a312e6cc010f3d88c0c605f03263b749a93c7d11d9663";
-export const orderEscrowAbiSha256 = "88b08ff35ad47a4c63427d8e5c477aacd1ef7dc65ae17b1a07bd059be997a136";
+export const settlementAbiSha256 = "c1d469235afb4c231347d070e3c501b5d9cd5a5193477cf69d623a2f0dbe4dca";
+export const orderEscrowAbiSha256 = "c95220fae839dc158283eefeffc94b3da4e50c7f00b87357e7f32fbe448b93b5";
 
 /**
  * The same order contract at a store that names its own token. Apps from before this field would show such a store's
  * prices as dollars, so it has a value they refuse: the SHA-256 of "NU54 named payment token\n" and the contract's hash.
  */
-export const namedTokenAbiSha256 = "86151f6a1a5bb8715bf13a3a0f2de31fbc4f13c36a525191076d4949f62b0b14";
+export const namedTokenAbiSha256 = "50d00534457142a03ed5a13da8c5dad776fc24e4159d78045c9c65945f3abe31";
 
 /** A store uses one contract; the signed quote alone cannot tell the two apart. */
 export function paysThroughEscrow(profile: Pick<CommercePaymentProfile, "abiSha256">): boolean {
