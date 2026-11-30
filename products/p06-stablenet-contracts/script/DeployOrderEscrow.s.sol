@@ -1,10 +1,11 @@
 // SPDX-License-Identifier: MIT
 pragma solidity ^0.8.30;
 
-import {Script, console2} from "forge-std/Script.sol";
+import {console2} from "forge-std/Script.sol";
 import {OrderEscrow} from "../src/OrderEscrow.sol";
 import {TestKRW3009} from "../src/test-token/TestKRW3009.sol";
 import {TestUSDC3009} from "../src/test-token/TestUSDC3009.sol";
+import {DeployChecks} from "./DeployChecks.sol";
 
 /// Deploys the order escrows on the StableNet test network: one for the dollar test token and, when
 /// NU54_KRW_OWNER is set, a new TestKRW3009 and one escrow for it. Then reads every role back.
@@ -19,7 +20,10 @@ import {TestUSDC3009} from "../src/test-token/TestUSDC3009.sol";
 ///                          optional: registers one new merchant on each escrow, sent by the governor. Only
 ///                          possible while the governor is a key this run can sign with; for a multisig
 ///                          leave it out and send `configureMerchant` from the multisig.
-contract DeployOrderEscrow is Script {
+///   NU54_ALLOW_KEY_SEATS   optional, local and test runs only: accept keys as the governor and the arbiter
+/// The dollar token must take signed receipts (`receiveWithAuthorization`), and no address holds two seats: governor,
+/// arbiter, the deployer and the two token owners are five different accounts.
+contract DeployOrderEscrow is DeployChecks {
     struct Merchant {
         bytes32 id;
         address signer;
@@ -36,6 +40,7 @@ contract DeployOrderEscrow is Script {
         address usdcOwner; // zero: do not trust the escrow in the token
         address krwOwner; // zero: no won token and escrow
         Merchant merchant; // id zero: no merchant
+        bool allowKeySeats;
     }
 
     struct Deployed {
@@ -61,7 +66,8 @@ contract DeployOrderEscrow is Script {
                 usdc: vm.envAddress("NU54_ESCROW_USDC"),
                 usdcOwner: vm.envOr("NU54_USDC_OWNER", address(0)),
                 krwOwner: vm.envOr("NU54_KRW_OWNER", address(0)),
-                merchant: merchant
+                merchant: merchant,
+                allowKeySeats: vm.envOr("NU54_ALLOW_KEY_SEATS", false)
             })
         );
     }
@@ -77,6 +83,18 @@ contract DeployOrderEscrow is Script {
             "token owners overlap"
         );
         require(input.usdc.code.length != 0, "the dollar token has no code");
+        _seat(input.governor, input.allowKeySeats, "governor");
+        _seat(input.arbiter, input.allowKeySeats, "arbiter");
+        // The escrow pulls each order with the wallet's signed receipt.
+        require(
+            _answers(input.usdc, abi.encodeWithSignature("RECEIVE_WITH_AUTHORIZATION_TYPEHASH()"))
+                && _answers(input.usdc, abi.encodeWithSignature("DOMAIN_SEPARATOR()")),
+            "the dollar token does not take signed receipts"
+        );
+        address[] memory seats = new address[](5);
+        (seats[0], seats[1], seats[2], seats[3], seats[4]) =
+        (deployer, input.governor, input.arbiter, _ownerOf(input.usdc), input.krwOwner);
+        _distinct(seats);
 
         vm.startBroadcast(deployer);
         out.usd = new OrderEscrow(input.usdc, input.governor, input.arbiter);

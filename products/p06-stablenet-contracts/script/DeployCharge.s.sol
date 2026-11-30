@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: MIT
 pragma solidity ^0.8.30;
 
-import {Script, console2} from "forge-std/Script.sol";
+import {console2} from "forge-std/Script.sol";
+import {DeployChecks} from "./DeployChecks.sol";
 import {ChargeDeposit} from "../src/charge/ChargeDeposit.sol";
 import {ChargeGovernance} from "../src/charge/ChargeGovernance.sol";
 import {FixedRateProvider} from "../src/charge/FixedRateProvider.sol";
@@ -31,8 +32,10 @@ import {WonPool} from "../src/charge/WonPool.sol";
 ///   StableNet: NU54_CHARGE_ASSET, NU54_CHARGE_ASSET_DECIMALS, NU54_CHARGE_ASSET_IS_COIN, NU54_CHARGE_LIMITS (five
 ///     comma-separated: per payout, per account a day, all a day, fast per payout, fast a day),
 ///     NU54_CHARGE_ORIGIN_CHAIN, NU54_CHARGE_DEPOSIT (step 1's address), NU54_CHARGE_EXPECTED_POOL (step 1's log),
-///     NU54_CHARGE_RATE_NAME (optional: also deploys the FixedRateProvider the quote server reads)
-contract DeployCharge is Script {
+///     NU54_CHARGE_RATE_NAME (optional: also deploys the FixedRateProvider the quote server reads),
+///     NU54_CHARGE_DEPOSIT_KEYS (step 1's log: the deposit contract's quoter, witness, pauser and three signers,
+///     comma-separated; the pool refuses other keys)
+contract DeployCharge is DeployChecks {
     uint256 internal constant STABLENET = 8283;
 
     struct Shared {
@@ -85,8 +88,14 @@ contract DeployCharge is Script {
             limits: WonPool.Limits(limits[0], limits[1], limits[2], limits[3], limits[4]),
             origin: WonPool.Origin(vm.envUint("NU54_CHARGE_ORIGIN_CHAIN"), vm.envAddress("NU54_CHARGE_DEPOSIT"))
         });
+        address[] memory keys = vm.envAddress("NU54_CHARGE_DEPOSIT_KEYS", ",");
+        require(keys.length == 6, "six deposit keys");
         return deployPool(
-            shared, config, vm.envAddress("NU54_CHARGE_EXPECTED_POOL"), vm.envOr("NU54_CHARGE_RATE_NAME", string(""))
+            shared,
+            config,
+            vm.envAddress("NU54_CHARGE_EXPECTED_POOL"),
+            vm.envOr("NU54_CHARGE_RATE_NAME", string("")),
+            [keys[0], keys[1], keys[2], keys[3], keys[4], keys[5]]
         );
     }
 
@@ -100,6 +109,12 @@ contract DeployCharge is Script {
     {
         require(block.chainid != STABLENET, "the deposit contract lives on the source chain");
         _checkRoles(shared);
+        // The deposit pulls USDC with the wallet's signed receipt.
+        require(uint256(_word(config.usdc, abi.encodeWithSignature("decimals()"))) == 6, "the USDC is not 6 decimals");
+        require(
+            _answers(config.usdc, abi.encodeWithSignature("RECEIVE_WITH_AUTHORIZATION_TYPEHASH()")),
+            "the USDC does not take signed receipts"
+        );
         vm.startBroadcast(shared.deployer);
         deposit = new ChargeDeposit(shared.keys, config);
         vm.stopBroadcast();
@@ -110,14 +125,30 @@ contract DeployCharge is Script {
         console2.log(
             "pool it pays through (run this script on StableNet with this nonce)", config.pool, shared.poolNonce
         );
+        ChargeGovernance.Keys memory k = shared.keys;
+        console2.log("NU54_CHARGE_DEPOSIT_KEYS for the pool run, in this order:");
+        console2.log(k.quoter, k.witness, k.pauser);
+        console2.log(k.signers[0], k.signers[1], k.signers[2]);
     }
 
-    function deployPool(Shared memory shared, WonPool.Config memory config, address expected, string memory rateName)
-        public
-        returns (WonPool pool, FixedRateProvider rates)
-    {
+    function deployPool(
+        Shared memory shared,
+        WonPool.Config memory config,
+        address expected,
+        string memory rateName,
+        address[6] memory depositKeys
+    ) public returns (WonPool pool, FixedRateProvider rates) {
         require(block.chainid == STABLENET, "not the StableNet test network");
         _checkRoles(shared);
+        // The pool pays what the deposit contract accepted: one quoter on both chains, and the same keys that confirm,
+        // stop and sign. Only the relay and the treasury belong to the chain.
+        ChargeGovernance.Keys memory k = shared.keys;
+        require(depositKeys[0] == k.quoter, "the quoter differs from the deposit contract's");
+        require(
+            depositKeys[1] == k.witness && depositKeys[2] == k.pauser && depositKeys[3] == k.signers[0]
+                && depositKeys[4] == k.signers[1] && depositKeys[5] == k.signers[2],
+            "the keys differ from the deposit contract's"
+        );
         require(shared.deployer == shared.poolDeployer, "the pool deployer must broadcast");
         require(vm.getNonce(shared.deployer) == shared.poolNonce, "the pool nonce was used: deploy the deposit again");
         require(poolAddress(shared.deployer, shared.poolNonce) == expected, "not the pool the deposit names");

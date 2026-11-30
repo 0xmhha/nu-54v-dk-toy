@@ -52,13 +52,22 @@ keystore 파일과 Keychain 항목을 잃으면 그 계정의 WKRC와 역할을 
 |---|---|---|
 | `DeploySettlementV2.s.sol` | `deploy-stablenet` | `NU54_V2_GOVERNOR` 다중 서명 |
 | `DeployOrderEscrow.s.sol` | `deploy-stablenet`, 신뢰 등록에는 달러 토큰 owner | `NU54_ESCROW_GOVERNOR`, `NU54_ESCROW_ARBITER`는 서로 다른 다중 서명, `NU54_KRW_OWNER`는 원화 토큰 전용 owner |
-| `DeployGasSponsor.s.sol` | `deploy-stablenet`(`NU54_SPONSOR_DEPLOYER`) | `NU54_SPONSOR_OWNER` 다중 서명이 나중에 `acceptOwnership`으로 받는다. `NU54_SPONSOR_RELAY(S)`는 `sponsor-stablenet` |
+| `DeployGasSponsor.s.sol` | `deploy-stablenet`(실행의 송신자) | `NU54_SPONSOR_OWNER` 다중 서명이 생성자에서 바로 소유자다. `NU54_SPONSOR_RELAY(S)`는 `sponsor-stablenet` |
 | `DeployCharge.s.sol` | 출발 체인 `deploy-base`, StableNet `deploy-stablenet` | 일곱 키와 금고. 중계는 체인마다 `sponsor-base`, `sponsor-stablenet`. 견적 키는 두 체인에서 같은 주소 |
 
-- `DeployGasSponsor`는 설정 기간에 목록을 넣고 소유자를 지명한 뒤 설정 기간을 닫는다. 그 뒤로 중계자와 행위를 더하려면
-  `scheduleRelay`/`scheduleActions`를 보내고 24시간 뒤에 적용한다. `NU54_ORDER_ESCROWS`, `NU54_SPONSOR_RELAYS`에 쉼표로
-  여러 매장을 넣는다. 다중 서명이 받기 전까지 소유자 자리는 배포 계정에 있고, 그동안 배포 계정도 넓히는 변경은 24시간을
-  기다려야 한다.
+- 입력 검사: 관리·소유·중재 자리는 코드가 있는 주소(다중 서명 계약)여야 한다. 로컬·시험 실행만 `NU54_ALLOW_KEY_SEATS=true`로
+  키를 받는다(`DeployGasSponsor`의 소유자는 아직 이 검사를 하지 않는다. 아래). 토큰은 계약이 쓰는 함수를 답해야 한다:
+  SettlementV2는 6자리 tUSDC(`trustedSender`), 주문 escrow와 충전 입금 계약은 서명 수령(`receiveWithAuthorization`),
+  GasSponsor의 대상은 `LOCK_TYPEHASH`를 답하는 OrderEscrow다. 한 주소가 두 자리를 맡으면(관리자와 토큰 owner, 스폰서
+  소유자와 escrow의 관리자·중재자 등) 배포하지 않는다.
+- `DeployGasSponsor`는 배포 계정이 어느 순간에도 자리를 갖지 않게 한다. 생성자에 소유자 다중 서명을 넣고, 소유자와 배포
+  계정이 같으면 멈춘다. 설정(중계자 추가, 매장마다 행위와 토큰의 서명 이체, 마지막에 `endSetup()`)은 소유자의 거래다.
+  소유자가 다중 서명이면 스크립트가 받는 계약과 호출 데이터를 순서대로 출력하고, 사람이 그 순서로 다중 서명에서 보낸다.
+  마지막 `endSetup()`까지 보내야 서버가 그 스폰서를 쓴다. 소유자가 키인 로컬·시험 실행에서는 그 키로 이번 실행에서 보낸다.
+  그 뒤로 중계자와 행위를 더하려면 `scheduleRelay`/`scheduleActions`를 보내고 24시간 뒤에 적용한다.
+  `NU54_ORDER_ESCROWS`, `NU54_SPONSOR_RELAYS`에 쉼표로 여러 매장을 넣는다.
+- `DeployCharge`의 입금 단계는 풀 단계에 넘길 `NU54_CHARGE_DEPOSIT_KEYS`(견적·입금 확인·정지·서명자 셋)를 출력한다. 풀
+  단계는 그 목록과 자기 키가 다르면 멈춘다. 견적 키는 두 체인에서 같아야 한다.
 - `DeployCharge`는 체인 번호를 보고 할 일을 고른다. 출발 체인에서 입금 계약을 먼저 배포한다. 이때 풀 주소는
   `NU54_CHARGE_POOL_DEPLOYER`와 `NU54_CHARGE_POOL_NONCE`로 계산한다. 다음에 StableNet에서 풀을 배포한다. 배포 계정의
   nonce가 그 값이 아니거나 계산한 주소가 `NU54_CHARGE_EXPECTED_POOL`이 아니면 풀을 만들지 않고 멈춘다. 이때는 입금

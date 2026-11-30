@@ -11,11 +11,15 @@ import {OrderEscrow} from "../src/OrderEscrow.sol";
 import {SettlementV2} from "../src/SettlementV2.sol";
 import {TestChargeUSDC} from "../src/test-token/TestChargeUSDC.sol";
 import {TestKRW3009} from "../src/test-token/TestKRW3009.sol";
+import {TestToken3009} from "../src/test-token/TestToken3009.sol";
 import {TestUSDC3009} from "../src/test-token/TestUSDC3009.sol";
 import {DeployCharge} from "../script/DeployCharge.s.sol";
 import {DeployGasSponsor} from "../script/DeployGasSponsor.s.sol";
 import {DeployOrderEscrow} from "../script/DeployOrderEscrow.s.sol";
 import {DeploySettlementV2} from "../script/DeploySettlementV2.s.sol";
+
+/// Stands in for a multisig wallet: an address with code.
+contract SeatStandIn {}
 
 /// The deployment scripts are called through their `deploy` functions with explicit inputs, so these tests never
 /// share environment variables with each other or with the scripts' own tests.
@@ -34,13 +38,34 @@ contract DeployScriptsTest is Test {
     function testSettlementV2IsDeployedWithTheGovernorItWasGiven() public {
         TestUSDC3009 usdc = new TestUSDC3009(usdcOwner);
         DeploySettlementV2 script = new DeploySettlementV2();
-        SettlementV2 v2 = script.deploy(DeploySettlementV2.Inputs(deployer, address(usdc), governor, false));
+        SettlementV2 v2 = script.deploy(DeploySettlementV2.Inputs(deployer, address(usdc), governor, false, true));
         assertEq(v2.governor(), governor);
+        // A multisig seat has code; then no setting is needed.
+        address multisig = address(new SeatStandIn());
+        assertEq(
+            script.deploy(DeploySettlementV2.Inputs(deployer, address(usdc), multisig, false, false)).governor(),
+            multisig
+        );
         vm.expectRevert(bytes("the governor is not the deployer"));
-        script.deploy(DeploySettlementV2.Inputs(deployer, address(usdc), deployer, false));
+        script.deploy(DeploySettlementV2.Inputs(deployer, address(usdc), deployer, false, true));
         vm.chainId(84532);
         vm.expectRevert(bytes("not the StableNet test network"));
-        script.deploy(DeploySettlementV2.Inputs(deployer, address(usdc), governor, false));
+        script.deploy(DeploySettlementV2.Inputs(deployer, address(usdc), governor, false, true));
+    }
+
+    function testSettlementV2RefusesWrongInputs() public {
+        TestUSDC3009 usdc = new TestUSDC3009(usdcOwner);
+        TestToken3009 usdt = new TestToken3009(usdcOwner, "NU54 Test USDT", "tUSDT", 6);
+        DeploySettlementV2 script = new DeploySettlementV2();
+        // A mistyped governor is an address without code.
+        vm.expectRevert(bytes("governor has no code: give the multisig address"));
+        script.deploy(DeploySettlementV2.Inputs(deployer, address(usdc), address(0xdEaD), false, false));
+        vm.expectRevert(bytes("the asset is not tUSDC"));
+        script.deploy(DeploySettlementV2.Inputs(deployer, address(usdt), governor, false, true));
+        vm.expectRevert(bytes("the asset has no code"));
+        script.deploy(DeploySettlementV2.Inputs(deployer, makeAddr("no token"), governor, false, true));
+        vm.expectRevert(bytes("one address holds two seats"));
+        script.deploy(DeploySettlementV2.Inputs(deployer, address(usdc), usdcOwner, false, true));
     }
 
     function _escrowInputs(address usdc, bytes32 merchant) internal returns (DeployOrderEscrow.Inputs memory) {
@@ -53,8 +78,26 @@ contract DeployScriptsTest is Test {
             krwOwner: krwOwner,
             merchant: DeployOrderEscrow.Merchant(
                 merchant, makeAddr("store key"), makeAddr("store payout"), 2 days, 7 days
-            )
+            ),
+            allowKeySeats: true
         });
+    }
+
+    function testTheEscrowScriptRefusesWrongInputs() public {
+        TestUSDC3009 usdc = new TestUSDC3009(usdcOwner);
+        DeployOrderEscrow script = new DeployOrderEscrow();
+        DeployOrderEscrow.Inputs memory input = _escrowInputs(address(usdc), 0);
+        input.allowKeySeats = false;
+        vm.expectRevert(bytes("governor has no code: give the multisig address"));
+        script.deploy(input);
+        input = _escrowInputs(address(new TestToken3009(usdcOwner, "NU54 Test USDT", "tUSDT", 6)), 0);
+        input.usdcOwner = address(0);
+        vm.expectRevert(bytes("the dollar token does not take signed receipts"));
+        script.deploy(input);
+        input = _escrowInputs(address(usdc), 0);
+        input.krwOwner = governor;
+        vm.expectRevert(bytes("one address holds two seats"));
+        script.deploy(input);
     }
 
     function testTheEscrowsTheWonTokenTheTrustAndTheMerchantAreSetAndReadBack() public {
@@ -97,23 +140,70 @@ contract DeployScriptsTest is Test {
         address[] memory relays = new address[](2);
         relays[0] = makeAddr("relay one");
         relays[1] = makeAddr("relay two");
-        address owner = makeAddr("sponsor multisig");
+        // The owner is a multisig: the script deploys with it as owner and only prints the setup.
+        address owner = address(new SeatStandIn());
         DeployGasSponsor script = new DeployGasSponsor();
-        GasSponsor sponsor = script.deploy(DeployGasSponsor.Inputs(deployer, owner, relays, escrows));
+        (GasSponsor sponsor, DeployGasSponsor.Call[] memory setup) =
+            script.deploy(DeployGasSponsor.Inputs(deployer, owner, relays, escrows));
+        assertEq(sponsor.owner(), owner);
+        assertEq(sponsor.pendingOwner(), address(0));
+        assertTrue(sponsor.setupOpen());
+        assertFalse(sponsor.relays(relays[0]));
+        // The deployer holds no seat at any moment.
+        vm.prank(deployer);
+        vm.expectRevert(GasSponsor.NotOwner.selector);
+        sponsor.setRelay(deployer, true);
+        assertEq(setup.length, 2 + 2 * 2 + 1);
+        // The multisig sends the printed transactions in order; the last one ends the setup.
+        for (uint256 i; i < setup.length; i++) {
+            vm.prank(owner);
+            (bool ok,) = setup[i].to.call(setup[i].data);
+            assertTrue(ok);
+        }
         assertFalse(sponsor.setupOpen());
         assertTrue(sponsor.relays(relays[1]));
         assertTrue(sponsor.actions(escrows[1], OrderEscrow.lock.selector) == GasSponsor.Kind.SIGNED);
         assertTrue(
             sponsor.actions(address(krw), TestUSDC3009.transferWithAuthorization.selector) == GasSponsor.Kind.SIGNED
         );
-        assertEq(sponsor.pendingOwner(), owner);
-        vm.prank(owner);
-        sponsor.acceptOwnership();
+    }
+
+    function testAKeyOwnerSendsItsOwnSetupAndTheDeployerIsNeverTheOwner() public {
+        TestUSDC3009 usdc = new TestUSDC3009(usdcOwner);
+        address[] memory escrows = new address[](1);
+        escrows[0] = address(new OrderEscrow(address(usdc), governor, arbiter));
+        address[] memory relays = new address[](1);
+        relays[0] = makeAddr("relay one");
+        address owner = makeAddr("sponsor owner key");
+        DeployGasSponsor script = new DeployGasSponsor();
+        (GasSponsor sponsor,) = script.deploy(DeployGasSponsor.Inputs(deployer, owner, relays, escrows));
         assertEq(sponsor.owner(), owner);
-        // After the setup, the deployer cannot widen anything at once.
-        vm.prank(deployer);
-        vm.expectRevert(GasSponsor.NotOwner.selector);
-        sponsor.setRelay(deployer, true);
+        assertFalse(sponsor.setupOpen());
+        assertTrue(sponsor.relays(relays[0]));
+        vm.expectRevert(bytes("the owner is not the deployer"));
+        script.deploy(DeployGasSponsor.Inputs(deployer, deployer, relays, escrows));
+    }
+
+    function testTheSponsorScriptRefusesWrongTargetsAndSharedSeats() public {
+        TestUSDC3009 usdc = new TestUSDC3009(usdcOwner);
+        address[] memory relays = new address[](1);
+        relays[0] = makeAddr("relay one");
+        address owner = address(new SeatStandIn());
+        DeployGasSponsor script = new DeployGasSponsor();
+        address[] memory wrong = new address[](1);
+        wrong[0] = address(new SettlementV2(address(usdc), governor, false));
+        vm.expectRevert(bytes("an escrow target is not an OrderEscrow"));
+        script.deploy(DeployGasSponsor.Inputs(deployer, owner, relays, wrong));
+        wrong[0] = makeAddr("not deployed yet");
+        vm.expectRevert(bytes("an escrow target is not an OrderEscrow"));
+        script.deploy(DeployGasSponsor.Inputs(deployer, owner, relays, wrong));
+        address[] memory escrows = new address[](1);
+        escrows[0] = address(new OrderEscrow(address(usdc), owner, arbiter));
+        vm.expectRevert(bytes("one address holds two seats"));
+        script.deploy(DeployGasSponsor.Inputs(deployer, owner, relays, escrows));
+        escrows[0] = address(new OrderEscrow(address(usdc), governor, relays[0]));
+        vm.expectRevert(bytes("one address holds two seats"));
+        script.deploy(DeployGasSponsor.Inputs(deployer, owner, relays, escrows));
     }
 
     // ---- the top-up pair ----
@@ -188,7 +278,8 @@ contract DeployScriptsTest is Test {
             _shared(poolDeployer, poolDeployer, nonce),
             _poolConfig(address(krw), address(deposit)),
             deposit.pool(),
-            "fixed"
+            "fixed",
+            _depositKeys(deposit)
         );
         assertEq(address(pool), deposit.pool());
         assertTrue(pool.isOrigin(SOURCE, address(deposit)));
@@ -206,8 +297,62 @@ contract DeployScriptsTest is Test {
         DeployCharge.Shared memory shared = _shared(poolDeployer, poolDeployer, nonce);
         WonPool.Config memory config = _poolConfig(address(krw), address(deposit));
         address expected = deposit.pool();
+        address[6] memory keys = _depositKeys(deposit);
         vm.expectRevert(bytes("the pool nonce was used: deploy the deposit again"));
-        script.deployPool(shared, config, expected, "");
+        script.deployPool(shared, config, expected, "", keys);
+    }
+
+    /// The pool run takes the deposit contract's keys and refuses another quoter or another signer.
+    function testThePoolRefusesKeysThatDifferFromTheDepositContract() public {
+        DeployCharge script = new DeployCharge();
+        address poolDeployer = makeAddr("stablenet deployer");
+        TestKRW3009 krw = new TestKRW3009(krwOwner);
+        uint64 nonce = vm.getNonce(poolDeployer);
+        ChargeDeposit deposit = _deposit(script, address(krw), nonce);
+        DeployCharge.Shared memory shared = _shared(poolDeployer, poolDeployer, nonce);
+        WonPool.Config memory config = _poolConfig(address(krw), address(deposit));
+        address expected = deposit.pool();
+        address[6] memory keys = _depositKeys(deposit);
+        shared.keys.quoter = makeAddr("another quoter");
+        vm.expectRevert(bytes("the quoter differs from the deposit contract's"));
+        script.deployPool(shared, config, expected, "", keys);
+        shared = _shared(poolDeployer, poolDeployer, nonce);
+        shared.keys.signers[2] = makeAddr("another signer");
+        vm.expectRevert(bytes("the keys differ from the deposit contract's"));
+        script.deployPool(shared, config, expected, "", keys);
+    }
+
+    function testTheDepositRefusesAUsdcWithoutSignedReceipts() public {
+        DeployCharge script = new DeployCharge();
+        address poolDeployer = makeAddr("stablenet deployer");
+        vm.chainId(SOURCE);
+        TestToken3009 usdt = new TestToken3009(usdcOwner, "NU54 Test USDT", "tUSDT", 6);
+        DeployCharge.Shared memory shared = _shared(makeAddr("base deployer"), poolDeployer, 0);
+        ChargeDeposit.Config memory config = ChargeDeposit.Config({
+            usdc: address(usdt),
+            chainId: SOURCE,
+            wonChainId: 8283,
+            pool: script.poolAddress(poolDeployer, 0),
+            won: makeAddr("won token"),
+            treasury: makeAddr("treasury"),
+            minWon: 1_000_00,
+            maxWon: 300_000_00,
+            minRate: RATE,
+            maxRate: RATE
+        });
+        vm.expectRevert(bytes("the USDC does not take signed receipts"));
+        script.deployDeposit(shared, config);
+    }
+
+    function _depositKeys(ChargeDeposit deposit) internal view returns (address[6] memory) {
+        return [
+            deposit.quoter(),
+            deposit.witness(),
+            deposit.pauser(),
+            deposit.signers(0),
+            deposit.signers(1),
+            deposit.signers(2)
+        ];
     }
 
     function testAPoolForAnotherDepositAddressIsRefused() public {
@@ -218,11 +363,13 @@ contract DeployScriptsTest is Test {
         ChargeDeposit deposit = _deposit(script, address(krw), nonce);
         DeployCharge.Shared memory shared = _shared(poolDeployer, poolDeployer, nonce);
         WonPool.Config memory config = _poolConfig(address(krw), address(deposit));
+        address[6] memory keys = _depositKeys(deposit);
+        address elsewhere = makeAddr("somewhere else");
         vm.expectRevert(bytes("not the pool the deposit names"));
-        script.deployPool(shared, config, makeAddr("somewhere else"), "");
+        script.deployPool(shared, config, elsewhere, "", keys);
         shared.keys.relay = poolDeployer;
         address expected = deposit.pool();
         vm.expectRevert(bytes("a seat is the deployer"));
-        script.deployPool(shared, config, expected, "");
+        script.deployPool(shared, config, expected, "", keys);
     }
 }
