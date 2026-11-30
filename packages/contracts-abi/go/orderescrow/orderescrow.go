@@ -54,7 +54,7 @@ type PaymentTypesV2MerchantQuote struct {
 
 // OrderescrowMetaData contains all meta data concerning the Orderescrow contract.
 var OrderescrowMetaData = &bind.MetaData{
-	ABI: "[{\"inputs\":[{\"internalType\":\"address\",\"name\":\"asset_\",\"type\":\"address\"},{\"internalType\":\"address\",\"name\":\"governor_\",\"type\":\"address\"},{\"internalType\":\"address\",\"name\":\"arbiter_\",\"type\":\"address\"}],\"stateMutability\":\"nonpayable\",\"type\":\"constructor\"},{\"inputs\":[],\"name\":\"CANCEL_TYPEHASH\",\"outputs\":[{\"internalType\":\"bytes32\",\"name\":\"\",\"type\":\"bytes32\"}],\"stateMutability\":\"view\",\"type\":\"function\"},{\"inputs\":[],\"name\":\"CHAIN_ID\",\"outputs\":[{\"internalType\":\"uint256\",\"name\":\"\",\"type\":\"uint256\"}],\"stateMutability\":\"view\",\"type\":\"function\"},{\"inputs\":[],\"name\":\"CHANGE_CANCEL_TYPEHASH\",\"outputs\":[{\"internalType\":\"bytes32\",\"name\":\"\",\"type\":\"bytes32\"}],\"stateMutability\":\"view\",\"type\":\"function\"},{\"inputs\":[],\"name\":\"CHANGE_DELAY\",\"outputs\":[{\"internalType\":\"uint64\",\"name\":\"\",\"type\":\"uint64\"}],\"stateMutability\":\"view\",\"type\":\"function\"},{\"inputs\":[],\"name\":\"CHANGE_WINDOW\",\"outputs\":[{\"internalType\":\"uint64\",\"name\":\"\",\"type\":\"uint64\"}],\"stateMutability\":\"view\",\"type\":\"function\"},{\"inputs\":[],\"name\":\"CONFIGURE_MERCHANT\",\"outputs\":[{\"internalType\":\"bytes32\",\"name\":\"\",\"type\":\"bytes32\"}],\"stateMutability\":\"view\",\"type\":\"function\"},{\"inputs\":[],\"name\":\"DELIVERY_TYPEHASH\",\"outputs\":[{\"internalType\":\"bytes32\",\"name\":\"\",\"type\":\"bytes32\"}],\"stateMutability\":\"view\",\"type\":\"function\"},{\"inputs\":[],\"name\":\"DISPUTE_TYPEHASH\",\"outputs\":[{\"internalType\":\"bytes32\",\"name\":\"\",\"type\":\"bytes32\"}],\"stateMutability\":\"view\",\"type\":\"function\"},{\"inputs\":[],\"name\":\"DISPUTE_WINDOW\",\"outputs\":[{\"internalType\":\"uint32\",\"name\":\"\",\"type\":\"uint32\"}],\"stateMutability\":\"view\",\"type\":\"function\"},{\"inputs\":[],\"name\":\"LOCK_TYPEHASH\",\"outputs\":[{\"internalType\":\"bytes32\",\"name\":\"\",\"type\":\"bytes32\"}],\"stateMutability\":\"view\",\"type\":\"function\"},{\"inputs\":[],\"name\":\"MAX_BATCH\",\"outputs\":[{\"internalType\":\"uint256\",\"name\":\"\",\"type\":\"uint256\"}],\"stateMutability\":\"view\",\"type\":\"function\"},{\"inputs\":[],\"name\":\"MAX_WINDOW\",\"outputs\":[{\"internalType\":\"uint32\",\"name\":\"\",\"type\":\"uint32\"}],\"stateMutability\":\"view\",\"type\":\"function\"},{\"inputs\":[],\"name\":\"MIN_WINDOW\",\"outputs\":[{\"internalType\":\"uint32\",\"name\":\"\",\"type\":\"uint32\"}],\"stateMutability\":\"view\",\"type\":\"function\"},{\"inputs\":[],\"name\":\"RECEIPT_TYPEHASH\",\"outputs\":[{\"internalType\":\"bytes32\",\"name\":\"\",\"type\":\"bytes32\"}],\"stateMutability\":\"view\",\"type\":\"function\"},{\"inputs\":[],\"name\":\"SET_ARBITER\",\"outputs\":[{\"internalType\":\"bytes32\",\"name\":\"\",\"type\":\"bytes32\"}],\"stateMutability\":\"view\",\"type\":\"function\"},{\"inputs\":[],\"name\":\"SET_GOVERNOR\",\"outputs\":[{\"internalType\":\"bytes32\",\"name\":\"\",\"type\":\"bytes32\"}],\"stateMutability\":\"view\",\"type\":\"function\"},{\"inputs\":[],\"name\":\"WITHDRAW_DISPUTE_TYPEHASH\",\"outputs\":[{\"internalType\":\"bytes32\",\"name\":\"\",\"type\":\"bytes32\"}],\"stateMutability\":\"view\",\"type\":\"function\"},{\"inputs\":[],\"name\":\"acceptGovernor\",\"outputs\":[],\"stateMutability\":\"nonpayable\",\"type\":\"function\"},{\"inputs\":[{\"internalType\":\"bytes32\",\"name\":\"typehash\",\"type\":\"bytes32\"},{\"internalType\":\"bytes32\",\"name\":\"merchantId\",\"type\":\"bytes32\"},{\"internalType\":\"bytes32\",\"name\":\"orderId\",\"type\":\"bytes32\"}],\"name\":\"actionDigest\",\"outputs\":[{\"internalType\":\"bytes32\",\"name\":\"\",\"type\":\"bytes32\"}],\"stateMutability\":\"view\",\"type\":\"function\"},{\"inputs\":[],\"name\":\"arbiter\",\"outputs\":[{\"internalType\":\"address\",\"name\":\"\",\"type\":\"address\"}],\"stateMutability\":\"view\",\"type\":\"function\"},{\"inputs\":[],\"name\":\"asset\",\"outputs\":[{\"internalType\":\"address\",\"name\":\"\",\"type\":\"address\"}],\"stateMutability\":\"view\",\"type\":\"function\"},{\"inputs\":[{\"internalType\":\"bytes32\",\"name\":\"typehash\",\"type\":\"bytes32\"},{\"internalType\":\"bytes32\",\"name\":\"merchantId\",\"type\":\"bytes32\"},{\"internalType\":\"bytes32\",\"name\":\"orderId\",\"type\":\"bytes32\"}],\"name\":\"buyerDigest\",\"outputs\":[{\"internalType\":\"bytes32\",\"name\":\"\",\"type\":\"bytes32\"}],\"stateMutability\":\"view\",\"type\":\"function\"},{\"inputs\":[{\"internalType\":\"bytes32\",\"name\":\"merchantId\",\"type\":\"bytes32\"},{\"internalType\":\"bytes32\",\"name\":\"orderId\",\"type\":\"bytes32\"},{\"internalType\":\"bytes\",\"name\":\"signature\",\"type\":\"bytes\"}],\"name\":\"cancel\",\"outputs\":[],\"stateMutability\":\"nonpayable\",\"type\":\"function\"},{\"inputs\":[{\"internalType\":\"bytes32\",\"name\":\"changeId\",\"type\":\"bytes32\"}],\"name\":\"cancelChange\",\"outputs\":[],\"stateMutability\":\"nonpayable\",\"type\":\"function\"},{\"inputs\":[{\"internalType\":\"bytes32\",\"name\":\"changeId\",\"type\":\"bytes32\"},{\"internalType\":\"bytes\",\"name\":\"signature\",\"type\":\"bytes\"}],\"name\":\"cancelChangeBySignature\",\"outputs\":[],\"stateMutability\":\"nonpayable\",\"type\":\"function\"},{\"inputs\":[{\"internalType\":\"bytes32\",\"name\":\"changeId\",\"type\":\"bytes32\"}],\"name\":\"changeCancelDigest\",\"outputs\":[{\"internalType\":\"bytes32\",\"name\":\"\",\"type\":\"bytes32\"}],\"stateMutability\":\"view\",\"type\":\"function\"},{\"inputs\":[{\"internalType\":\"bytes32\",\"name\":\"merchantId\",\"type\":\"bytes32\"},{\"internalType\":\"bytes32\",\"name\":\"orderId\",\"type\":\"bytes32\"}],\"name\":\"claim\",\"outputs\":[],\"stateMutability\":\"nonpayable\",\"type\":\"function\"},{\"inputs\":[{\"internalType\":\"bytes32\",\"name\":\"merchantId\",\"type\":\"bytes32\"},{\"internalType\":\"address\",\"name\":\"beneficiary\",\"type\":\"address\"},{\"internalType\":\"bytes32[]\",\"name\":\"orderIds\",\"type\":\"bytes32[]\"}],\"name\":\"claimBatch\",\"outputs\":[{\"internalType\":\"uint256\",\"name\":\"total\",\"type\":\"uint256\"}],\"stateMutability\":\"nonpayable\",\"type\":\"function\"},{\"inputs\":[{\"internalType\":\"bytes32\",\"name\":\"merchantId\",\"type\":\"bytes32\"},{\"internalType\":\"bytes32\",\"name\":\"orderId\",\"type\":\"bytes32\"}],\"name\":\"claimStatus\",\"outputs\":[{\"internalType\":\"enumOrderEscrow.SkipReason\",\"name\":\"\",\"type\":\"uint8\"}],\"stateMutability\":\"view\",\"type\":\"function\"},{\"inputs\":[{\"internalType\":\"bytes32\",\"name\":\"merchantId\",\"type\":\"bytes32\"},{\"internalType\":\"address\",\"name\":\"signer\",\"type\":\"address\"},{\"internalType\":\"address\",\"name\":\"beneficiary\",\"type\":\"address\"},{\"internalType\":\"uint32\",\"name\":\"confirmWindow\",\"type\":\"uint32\"},{\"internalType\":\"uint32\",\"name\":\"deliveryWindow\",\"type\":\"uint32\"}],\"name\":\"configureMerchant\",\"outputs\":[],\"stateMutability\":\"nonpayable\",\"type\":\"function\"},{\"inputs\":[{\"internalType\":\"bytes32\",\"name\":\"merchantId\",\"type\":\"bytes32\"},{\"internalType\":\"bytes32\",\"name\":\"orderId\",\"type\":\"bytes32\"},{\"internalType\":\"bytes\",\"name\":\"signature\",\"type\":\"bytes\"}],\"name\":\"dispute\",\"outputs\":[],\"stateMutability\":\"nonpayable\",\"type\":\"function\"},{\"inputs\":[],\"name\":\"domainSeparator\",\"outputs\":[{\"internalType\":\"bytes32\",\"name\":\"\",\"type\":\"bytes32\"}],\"stateMutability\":\"view\",\"type\":\"function\"},{\"inputs\":[],\"name\":\"governor\",\"outputs\":[{\"internalType\":\"address\",\"name\":\"\",\"type\":\"address\"}],\"stateMutability\":\"view\",\"type\":\"function\"},{\"inputs\":[{\"components\":[{\"internalType\":\"bytes32\",\"name\":\"quoteId\",\"type\":\"bytes32\"},{\"internalType\":\"bytes32\",\"name\":\"tenantCommitment\",\"type\":\"bytes32\"},{\"internalType\":\"bytes32\",\"name\":\"branchCommitment\",\"type\":\"bytes32\"},{\"internalType\":\"bytes32\",\"name\":\"orderId\",\"type\":\"bytes32\"},{\"internalType\":\"bytes32\",\"name\":\"merchantId\",\"type\":\"bytes32\"},{\"internalType\":\"bytes32\",\"name\":\"claimCommitment\",\"type\":\"bytes32\"},{\"internalType\":\"bytes32\",\"name\":\"intentCommitment\",\"type\":\"bytes32\"},{\"internalType\":\"address\",\"name\":\"payer\",\"type\":\"address\"},{\"internalType\":\"address\",\"name\":\"asset\",\"type\":\"address\"},{\"internalType\":\"address\",\"name\":\"beneficiary\",\"type\":\"address\"},{\"internalType\":\"uint256\",\"name\":\"amount\",\"type\":\"uint256\"},{\"internalType\":\"uint256\",\"name\":\"nonce\",\"type\":\"uint256\"},{\"internalType\":\"uint64\",\"name\":\"merchantKeyVersion\",\"type\":\"uint64\"},{\"internalType\":\"uint64\",\"name\":\"beneficiaryVersion\",\"type\":\"uint64\"},{\"internalType\":\"uint64\",\"name\":\"payerGeneration\",\"type\":\"uint64\"},{\"internalType\":\"uint64\",\"name\":\"issuedAt\",\"type\":\"uint64\"},{\"internalType\":\"uint64\",\"name\":\"expiresAt\",\"type\":\"uint64\"},{\"internalType\":\"uint8\",\"name\":\"mode\",\"type\":\"uint8\"},{\"internalType\":\"uint8\",\"name\":\"payerRole\",\"type\":\"uint8\"}],\"internalType\":\"structPaymentTypesV2.MerchantQuote\",\"name\":\"quote\",\"type\":\"tuple\"},{\"internalType\":\"address\",\"name\":\"confirmer\",\"type\":\"address\"},{\"internalType\":\"bytes\",\"name\":\"merchantSignature\",\"type\":\"bytes\"},{\"internalType\":\"bytes\",\"name\":\"payerSignature\",\"type\":\"bytes\"}],\"name\":\"lock\",\"outputs\":[],\"stateMutability\":\"nonpayable\",\"type\":\"function\"},{\"inputs\":[{\"components\":[{\"internalType\":\"bytes32\",\"name\":\"quoteId\",\"type\":\"bytes32\"},{\"internalType\":\"bytes32\",\"name\":\"tenantCommitment\",\"type\":\"bytes32\"},{\"internalType\":\"bytes32\",\"name\":\"branchCommitment\",\"type\":\"bytes32\"},{\"internalType\":\"bytes32\",\"name\":\"orderId\",\"type\":\"bytes32\"},{\"internalType\":\"bytes32\",\"name\":\"merchantId\",\"type\":\"bytes32\"},{\"internalType\":\"bytes32\",\"name\":\"claimCommitment\",\"type\":\"bytes32\"},{\"internalType\":\"bytes32\",\"name\":\"intentCommitment\",\"type\":\"bytes32\"},{\"internalType\":\"address\",\"name\":\"payer\",\"type\":\"address\"},{\"internalType\":\"address\",\"name\":\"asset\",\"type\":\"address\"},{\"internalType\":\"address\",\"name\":\"beneficiary\",\"type\":\"address\"},{\"internalType\":\"uint256\",\"name\":\"amount\",\"type\":\"uint256\"},{\"internalType\":\"uint256\",\"name\":\"nonce\",\"type\":\"uint256\"},{\"internalType\":\"uint64\",\"name\":\"merchantKeyVersion\",\"type\":\"uint64\"},{\"internalType\":\"uint64\",\"name\":\"beneficiaryVersion\",\"type\":\"uint64\"},{\"internalType\":\"uint64\",\"name\":\"payerGeneration\",\"type\":\"uint64\"},{\"internalType\":\"uint64\",\"name\":\"issuedAt\",\"type\":\"uint64\"},{\"internalType\":\"uint64\",\"name\":\"expiresAt\",\"type\":\"uint64\"},{\"internalType\":\"uint8\",\"name\":\"mode\",\"type\":\"uint8\"},{\"internalType\":\"uint8\",\"name\":\"payerRole\",\"type\":\"uint8\"}],\"internalType\":\"structPaymentTypesV2.MerchantQuote\",\"name\":\"quote\",\"type\":\"tuple\"},{\"internalType\":\"address\",\"name\":\"confirmer\",\"type\":\"address\"}],\"name\":\"lockNonce\",\"outputs\":[{\"internalType\":\"bytes32\",\"name\":\"\",\"type\":\"bytes32\"}],\"stateMutability\":\"view\",\"type\":\"function\"},{\"inputs\":[{\"internalType\":\"bytes32\",\"name\":\"merchantId\",\"type\":\"bytes32\"},{\"internalType\":\"bytes32\",\"name\":\"orderId\",\"type\":\"bytes32\"},{\"internalType\":\"bytes\",\"name\":\"signature\",\"type\":\"bytes\"}],\"name\":\"markDelivered\",\"outputs\":[],\"stateMutability\":\"nonpayable\",\"type\":\"function\"},{\"inputs\":[{\"internalType\":\"bytes32\",\"name\":\"\",\"type\":\"bytes32\"}],\"name\":\"merchants\",\"outputs\":[{\"internalType\":\"address\",\"name\":\"signer\",\"type\":\"address\"},{\"internalType\":\"address\",\"name\":\"beneficiary\",\"type\":\"address\"},{\"internalType\":\"uint64\",\"name\":\"keyVersion\",\"type\":\"uint64\"},{\"internalType\":\"uint64\",\"name\":\"beneficiaryVersion\",\"type\":\"uint64\"},{\"internalType\":\"uint32\",\"name\":\"confirmWindow\",\"type\":\"uint32\"},{\"internalType\":\"uint32\",\"name\":\"deliveryWindow\",\"type\":\"uint32\"},{\"internalType\":\"bool\",\"name\":\"active\",\"type\":\"bool\"}],\"stateMutability\":\"view\",\"type\":\"function\"},{\"inputs\":[{\"internalType\":\"address\",\"name\":\"next\",\"type\":\"address\"}],\"name\":\"nominateGovernor\",\"outputs\":[{\"internalType\":\"bytes32\",\"name\":\"changeId\",\"type\":\"bytes32\"}],\"stateMutability\":\"nonpayable\",\"type\":\"function\"},{\"inputs\":[{\"internalType\":\"bytes32\",\"name\":\"\",\"type\":\"bytes32\"},{\"internalType\":\"bytes32\",\"name\":\"\",\"type\":\"bytes32\"}],\"name\":\"orderSigner\",\"outputs\":[{\"internalType\":\"address\",\"name\":\"\",\"type\":\"address\"}],\"stateMutability\":\"view\",\"type\":\"function\"},{\"inputs\":[{\"internalType\":\"bytes32\",\"name\":\"\",\"type\":\"bytes32\"},{\"internalType\":\"bytes32\",\"name\":\"\",\"type\":\"bytes32\"}],\"name\":\"orders\",\"outputs\":[{\"internalType\":\"address\",\"name\":\"payer\",\"type\":\"address\"},{\"internalType\":\"address\",\"name\":\"beneficiary\",\"type\":\"address\"},{\"internalType\":\"address\",\"name\":\"confirmer\",\"type\":\"address\"},{\"internalType\":\"uint256\",\"name\":\"amount\",\"type\":\"uint256\"},{\"internalType\":\"uint64\",\"name\":\"deliverBy\",\"type\":\"uint64\"},{\"internalType\":\"uint64\",\"name\":\"claimableAt\",\"type\":\"uint64\"},{\"internalType\":\"uint64\",\"name\":\"resolveBy\",\"type\":\"uint64\"},{\"internalType\":\"uint32\",\"name\":\"confirmWindow\",\"type\":\"uint32\"},{\"internalType\":\"enumOrderEscrow.State\",\"name\":\"state\",\"type\":\"uint8\"}],\"stateMutability\":\"view\",\"type\":\"function\"},{\"inputs\":[{\"internalType\":\"bytes32\",\"name\":\"kind\",\"type\":\"bytes32\"},{\"internalType\":\"bytes\",\"name\":\"arguments\",\"type\":\"bytes\"}],\"name\":\"pendingChange\",\"outputs\":[{\"internalType\":\"bytes32\",\"name\":\"changeId\",\"type\":\"bytes32\"},{\"internalType\":\"uint64\",\"name\":\"readyAt\",\"type\":\"uint64\"}],\"stateMutability\":\"view\",\"type\":\"function\"},{\"inputs\":[],\"name\":\"pendingGovernor\",\"outputs\":[{\"internalType\":\"address\",\"name\":\"\",\"type\":\"address\"}],\"stateMutability\":\"view\",\"type\":\"function\"},{\"inputs\":[{\"components\":[{\"internalType\":\"bytes32\",\"name\":\"quoteId\",\"type\":\"bytes32\"},{\"internalType\":\"bytes32\",\"name\":\"tenantCommitment\",\"type\":\"bytes32\"},{\"internalType\":\"bytes32\",\"name\":\"branchCommitment\",\"type\":\"bytes32\"},{\"internalType\":\"bytes32\",\"name\":\"orderId\",\"type\":\"bytes32\"},{\"internalType\":\"bytes32\",\"name\":\"merchantId\",\"type\":\"bytes32\"},{\"internalType\":\"bytes32\",\"name\":\"claimCommitment\",\"type\":\"bytes32\"},{\"internalType\":\"bytes32\",\"name\":\"intentCommitment\",\"type\":\"bytes32\"},{\"internalType\":\"address\",\"name\":\"payer\",\"type\":\"address\"},{\"internalType\":\"address\",\"name\":\"asset\",\"type\":\"address\"},{\"internalType\":\"address\",\"name\":\"beneficiary\",\"type\":\"address\"},{\"internalType\":\"uint256\",\"name\":\"amount\",\"type\":\"uint256\"},{\"internalType\":\"uint256\",\"name\":\"nonce\",\"type\":\"uint256\"},{\"internalType\":\"uint64\",\"name\":\"merchantKeyVersion\",\"type\":\"uint64\"},{\"internalType\":\"uint64\",\"name\":\"beneficiaryVersion\",\"type\":\"uint64\"},{\"internalType\":\"uint64\",\"name\":\"payerGeneration\",\"type\":\"uint64\"},{\"internalType\":\"uint64\",\"name\":\"issuedAt\",\"type\":\"uint64\"},{\"internalType\":\"uint64\",\"name\":\"expiresAt\",\"type\":\"uint64\"},{\"internalType\":\"uint8\",\"name\":\"mode\",\"type\":\"uint8\"},{\"internalType\":\"uint8\",\"name\":\"payerRole\",\"type\":\"uint8\"}],\"internalType\":\"structPaymentTypesV2.MerchantQuote\",\"name\":\"quote\",\"type\":\"tuple\"}],\"name\":\"quoteDigest\",\"outputs\":[{\"internalType\":\"bytes32\",\"name\":\"\",\"type\":\"bytes32\"}],\"stateMutability\":\"view\",\"type\":\"function\"},{\"inputs\":[{\"internalType\":\"bytes32\",\"name\":\"merchantId\",\"type\":\"bytes32\"},{\"internalType\":\"bytes32\",\"name\":\"orderId\",\"type\":\"bytes32\"}],\"name\":\"refundExpiredDispute\",\"outputs\":[],\"stateMutability\":\"nonpayable\",\"type\":\"function\"},{\"inputs\":[{\"internalType\":\"bytes32\",\"name\":\"merchantId\",\"type\":\"bytes32\"},{\"internalType\":\"bytes32\",\"name\":\"orderId\",\"type\":\"bytes32\"}],\"name\":\"refundUndelivered\",\"outputs\":[],\"stateMutability\":\"nonpayable\",\"type\":\"function\"},{\"inputs\":[{\"internalType\":\"bytes32\",\"name\":\"merchantId\",\"type\":\"bytes32\"},{\"internalType\":\"bytes32\",\"name\":\"orderId\",\"type\":\"bytes32\"},{\"internalType\":\"bytes\",\"name\":\"signature\",\"type\":\"bytes\"}],\"name\":\"release\",\"outputs\":[],\"stateMutability\":\"nonpayable\",\"type\":\"function\"},{\"inputs\":[{\"internalType\":\"bytes32\",\"name\":\"merchantId\",\"type\":\"bytes32\"},{\"internalType\":\"bytes32\",\"name\":\"orderId\",\"type\":\"bytes32\"},{\"internalType\":\"bool\",\"name\":\"payMerchant\",\"type\":\"bool\"}],\"name\":\"resolve\",\"outputs\":[],\"stateMutability\":\"nonpayable\",\"type\":\"function\"},{\"inputs\":[{\"internalType\":\"address\",\"name\":\"next\",\"type\":\"address\"}],\"name\":\"scheduleArbiter\",\"outputs\":[{\"internalType\":\"bytes32\",\"name\":\"changeId\",\"type\":\"bytes32\"}],\"stateMutability\":\"nonpayable\",\"type\":\"function\"},{\"inputs\":[{\"internalType\":\"bytes32\",\"name\":\"merchantId\",\"type\":\"bytes32\"},{\"internalType\":\"address\",\"name\":\"signer\",\"type\":\"address\"},{\"internalType\":\"address\",\"name\":\"beneficiary\",\"type\":\"address\"},{\"internalType\":\"uint32\",\"name\":\"confirmWindow\",\"type\":\"uint32\"},{\"internalType\":\"uint32\",\"name\":\"deliveryWindow\",\"type\":\"uint32\"}],\"name\":\"scheduleMerchantConfiguration\",\"outputs\":[{\"internalType\":\"bytes32\",\"name\":\"changeId\",\"type\":\"bytes32\"}],\"stateMutability\":\"nonpayable\",\"type\":\"function\"},{\"inputs\":[{\"internalType\":\"address\",\"name\":\"next\",\"type\":\"address\"}],\"name\":\"setArbiter\",\"outputs\":[],\"stateMutability\":\"nonpayable\",\"type\":\"function\"},{\"inputs\":[{\"internalType\":\"bytes32\",\"name\":\"merchantId\",\"type\":\"bytes32\"},{\"internalType\":\"bool\",\"name\":\"active\",\"type\":\"bool\"}],\"name\":\"setMerchantActive\",\"outputs\":[],\"stateMutability\":\"nonpayable\",\"type\":\"function\"},{\"inputs\":[],\"name\":\"totalHeld\",\"outputs\":[{\"internalType\":\"uint256\",\"name\":\"\",\"type\":\"uint256\"}],\"stateMutability\":\"view\",\"type\":\"function\"},{\"inputs\":[{\"internalType\":\"bytes32\",\"name\":\"merchantId\",\"type\":\"bytes32\"},{\"internalType\":\"bytes32\",\"name\":\"orderId\",\"type\":\"bytes32\"},{\"internalType\":\"bytes\",\"name\":\"signature\",\"type\":\"bytes\"}],\"name\":\"withdrawDispute\",\"outputs\":[],\"stateMutability\":\"nonpayable\",\"type\":\"function\"},{\"anonymous\":false,\"inputs\":[{\"indexed\":true,\"internalType\":\"address\",\"name\":\"arbiter\",\"type\":\"address\"}],\"name\":\"ArbiterChanged\",\"type\":\"event\"},{\"anonymous\":false,\"inputs\":[{\"indexed\":true,\"internalType\":\"bytes32\",\"name\":\"changeId\",\"type\":\"bytes32\"}],\"name\":\"ChangeApplied\",\"type\":\"event\"},{\"anonymous\":false,\"inputs\":[{\"indexed\":true,\"internalType\":\"bytes32\",\"name\":\"changeId\",\"type\":\"bytes32\"},{\"indexed\":false,\"internalType\":\"address\",\"name\":\"by\",\"type\":\"address\"}],\"name\":\"ChangeCancelled\",\"type\":\"event\"},{\"anonymous\":false,\"inputs\":[{\"indexed\":true,\"internalType\":\"bytes32\",\"name\":\"changeId\",\"type\":\"bytes32\"},{\"indexed\":true,\"internalType\":\"bytes32\",\"name\":\"kind\",\"type\":\"bytes32\"},{\"indexed\":true,\"internalType\":\"bytes32\",\"name\":\"subject\",\"type\":\"bytes32\"},{\"indexed\":false,\"internalType\":\"bytes\",\"name\":\"arguments\",\"type\":\"bytes\"},{\"indexed\":false,\"internalType\":\"uint64\",\"name\":\"readyAt\",\"type\":\"uint64\"},{\"indexed\":false,\"internalType\":\"uint64\",\"name\":\"lapsesAt\",\"type\":\"uint64\"}],\"name\":\"ChangeScheduled\",\"type\":\"event\"},{\"anonymous\":false,\"inputs\":[{\"indexed\":true,\"internalType\":\"bytes32\",\"name\":\"merchantId\",\"type\":\"bytes32\"},{\"indexed\":true,\"internalType\":\"bytes32\",\"name\":\"orderId\",\"type\":\"bytes32\"},{\"indexed\":false,\"internalType\":\"enumOrderEscrow.SkipReason\",\"name\":\"reason\",\"type\":\"uint8\"}],\"name\":\"ClaimSkipped\",\"type\":\"event\"},{\"anonymous\":false,\"inputs\":[{\"indexed\":true,\"internalType\":\"address\",\"name\":\"previous\",\"type\":\"address\"},{\"indexed\":true,\"internalType\":\"address\",\"name\":\"next\",\"type\":\"address\"}],\"name\":\"GovernorChanged\",\"type\":\"event\"},{\"anonymous\":false,\"inputs\":[{\"indexed\":true,\"internalType\":\"address\",\"name\":\"next\",\"type\":\"address\"},{\"indexed\":false,\"internalType\":\"bytes32\",\"name\":\"changeId\",\"type\":\"bytes32\"}],\"name\":\"GovernorNominated\",\"type\":\"event\"},{\"anonymous\":false,\"inputs\":[{\"indexed\":true,\"internalType\":\"bytes32\",\"name\":\"merchantId\",\"type\":\"bytes32\"},{\"indexed\":false,\"internalType\":\"bool\",\"name\":\"active\",\"type\":\"bool\"}],\"name\":\"MerchantActive\",\"type\":\"event\"},{\"anonymous\":false,\"inputs\":[{\"indexed\":true,\"internalType\":\"bytes32\",\"name\":\"merchantId\",\"type\":\"bytes32\"},{\"indexed\":false,\"internalType\":\"address\",\"name\":\"signer\",\"type\":\"address\"},{\"indexed\":false,\"internalType\":\"address\",\"name\":\"beneficiary\",\"type\":\"address\"},{\"indexed\":false,\"internalType\":\"uint64\",\"name\":\"keyVersion\",\"type\":\"uint64\"},{\"indexed\":false,\"internalType\":\"uint64\",\"name\":\"beneficiaryVersion\",\"type\":\"uint64\"},{\"indexed\":false,\"internalType\":\"uint32\",\"name\":\"confirmWindow\",\"type\":\"uint32\"},{\"indexed\":false,\"internalType\":\"uint32\",\"name\":\"deliveryWindow\",\"type\":\"uint32\"}],\"name\":\"MerchantConfigured\",\"type\":\"event\"},{\"anonymous\":false,\"inputs\":[{\"indexed\":true,\"internalType\":\"bytes32\",\"name\":\"merchantId\",\"type\":\"bytes32\"},{\"indexed\":true,\"internalType\":\"bytes32\",\"name\":\"orderId\",\"type\":\"bytes32\"},{\"indexed\":false,\"internalType\":\"address\",\"name\":\"payer\",\"type\":\"address\"},{\"indexed\":false,\"internalType\":\"uint256\",\"name\":\"amount\",\"type\":\"uint256\"},{\"indexed\":false,\"internalType\":\"enumOrderEscrow.Refund\",\"name\":\"reason\",\"type\":\"uint8\"}],\"name\":\"OrderCancelled\",\"type\":\"event\"},{\"anonymous\":false,\"inputs\":[{\"indexed\":true,\"internalType\":\"bytes32\",\"name\":\"merchantId\",\"type\":\"bytes32\"},{\"indexed\":true,\"internalType\":\"bytes32\",\"name\":\"orderId\",\"type\":\"bytes32\"},{\"indexed\":false,\"internalType\":\"uint64\",\"name\":\"claimableAt\",\"type\":\"uint64\"}],\"name\":\"OrderDelivered\",\"type\":\"event\"},{\"anonymous\":false,\"inputs\":[{\"indexed\":true,\"internalType\":\"bytes32\",\"name\":\"merchantId\",\"type\":\"bytes32\"},{\"indexed\":true,\"internalType\":\"bytes32\",\"name\":\"orderId\",\"type\":\"bytes32\"},{\"indexed\":false,\"internalType\":\"uint64\",\"name\":\"resolveBy\",\"type\":\"uint64\"}],\"name\":\"OrderDisputed\",\"type\":\"event\"},{\"anonymous\":false,\"inputs\":[{\"indexed\":true,\"internalType\":\"bytes32\",\"name\":\"merchantId\",\"type\":\"bytes32\"},{\"indexed\":true,\"internalType\":\"bytes32\",\"name\":\"orderId\",\"type\":\"bytes32\"},{\"indexed\":true,\"internalType\":\"address\",\"name\":\"payer\",\"type\":\"address\"},{\"indexed\":false,\"internalType\":\"address\",\"name\":\"beneficiary\",\"type\":\"address\"},{\"indexed\":false,\"internalType\":\"address\",\"name\":\"confirmer\",\"type\":\"address\"},{\"indexed\":false,\"internalType\":\"uint256\",\"name\":\"amount\",\"type\":\"uint256\"},{\"indexed\":false,\"internalType\":\"uint64\",\"name\":\"deliverBy\",\"type\":\"uint64\"},{\"indexed\":false,\"internalType\":\"uint32\",\"name\":\"confirmWindow\",\"type\":\"uint32\"},{\"indexed\":false,\"internalType\":\"bytes32\",\"name\":\"quoteDigest\",\"type\":\"bytes32\"}],\"name\":\"OrderLocked\",\"type\":\"event\"},{\"anonymous\":false,\"inputs\":[{\"indexed\":true,\"internalType\":\"bytes32\",\"name\":\"merchantId\",\"type\":\"bytes32\"},{\"indexed\":true,\"internalType\":\"bytes32\",\"name\":\"orderId\",\"type\":\"bytes32\"},{\"indexed\":false,\"internalType\":\"address\",\"name\":\"beneficiary\",\"type\":\"address\"},{\"indexed\":false,\"internalType\":\"uint256\",\"name\":\"amount\",\"type\":\"uint256\"},{\"indexed\":false,\"internalType\":\"enumOrderEscrow.Payout\",\"name\":\"reason\",\"type\":\"uint8\"}],\"name\":\"OrderReleased\",\"type\":\"event\"},{\"inputs\":[],\"name\":\"ChangeLapsed\",\"type\":\"error\"},{\"inputs\":[],\"name\":\"ChangeNotReady\",\"type\":\"error\"},{\"inputs\":[],\"name\":\"ChangeNotScheduled\",\"type\":\"error\"},{\"inputs\":[],\"name\":\"ChangeWaiting\",\"type\":\"error\"},{\"inputs\":[],\"name\":\"InvalidMerchant\",\"type\":\"error\"},{\"inputs\":[],\"name\":\"InvalidParameters\",\"type\":\"error\"},{\"inputs\":[],\"name\":\"InvalidQuote\",\"type\":\"error\"},{\"inputs\":[],\"name\":\"InvalidSignature\",\"type\":\"error\"},{\"inputs\":[],\"name\":\"InvalidState\",\"type\":\"error\"},{\"inputs\":[],\"name\":\"InvalidTime\",\"type\":\"error\"},{\"inputs\":[],\"name\":\"OrderAlreadyPaid\",\"type\":\"error\"},{\"inputs\":[],\"name\":\"Reentered\",\"type\":\"error\"},{\"inputs\":[],\"name\":\"TokenBalanceMismatch\",\"type\":\"error\"},{\"inputs\":[],\"name\":\"TokenTransferFailed\",\"type\":\"error\"},{\"inputs\":[],\"name\":\"Unauthorized\",\"type\":\"error\"},{\"inputs\":[],\"name\":\"WrongDomain\",\"type\":\"error\"}]",
+	ABI: "[{\"inputs\":[{\"internalType\":\"address\",\"name\":\"asset_\",\"type\":\"address\"},{\"internalType\":\"address\",\"name\":\"governor_\",\"type\":\"address\"},{\"internalType\":\"address\",\"name\":\"arbiter_\",\"type\":\"address\"}],\"stateMutability\":\"nonpayable\",\"type\":\"constructor\"},{\"inputs\":[],\"name\":\"CANCEL_TYPEHASH\",\"outputs\":[{\"internalType\":\"bytes32\",\"name\":\"\",\"type\":\"bytes32\"}],\"stateMutability\":\"view\",\"type\":\"function\"},{\"inputs\":[],\"name\":\"CHAIN_ID\",\"outputs\":[{\"internalType\":\"uint256\",\"name\":\"\",\"type\":\"uint256\"}],\"stateMutability\":\"view\",\"type\":\"function\"},{\"inputs\":[],\"name\":\"CHANGE_CANCEL_TYPEHASH\",\"outputs\":[{\"internalType\":\"bytes32\",\"name\":\"\",\"type\":\"bytes32\"}],\"stateMutability\":\"view\",\"type\":\"function\"},{\"inputs\":[],\"name\":\"CHANGE_DELAY\",\"outputs\":[{\"internalType\":\"uint64\",\"name\":\"\",\"type\":\"uint64\"}],\"stateMutability\":\"view\",\"type\":\"function\"},{\"inputs\":[],\"name\":\"CHANGE_WINDOW\",\"outputs\":[{\"internalType\":\"uint64\",\"name\":\"\",\"type\":\"uint64\"}],\"stateMutability\":\"view\",\"type\":\"function\"},{\"inputs\":[],\"name\":\"CLAIMABLE_WITHDRAWAL_TYPEHASH\",\"outputs\":[{\"internalType\":\"bytes32\",\"name\":\"\",\"type\":\"bytes32\"}],\"stateMutability\":\"view\",\"type\":\"function\"},{\"inputs\":[],\"name\":\"CONFIGURE_MERCHANT\",\"outputs\":[{\"internalType\":\"bytes32\",\"name\":\"\",\"type\":\"bytes32\"}],\"stateMutability\":\"view\",\"type\":\"function\"},{\"inputs\":[],\"name\":\"DELIVERY_TYPEHASH\",\"outputs\":[{\"internalType\":\"bytes32\",\"name\":\"\",\"type\":\"bytes32\"}],\"stateMutability\":\"view\",\"type\":\"function\"},{\"inputs\":[],\"name\":\"DISPUTE_TYPEHASH\",\"outputs\":[{\"internalType\":\"bytes32\",\"name\":\"\",\"type\":\"bytes32\"}],\"stateMutability\":\"view\",\"type\":\"function\"},{\"inputs\":[],\"name\":\"DISPUTE_WINDOW\",\"outputs\":[{\"internalType\":\"uint32\",\"name\":\"\",\"type\":\"uint32\"}],\"stateMutability\":\"view\",\"type\":\"function\"},{\"inputs\":[],\"name\":\"LOCK_TYPEHASH\",\"outputs\":[{\"internalType\":\"bytes32\",\"name\":\"\",\"type\":\"bytes32\"}],\"stateMutability\":\"view\",\"type\":\"function\"},{\"inputs\":[],\"name\":\"MAX_BATCH\",\"outputs\":[{\"internalType\":\"uint256\",\"name\":\"\",\"type\":\"uint256\"}],\"stateMutability\":\"view\",\"type\":\"function\"},{\"inputs\":[],\"name\":\"MAX_WINDOW\",\"outputs\":[{\"internalType\":\"uint32\",\"name\":\"\",\"type\":\"uint32\"}],\"stateMutability\":\"view\",\"type\":\"function\"},{\"inputs\":[],\"name\":\"MIN_WINDOW\",\"outputs\":[{\"internalType\":\"uint32\",\"name\":\"\",\"type\":\"uint32\"}],\"stateMutability\":\"view\",\"type\":\"function\"},{\"inputs\":[],\"name\":\"RECEIPT_TYPEHASH\",\"outputs\":[{\"internalType\":\"bytes32\",\"name\":\"\",\"type\":\"bytes32\"}],\"stateMutability\":\"view\",\"type\":\"function\"},{\"inputs\":[],\"name\":\"RECOVER_SURPLUS\",\"outputs\":[{\"internalType\":\"bytes32\",\"name\":\"\",\"type\":\"bytes32\"}],\"stateMutability\":\"view\",\"type\":\"function\"},{\"inputs\":[],\"name\":\"SET_ARBITER\",\"outputs\":[{\"internalType\":\"bytes32\",\"name\":\"\",\"type\":\"bytes32\"}],\"stateMutability\":\"view\",\"type\":\"function\"},{\"inputs\":[],\"name\":\"SET_GOVERNOR\",\"outputs\":[{\"internalType\":\"bytes32\",\"name\":\"\",\"type\":\"bytes32\"}],\"stateMutability\":\"view\",\"type\":\"function\"},{\"inputs\":[],\"name\":\"WITHDRAW_DISPUTE_TYPEHASH\",\"outputs\":[{\"internalType\":\"bytes32\",\"name\":\"\",\"type\":\"bytes32\"}],\"stateMutability\":\"view\",\"type\":\"function\"},{\"inputs\":[],\"name\":\"acceptGovernor\",\"outputs\":[],\"stateMutability\":\"nonpayable\",\"type\":\"function\"},{\"inputs\":[{\"internalType\":\"bytes32\",\"name\":\"typehash\",\"type\":\"bytes32\"},{\"internalType\":\"bytes32\",\"name\":\"merchantId\",\"type\":\"bytes32\"},{\"internalType\":\"bytes32\",\"name\":\"orderId\",\"type\":\"bytes32\"}],\"name\":\"actionDigest\",\"outputs\":[{\"internalType\":\"bytes32\",\"name\":\"\",\"type\":\"bytes32\"}],\"stateMutability\":\"view\",\"type\":\"function\"},{\"inputs\":[],\"name\":\"arbiter\",\"outputs\":[{\"internalType\":\"address\",\"name\":\"\",\"type\":\"address\"}],\"stateMutability\":\"view\",\"type\":\"function\"},{\"inputs\":[],\"name\":\"asset\",\"outputs\":[{\"internalType\":\"address\",\"name\":\"\",\"type\":\"address\"}],\"stateMutability\":\"view\",\"type\":\"function\"},{\"inputs\":[{\"internalType\":\"bytes32\",\"name\":\"typehash\",\"type\":\"bytes32\"},{\"internalType\":\"bytes32\",\"name\":\"merchantId\",\"type\":\"bytes32\"},{\"internalType\":\"bytes32\",\"name\":\"orderId\",\"type\":\"bytes32\"}],\"name\":\"buyerDigest\",\"outputs\":[{\"internalType\":\"bytes32\",\"name\":\"\",\"type\":\"bytes32\"}],\"stateMutability\":\"view\",\"type\":\"function\"},{\"inputs\":[{\"internalType\":\"bytes32\",\"name\":\"merchantId\",\"type\":\"bytes32\"},{\"internalType\":\"bytes32\",\"name\":\"orderId\",\"type\":\"bytes32\"},{\"internalType\":\"bytes\",\"name\":\"signature\",\"type\":\"bytes\"}],\"name\":\"cancel\",\"outputs\":[],\"stateMutability\":\"nonpayable\",\"type\":\"function\"},{\"inputs\":[{\"internalType\":\"bytes32\",\"name\":\"changeId\",\"type\":\"bytes32\"}],\"name\":\"cancelChange\",\"outputs\":[],\"stateMutability\":\"nonpayable\",\"type\":\"function\"},{\"inputs\":[{\"internalType\":\"bytes32\",\"name\":\"changeId\",\"type\":\"bytes32\"},{\"internalType\":\"bytes\",\"name\":\"signature\",\"type\":\"bytes\"}],\"name\":\"cancelChangeBySignature\",\"outputs\":[],\"stateMutability\":\"nonpayable\",\"type\":\"function\"},{\"inputs\":[{\"internalType\":\"bytes32\",\"name\":\"changeId\",\"type\":\"bytes32\"}],\"name\":\"changeCancelDigest\",\"outputs\":[{\"internalType\":\"bytes32\",\"name\":\"\",\"type\":\"bytes32\"}],\"stateMutability\":\"view\",\"type\":\"function\"},{\"inputs\":[{\"internalType\":\"bytes32\",\"name\":\"merchantId\",\"type\":\"bytes32\"},{\"internalType\":\"bytes32\",\"name\":\"orderId\",\"type\":\"bytes32\"}],\"name\":\"claim\",\"outputs\":[],\"stateMutability\":\"nonpayable\",\"type\":\"function\"},{\"inputs\":[{\"internalType\":\"bytes32\",\"name\":\"merchantId\",\"type\":\"bytes32\"},{\"internalType\":\"address\",\"name\":\"beneficiary\",\"type\":\"address\"},{\"internalType\":\"bytes32[]\",\"name\":\"orderIds\",\"type\":\"bytes32[]\"}],\"name\":\"claimBatch\",\"outputs\":[{\"internalType\":\"uint256\",\"name\":\"total\",\"type\":\"uint256\"}],\"stateMutability\":\"nonpayable\",\"type\":\"function\"},{\"inputs\":[{\"internalType\":\"bytes32\",\"name\":\"merchantId\",\"type\":\"bytes32\"},{\"internalType\":\"bytes32\",\"name\":\"orderId\",\"type\":\"bytes32\"}],\"name\":\"claimStatus\",\"outputs\":[{\"internalType\":\"enumOrderEscrow.SkipReason\",\"name\":\"\",\"type\":\"uint8\"}],\"stateMutability\":\"view\",\"type\":\"function\"},{\"inputs\":[{\"internalType\":\"address\",\"name\":\"\",\"type\":\"address\"}],\"name\":\"claimable\",\"outputs\":[{\"internalType\":\"uint256\",\"name\":\"\",\"type\":\"uint256\"}],\"stateMutability\":\"view\",\"type\":\"function\"},{\"inputs\":[{\"internalType\":\"address\",\"name\":\"\",\"type\":\"address\"}],\"name\":\"claimableNonce\",\"outputs\":[{\"internalType\":\"uint256\",\"name\":\"\",\"type\":\"uint256\"}],\"stateMutability\":\"view\",\"type\":\"function\"},{\"inputs\":[{\"internalType\":\"address\",\"name\":\"account\",\"type\":\"address\"},{\"internalType\":\"address\",\"name\":\"to\",\"type\":\"address\"},{\"internalType\":\"uint64\",\"name\":\"validUntil\",\"type\":\"uint64\"}],\"name\":\"claimableWithdrawalDigest\",\"outputs\":[{\"internalType\":\"bytes32\",\"name\":\"\",\"type\":\"bytes32\"}],\"stateMutability\":\"view\",\"type\":\"function\"},{\"inputs\":[{\"internalType\":\"bytes\",\"name\":\"call\",\"type\":\"bytes\"}],\"name\":\"closeOrCredit\",\"outputs\":[{\"internalType\":\"bytes\",\"name\":\"result\",\"type\":\"bytes\"}],\"stateMutability\":\"nonpayable\",\"type\":\"function\"},{\"inputs\":[{\"internalType\":\"bytes32\",\"name\":\"merchantId\",\"type\":\"bytes32\"},{\"internalType\":\"address\",\"name\":\"signer\",\"type\":\"address\"},{\"internalType\":\"address\",\"name\":\"beneficiary\",\"type\":\"address\"},{\"internalType\":\"uint32\",\"name\":\"confirmWindow\",\"type\":\"uint32\"},{\"internalType\":\"uint32\",\"name\":\"deliveryWindow\",\"type\":\"uint32\"}],\"name\":\"configureMerchant\",\"outputs\":[],\"stateMutability\":\"nonpayable\",\"type\":\"function\"},{\"inputs\":[{\"internalType\":\"bytes32\",\"name\":\"merchantId\",\"type\":\"bytes32\"},{\"internalType\":\"bytes32\",\"name\":\"orderId\",\"type\":\"bytes32\"},{\"internalType\":\"bytes\",\"name\":\"signature\",\"type\":\"bytes\"}],\"name\":\"dispute\",\"outputs\":[],\"stateMutability\":\"nonpayable\",\"type\":\"function\"},{\"inputs\":[],\"name\":\"domainSeparator\",\"outputs\":[{\"internalType\":\"bytes32\",\"name\":\"\",\"type\":\"bytes32\"}],\"stateMutability\":\"view\",\"type\":\"function\"},{\"inputs\":[],\"name\":\"governor\",\"outputs\":[{\"internalType\":\"address\",\"name\":\"\",\"type\":\"address\"}],\"stateMutability\":\"view\",\"type\":\"function\"},{\"inputs\":[{\"components\":[{\"internalType\":\"bytes32\",\"name\":\"quoteId\",\"type\":\"bytes32\"},{\"internalType\":\"bytes32\",\"name\":\"tenantCommitment\",\"type\":\"bytes32\"},{\"internalType\":\"bytes32\",\"name\":\"branchCommitment\",\"type\":\"bytes32\"},{\"internalType\":\"bytes32\",\"name\":\"orderId\",\"type\":\"bytes32\"},{\"internalType\":\"bytes32\",\"name\":\"merchantId\",\"type\":\"bytes32\"},{\"internalType\":\"bytes32\",\"name\":\"claimCommitment\",\"type\":\"bytes32\"},{\"internalType\":\"bytes32\",\"name\":\"intentCommitment\",\"type\":\"bytes32\"},{\"internalType\":\"address\",\"name\":\"payer\",\"type\":\"address\"},{\"internalType\":\"address\",\"name\":\"asset\",\"type\":\"address\"},{\"internalType\":\"address\",\"name\":\"beneficiary\",\"type\":\"address\"},{\"internalType\":\"uint256\",\"name\":\"amount\",\"type\":\"uint256\"},{\"internalType\":\"uint256\",\"name\":\"nonce\",\"type\":\"uint256\"},{\"internalType\":\"uint64\",\"name\":\"merchantKeyVersion\",\"type\":\"uint64\"},{\"internalType\":\"uint64\",\"name\":\"beneficiaryVersion\",\"type\":\"uint64\"},{\"internalType\":\"uint64\",\"name\":\"payerGeneration\",\"type\":\"uint64\"},{\"internalType\":\"uint64\",\"name\":\"issuedAt\",\"type\":\"uint64\"},{\"internalType\":\"uint64\",\"name\":\"expiresAt\",\"type\":\"uint64\"},{\"internalType\":\"uint8\",\"name\":\"mode\",\"type\":\"uint8\"},{\"internalType\":\"uint8\",\"name\":\"payerRole\",\"type\":\"uint8\"}],\"internalType\":\"structPaymentTypesV2.MerchantQuote\",\"name\":\"quote\",\"type\":\"tuple\"},{\"internalType\":\"address\",\"name\":\"confirmer\",\"type\":\"address\"},{\"internalType\":\"bytes\",\"name\":\"merchantSignature\",\"type\":\"bytes\"},{\"internalType\":\"bytes\",\"name\":\"payerSignature\",\"type\":\"bytes\"}],\"name\":\"lock\",\"outputs\":[],\"stateMutability\":\"nonpayable\",\"type\":\"function\"},{\"inputs\":[{\"components\":[{\"internalType\":\"bytes32\",\"name\":\"quoteId\",\"type\":\"bytes32\"},{\"internalType\":\"bytes32\",\"name\":\"tenantCommitment\",\"type\":\"bytes32\"},{\"internalType\":\"bytes32\",\"name\":\"branchCommitment\",\"type\":\"bytes32\"},{\"internalType\":\"bytes32\",\"name\":\"orderId\",\"type\":\"bytes32\"},{\"internalType\":\"bytes32\",\"name\":\"merchantId\",\"type\":\"bytes32\"},{\"internalType\":\"bytes32\",\"name\":\"claimCommitment\",\"type\":\"bytes32\"},{\"internalType\":\"bytes32\",\"name\":\"intentCommitment\",\"type\":\"bytes32\"},{\"internalType\":\"address\",\"name\":\"payer\",\"type\":\"address\"},{\"internalType\":\"address\",\"name\":\"asset\",\"type\":\"address\"},{\"internalType\":\"address\",\"name\":\"beneficiary\",\"type\":\"address\"},{\"internalType\":\"uint256\",\"name\":\"amount\",\"type\":\"uint256\"},{\"internalType\":\"uint256\",\"name\":\"nonce\",\"type\":\"uint256\"},{\"internalType\":\"uint64\",\"name\":\"merchantKeyVersion\",\"type\":\"uint64\"},{\"internalType\":\"uint64\",\"name\":\"beneficiaryVersion\",\"type\":\"uint64\"},{\"internalType\":\"uint64\",\"name\":\"payerGeneration\",\"type\":\"uint64\"},{\"internalType\":\"uint64\",\"name\":\"issuedAt\",\"type\":\"uint64\"},{\"internalType\":\"uint64\",\"name\":\"expiresAt\",\"type\":\"uint64\"},{\"internalType\":\"uint8\",\"name\":\"mode\",\"type\":\"uint8\"},{\"internalType\":\"uint8\",\"name\":\"payerRole\",\"type\":\"uint8\"}],\"internalType\":\"structPaymentTypesV2.MerchantQuote\",\"name\":\"quote\",\"type\":\"tuple\"},{\"internalType\":\"address\",\"name\":\"confirmer\",\"type\":\"address\"}],\"name\":\"lockNonce\",\"outputs\":[{\"internalType\":\"bytes32\",\"name\":\"\",\"type\":\"bytes32\"}],\"stateMutability\":\"view\",\"type\":\"function\"},{\"inputs\":[{\"internalType\":\"bytes32\",\"name\":\"merchantId\",\"type\":\"bytes32\"},{\"internalType\":\"bytes32\",\"name\":\"orderId\",\"type\":\"bytes32\"},{\"internalType\":\"bytes\",\"name\":\"signature\",\"type\":\"bytes\"}],\"name\":\"markDelivered\",\"outputs\":[],\"stateMutability\":\"nonpayable\",\"type\":\"function\"},{\"inputs\":[{\"internalType\":\"bytes32\",\"name\":\"\",\"type\":\"bytes32\"}],\"name\":\"merchants\",\"outputs\":[{\"internalType\":\"address\",\"name\":\"signer\",\"type\":\"address\"},{\"internalType\":\"address\",\"name\":\"beneficiary\",\"type\":\"address\"},{\"internalType\":\"uint64\",\"name\":\"keyVersion\",\"type\":\"uint64\"},{\"internalType\":\"uint64\",\"name\":\"beneficiaryVersion\",\"type\":\"uint64\"},{\"internalType\":\"uint32\",\"name\":\"confirmWindow\",\"type\":\"uint32\"},{\"internalType\":\"uint32\",\"name\":\"deliveryWindow\",\"type\":\"uint32\"},{\"internalType\":\"bool\",\"name\":\"active\",\"type\":\"bool\"}],\"stateMutability\":\"view\",\"type\":\"function\"},{\"inputs\":[{\"internalType\":\"address\",\"name\":\"next\",\"type\":\"address\"}],\"name\":\"nominateGovernor\",\"outputs\":[{\"internalType\":\"bytes32\",\"name\":\"changeId\",\"type\":\"bytes32\"}],\"stateMutability\":\"nonpayable\",\"type\":\"function\"},{\"inputs\":[{\"internalType\":\"bytes32\",\"name\":\"\",\"type\":\"bytes32\"},{\"internalType\":\"bytes32\",\"name\":\"\",\"type\":\"bytes32\"}],\"name\":\"orderSigner\",\"outputs\":[{\"internalType\":\"address\",\"name\":\"\",\"type\":\"address\"}],\"stateMutability\":\"view\",\"type\":\"function\"},{\"inputs\":[{\"internalType\":\"bytes32\",\"name\":\"\",\"type\":\"bytes32\"},{\"internalType\":\"bytes32\",\"name\":\"\",\"type\":\"bytes32\"}],\"name\":\"orders\",\"outputs\":[{\"internalType\":\"address\",\"name\":\"payer\",\"type\":\"address\"},{\"internalType\":\"address\",\"name\":\"beneficiary\",\"type\":\"address\"},{\"internalType\":\"address\",\"name\":\"confirmer\",\"type\":\"address\"},{\"internalType\":\"uint256\",\"name\":\"amount\",\"type\":\"uint256\"},{\"internalType\":\"uint64\",\"name\":\"deliverBy\",\"type\":\"uint64\"},{\"internalType\":\"uint64\",\"name\":\"claimableAt\",\"type\":\"uint64\"},{\"internalType\":\"uint64\",\"name\":\"resolveBy\",\"type\":\"uint64\"},{\"internalType\":\"uint32\",\"name\":\"confirmWindow\",\"type\":\"uint32\"},{\"internalType\":\"enumOrderEscrow.State\",\"name\":\"state\",\"type\":\"uint8\"}],\"stateMutability\":\"view\",\"type\":\"function\"},{\"inputs\":[{\"internalType\":\"bytes32\",\"name\":\"kind\",\"type\":\"bytes32\"},{\"internalType\":\"bytes\",\"name\":\"arguments\",\"type\":\"bytes\"}],\"name\":\"pendingChange\",\"outputs\":[{\"internalType\":\"bytes32\",\"name\":\"changeId\",\"type\":\"bytes32\"},{\"internalType\":\"uint64\",\"name\":\"readyAt\",\"type\":\"uint64\"}],\"stateMutability\":\"view\",\"type\":\"function\"},{\"inputs\":[],\"name\":\"pendingGovernor\",\"outputs\":[{\"internalType\":\"address\",\"name\":\"\",\"type\":\"address\"}],\"stateMutability\":\"view\",\"type\":\"function\"},{\"inputs\":[{\"internalType\":\"address\",\"name\":\"to\",\"type\":\"address\"},{\"internalType\":\"uint256\",\"name\":\"amount\",\"type\":\"uint256\"}],\"name\":\"pushOut\",\"outputs\":[],\"stateMutability\":\"nonpayable\",\"type\":\"function\"},{\"inputs\":[{\"components\":[{\"internalType\":\"bytes32\",\"name\":\"quoteId\",\"type\":\"bytes32\"},{\"internalType\":\"bytes32\",\"name\":\"tenantCommitment\",\"type\":\"bytes32\"},{\"internalType\":\"bytes32\",\"name\":\"branchCommitment\",\"type\":\"bytes32\"},{\"internalType\":\"bytes32\",\"name\":\"orderId\",\"type\":\"bytes32\"},{\"internalType\":\"bytes32\",\"name\":\"merchantId\",\"type\":\"bytes32\"},{\"internalType\":\"bytes32\",\"name\":\"claimCommitment\",\"type\":\"bytes32\"},{\"internalType\":\"bytes32\",\"name\":\"intentCommitment\",\"type\":\"bytes32\"},{\"internalType\":\"address\",\"name\":\"payer\",\"type\":\"address\"},{\"internalType\":\"address\",\"name\":\"asset\",\"type\":\"address\"},{\"internalType\":\"address\",\"name\":\"beneficiary\",\"type\":\"address\"},{\"internalType\":\"uint256\",\"name\":\"amount\",\"type\":\"uint256\"},{\"internalType\":\"uint256\",\"name\":\"nonce\",\"type\":\"uint256\"},{\"internalType\":\"uint64\",\"name\":\"merchantKeyVersion\",\"type\":\"uint64\"},{\"internalType\":\"uint64\",\"name\":\"beneficiaryVersion\",\"type\":\"uint64\"},{\"internalType\":\"uint64\",\"name\":\"payerGeneration\",\"type\":\"uint64\"},{\"internalType\":\"uint64\",\"name\":\"issuedAt\",\"type\":\"uint64\"},{\"internalType\":\"uint64\",\"name\":\"expiresAt\",\"type\":\"uint64\"},{\"internalType\":\"uint8\",\"name\":\"mode\",\"type\":\"uint8\"},{\"internalType\":\"uint8\",\"name\":\"payerRole\",\"type\":\"uint8\"}],\"internalType\":\"structPaymentTypesV2.MerchantQuote\",\"name\":\"quote\",\"type\":\"tuple\"}],\"name\":\"quoteDigest\",\"outputs\":[{\"internalType\":\"bytes32\",\"name\":\"\",\"type\":\"bytes32\"}],\"stateMutability\":\"view\",\"type\":\"function\"},{\"inputs\":[{\"internalType\":\"address\",\"name\":\"to\",\"type\":\"address\"},{\"internalType\":\"uint256\",\"name\":\"amount\",\"type\":\"uint256\"}],\"name\":\"recoverSurplus\",\"outputs\":[],\"stateMutability\":\"nonpayable\",\"type\":\"function\"},{\"inputs\":[{\"internalType\":\"bytes32\",\"name\":\"merchantId\",\"type\":\"bytes32\"},{\"internalType\":\"bytes32\",\"name\":\"orderId\",\"type\":\"bytes32\"}],\"name\":\"refundExpiredDispute\",\"outputs\":[],\"stateMutability\":\"nonpayable\",\"type\":\"function\"},{\"inputs\":[{\"internalType\":\"bytes32\",\"name\":\"merchantId\",\"type\":\"bytes32\"},{\"internalType\":\"bytes32\",\"name\":\"orderId\",\"type\":\"bytes32\"}],\"name\":\"refundUndelivered\",\"outputs\":[],\"stateMutability\":\"nonpayable\",\"type\":\"function\"},{\"inputs\":[{\"internalType\":\"bytes32\",\"name\":\"merchantId\",\"type\":\"bytes32\"},{\"internalType\":\"bytes32\",\"name\":\"orderId\",\"type\":\"bytes32\"},{\"internalType\":\"bytes\",\"name\":\"signature\",\"type\":\"bytes\"}],\"name\":\"release\",\"outputs\":[],\"stateMutability\":\"nonpayable\",\"type\":\"function\"},{\"inputs\":[{\"internalType\":\"bytes32\",\"name\":\"merchantId\",\"type\":\"bytes32\"},{\"internalType\":\"bytes32\",\"name\":\"orderId\",\"type\":\"bytes32\"},{\"internalType\":\"bool\",\"name\":\"payMerchant\",\"type\":\"bool\"}],\"name\":\"resolve\",\"outputs\":[],\"stateMutability\":\"nonpayable\",\"type\":\"function\"},{\"inputs\":[{\"internalType\":\"address\",\"name\":\"next\",\"type\":\"address\"}],\"name\":\"scheduleArbiter\",\"outputs\":[{\"internalType\":\"bytes32\",\"name\":\"changeId\",\"type\":\"bytes32\"}],\"stateMutability\":\"nonpayable\",\"type\":\"function\"},{\"inputs\":[{\"internalType\":\"bytes32\",\"name\":\"merchantId\",\"type\":\"bytes32\"},{\"internalType\":\"address\",\"name\":\"signer\",\"type\":\"address\"},{\"internalType\":\"address\",\"name\":\"beneficiary\",\"type\":\"address\"},{\"internalType\":\"uint32\",\"name\":\"confirmWindow\",\"type\":\"uint32\"},{\"internalType\":\"uint32\",\"name\":\"deliveryWindow\",\"type\":\"uint32\"}],\"name\":\"scheduleMerchantConfiguration\",\"outputs\":[{\"internalType\":\"bytes32\",\"name\":\"changeId\",\"type\":\"bytes32\"}],\"stateMutability\":\"nonpayable\",\"type\":\"function\"},{\"inputs\":[{\"internalType\":\"address\",\"name\":\"to\",\"type\":\"address\"},{\"internalType\":\"uint256\",\"name\":\"amount\",\"type\":\"uint256\"}],\"name\":\"scheduleSurplusRecovery\",\"outputs\":[{\"internalType\":\"bytes32\",\"name\":\"changeId\",\"type\":\"bytes32\"}],\"stateMutability\":\"nonpayable\",\"type\":\"function\"},{\"inputs\":[{\"internalType\":\"address\",\"name\":\"next\",\"type\":\"address\"}],\"name\":\"setArbiter\",\"outputs\":[],\"stateMutability\":\"nonpayable\",\"type\":\"function\"},{\"inputs\":[{\"internalType\":\"bytes32\",\"name\":\"merchantId\",\"type\":\"bytes32\"},{\"internalType\":\"bool\",\"name\":\"active\",\"type\":\"bool\"}],\"name\":\"setMerchantActive\",\"outputs\":[],\"stateMutability\":\"nonpayable\",\"type\":\"function\"},{\"inputs\":[{\"internalType\":\"bytes32\",\"name\":\"typehash\",\"type\":\"bytes32\"},{\"internalType\":\"bytes32\",\"name\":\"merchantId\",\"type\":\"bytes32\"},{\"internalType\":\"bytes32\",\"name\":\"orderId\",\"type\":\"bytes32\"},{\"internalType\":\"enumOrderEscrow.State\",\"name\":\"state\",\"type\":\"uint8\"}],\"name\":\"storeActionDigest\",\"outputs\":[{\"internalType\":\"bytes32\",\"name\":\"\",\"type\":\"bytes32\"}],\"stateMutability\":\"view\",\"type\":\"function\"},{\"inputs\":[],\"name\":\"surplus\",\"outputs\":[{\"internalType\":\"uint256\",\"name\":\"\",\"type\":\"uint256\"}],\"stateMutability\":\"view\",\"type\":\"function\"},{\"inputs\":[],\"name\":\"totalClaimable\",\"outputs\":[{\"internalType\":\"uint256\",\"name\":\"\",\"type\":\"uint256\"}],\"stateMutability\":\"view\",\"type\":\"function\"},{\"inputs\":[],\"name\":\"totalHeld\",\"outputs\":[{\"internalType\":\"uint256\",\"name\":\"\",\"type\":\"uint256\"}],\"stateMutability\":\"view\",\"type\":\"function\"},{\"inputs\":[{\"internalType\":\"address\",\"name\":\"account\",\"type\":\"address\"},{\"internalType\":\"address\",\"name\":\"to\",\"type\":\"address\"},{\"internalType\":\"uint64\",\"name\":\"validUntil\",\"type\":\"uint64\"},{\"internalType\":\"bytes\",\"name\":\"signature\",\"type\":\"bytes\"}],\"name\":\"withdrawClaimable\",\"outputs\":[],\"stateMutability\":\"nonpayable\",\"type\":\"function\"},{\"inputs\":[{\"internalType\":\"bytes32\",\"name\":\"merchantId\",\"type\":\"bytes32\"},{\"internalType\":\"bytes32\",\"name\":\"orderId\",\"type\":\"bytes32\"},{\"internalType\":\"bytes\",\"name\":\"signature\",\"type\":\"bytes\"}],\"name\":\"withdrawDispute\",\"outputs\":[],\"stateMutability\":\"nonpayable\",\"type\":\"function\"},{\"anonymous\":false,\"inputs\":[{\"indexed\":true,\"internalType\":\"address\",\"name\":\"arbiter\",\"type\":\"address\"}],\"name\":\"ArbiterChanged\",\"type\":\"event\"},{\"anonymous\":false,\"inputs\":[{\"indexed\":true,\"internalType\":\"bytes32\",\"name\":\"changeId\",\"type\":\"bytes32\"}],\"name\":\"ChangeApplied\",\"type\":\"event\"},{\"anonymous\":false,\"inputs\":[{\"indexed\":true,\"internalType\":\"bytes32\",\"name\":\"changeId\",\"type\":\"bytes32\"},{\"indexed\":false,\"internalType\":\"address\",\"name\":\"by\",\"type\":\"address\"}],\"name\":\"ChangeCancelled\",\"type\":\"event\"},{\"anonymous\":false,\"inputs\":[{\"indexed\":true,\"internalType\":\"bytes32\",\"name\":\"changeId\",\"type\":\"bytes32\"},{\"indexed\":true,\"internalType\":\"bytes32\",\"name\":\"kind\",\"type\":\"bytes32\"},{\"indexed\":true,\"internalType\":\"bytes32\",\"name\":\"subject\",\"type\":\"bytes32\"},{\"indexed\":false,\"internalType\":\"bytes\",\"name\":\"arguments\",\"type\":\"bytes\"},{\"indexed\":false,\"internalType\":\"uint64\",\"name\":\"readyAt\",\"type\":\"uint64\"},{\"indexed\":false,\"internalType\":\"uint64\",\"name\":\"lapsesAt\",\"type\":\"uint64\"}],\"name\":\"ChangeScheduled\",\"type\":\"event\"},{\"anonymous\":false,\"inputs\":[{\"indexed\":true,\"internalType\":\"bytes32\",\"name\":\"merchantId\",\"type\":\"bytes32\"},{\"indexed\":true,\"internalType\":\"bytes32\",\"name\":\"orderId\",\"type\":\"bytes32\"},{\"indexed\":false,\"internalType\":\"enumOrderEscrow.SkipReason\",\"name\":\"reason\",\"type\":\"uint8\"}],\"name\":\"ClaimSkipped\",\"type\":\"event\"},{\"anonymous\":false,\"inputs\":[{\"indexed\":true,\"internalType\":\"address\",\"name\":\"account\",\"type\":\"address\"},{\"indexed\":true,\"internalType\":\"address\",\"name\":\"to\",\"type\":\"address\"},{\"indexed\":false,\"internalType\":\"uint256\",\"name\":\"amount\",\"type\":\"uint256\"}],\"name\":\"ClaimableWithdrawn\",\"type\":\"event\"},{\"anonymous\":false,\"inputs\":[{\"indexed\":true,\"internalType\":\"address\",\"name\":\"previous\",\"type\":\"address\"},{\"indexed\":true,\"internalType\":\"address\",\"name\":\"next\",\"type\":\"address\"}],\"name\":\"GovernorChanged\",\"type\":\"event\"},{\"anonymous\":false,\"inputs\":[{\"indexed\":true,\"internalType\":\"address\",\"name\":\"next\",\"type\":\"address\"},{\"indexed\":false,\"internalType\":\"bytes32\",\"name\":\"changeId\",\"type\":\"bytes32\"}],\"name\":\"GovernorNominated\",\"type\":\"event\"},{\"anonymous\":false,\"inputs\":[{\"indexed\":true,\"internalType\":\"bytes32\",\"name\":\"merchantId\",\"type\":\"bytes32\"},{\"indexed\":false,\"internalType\":\"bool\",\"name\":\"active\",\"type\":\"bool\"}],\"name\":\"MerchantActive\",\"type\":\"event\"},{\"anonymous\":false,\"inputs\":[{\"indexed\":true,\"internalType\":\"bytes32\",\"name\":\"merchantId\",\"type\":\"bytes32\"},{\"indexed\":false,\"internalType\":\"address\",\"name\":\"signer\",\"type\":\"address\"},{\"indexed\":false,\"internalType\":\"address\",\"name\":\"beneficiary\",\"type\":\"address\"},{\"indexed\":false,\"internalType\":\"uint64\",\"name\":\"keyVersion\",\"type\":\"uint64\"},{\"indexed\":false,\"internalType\":\"uint64\",\"name\":\"beneficiaryVersion\",\"type\":\"uint64\"},{\"indexed\":false,\"internalType\":\"uint32\",\"name\":\"confirmWindow\",\"type\":\"uint32\"},{\"indexed\":false,\"internalType\":\"uint32\",\"name\":\"deliveryWindow\",\"type\":\"uint32\"}],\"name\":\"MerchantConfigured\",\"type\":\"event\"},{\"anonymous\":false,\"inputs\":[{\"indexed\":true,\"internalType\":\"bytes32\",\"name\":\"merchantId\",\"type\":\"bytes32\"},{\"indexed\":true,\"internalType\":\"bytes32\",\"name\":\"orderId\",\"type\":\"bytes32\"},{\"indexed\":false,\"internalType\":\"address\",\"name\":\"payer\",\"type\":\"address\"},{\"indexed\":false,\"internalType\":\"uint256\",\"name\":\"amount\",\"type\":\"uint256\"},{\"indexed\":false,\"internalType\":\"enumOrderEscrow.Refund\",\"name\":\"reason\",\"type\":\"uint8\"}],\"name\":\"OrderCancelled\",\"type\":\"event\"},{\"anonymous\":false,\"inputs\":[{\"indexed\":true,\"internalType\":\"bytes32\",\"name\":\"merchantId\",\"type\":\"bytes32\"},{\"indexed\":true,\"internalType\":\"bytes32\",\"name\":\"orderId\",\"type\":\"bytes32\"},{\"indexed\":false,\"internalType\":\"address\",\"name\":\"account\",\"type\":\"address\"},{\"indexed\":false,\"internalType\":\"uint256\",\"name\":\"amount\",\"type\":\"uint256\"}],\"name\":\"OrderCredited\",\"type\":\"event\"},{\"anonymous\":false,\"inputs\":[{\"indexed\":true,\"internalType\":\"bytes32\",\"name\":\"merchantId\",\"type\":\"bytes32\"},{\"indexed\":true,\"internalType\":\"bytes32\",\"name\":\"orderId\",\"type\":\"bytes32\"},{\"indexed\":false,\"internalType\":\"uint64\",\"name\":\"claimableAt\",\"type\":\"uint64\"}],\"name\":\"OrderDelivered\",\"type\":\"event\"},{\"anonymous\":false,\"inputs\":[{\"indexed\":true,\"internalType\":\"bytes32\",\"name\":\"merchantId\",\"type\":\"bytes32\"},{\"indexed\":true,\"internalType\":\"bytes32\",\"name\":\"orderId\",\"type\":\"bytes32\"},{\"indexed\":false,\"internalType\":\"uint64\",\"name\":\"resolveBy\",\"type\":\"uint64\"}],\"name\":\"OrderDisputed\",\"type\":\"event\"},{\"anonymous\":false,\"inputs\":[{\"indexed\":true,\"internalType\":\"bytes32\",\"name\":\"merchantId\",\"type\":\"bytes32\"},{\"indexed\":true,\"internalType\":\"bytes32\",\"name\":\"orderId\",\"type\":\"bytes32\"},{\"indexed\":true,\"internalType\":\"address\",\"name\":\"payer\",\"type\":\"address\"},{\"indexed\":false,\"internalType\":\"address\",\"name\":\"beneficiary\",\"type\":\"address\"},{\"indexed\":false,\"internalType\":\"address\",\"name\":\"confirmer\",\"type\":\"address\"},{\"indexed\":false,\"internalType\":\"uint256\",\"name\":\"amount\",\"type\":\"uint256\"},{\"indexed\":false,\"internalType\":\"uint64\",\"name\":\"deliverBy\",\"type\":\"uint64\"},{\"indexed\":false,\"internalType\":\"uint32\",\"name\":\"confirmWindow\",\"type\":\"uint32\"},{\"indexed\":false,\"internalType\":\"bytes32\",\"name\":\"quoteDigest\",\"type\":\"bytes32\"}],\"name\":\"OrderLocked\",\"type\":\"event\"},{\"anonymous\":false,\"inputs\":[{\"indexed\":true,\"internalType\":\"bytes32\",\"name\":\"merchantId\",\"type\":\"bytes32\"},{\"indexed\":true,\"internalType\":\"bytes32\",\"name\":\"orderId\",\"type\":\"bytes32\"},{\"indexed\":false,\"internalType\":\"address\",\"name\":\"beneficiary\",\"type\":\"address\"},{\"indexed\":false,\"internalType\":\"uint256\",\"name\":\"amount\",\"type\":\"uint256\"},{\"indexed\":false,\"internalType\":\"enumOrderEscrow.Payout\",\"name\":\"reason\",\"type\":\"uint8\"}],\"name\":\"OrderReleased\",\"type\":\"event\"},{\"anonymous\":false,\"inputs\":[{\"indexed\":true,\"internalType\":\"address\",\"name\":\"to\",\"type\":\"address\"},{\"indexed\":false,\"internalType\":\"uint256\",\"name\":\"amount\",\"type\":\"uint256\"}],\"name\":\"SurplusRecovered\",\"type\":\"event\"},{\"inputs\":[],\"name\":\"ChangeLapsed\",\"type\":\"error\"},{\"inputs\":[],\"name\":\"ChangeNotReady\",\"type\":\"error\"},{\"inputs\":[],\"name\":\"ChangeNotScheduled\",\"type\":\"error\"},{\"inputs\":[],\"name\":\"ChangeWaiting\",\"type\":\"error\"},{\"inputs\":[],\"name\":\"InvalidMerchant\",\"type\":\"error\"},{\"inputs\":[],\"name\":\"InvalidParameters\",\"type\":\"error\"},{\"inputs\":[],\"name\":\"InvalidQuote\",\"type\":\"error\"},{\"inputs\":[],\"name\":\"InvalidSignature\",\"type\":\"error\"},{\"inputs\":[],\"name\":\"InvalidState\",\"type\":\"error\"},{\"inputs\":[],\"name\":\"InvalidTime\",\"type\":\"error\"},{\"inputs\":[],\"name\":\"OrderAlreadyPaid\",\"type\":\"error\"},{\"inputs\":[],\"name\":\"Reentered\",\"type\":\"error\"},{\"inputs\":[],\"name\":\"TokenBalanceMismatch\",\"type\":\"error\"},{\"inputs\":[],\"name\":\"TokenTransferFailed\",\"type\":\"error\"},{\"inputs\":[],\"name\":\"Unauthorized\",\"type\":\"error\"},{\"inputs\":[],\"name\":\"WrongDomain\",\"type\":\"error\"}]",
 }
 
 // OrderescrowABI is the input ABI used to generate the binding from.
@@ -358,6 +358,37 @@ func (_Orderescrow *OrderescrowCallerSession) CHANGEWINDOW() (uint64, error) {
 	return _Orderescrow.Contract.CHANGEWINDOW(&_Orderescrow.CallOpts)
 }
 
+// CLAIMABLEWITHDRAWALTYPEHASH is a free data retrieval call binding the contract method 0x55b4ce3b.
+//
+// Solidity: function CLAIMABLE_WITHDRAWAL_TYPEHASH() view returns(bytes32)
+func (_Orderescrow *OrderescrowCaller) CLAIMABLEWITHDRAWALTYPEHASH(opts *bind.CallOpts) ([32]byte, error) {
+	var out []interface{}
+	err := _Orderescrow.contract.Call(opts, &out, "CLAIMABLE_WITHDRAWAL_TYPEHASH")
+
+	if err != nil {
+		return *new([32]byte), err
+	}
+
+	out0 := *abi.ConvertType(out[0], new([32]byte)).(*[32]byte)
+
+	return out0, err
+
+}
+
+// CLAIMABLEWITHDRAWALTYPEHASH is a free data retrieval call binding the contract method 0x55b4ce3b.
+//
+// Solidity: function CLAIMABLE_WITHDRAWAL_TYPEHASH() view returns(bytes32)
+func (_Orderescrow *OrderescrowSession) CLAIMABLEWITHDRAWALTYPEHASH() ([32]byte, error) {
+	return _Orderescrow.Contract.CLAIMABLEWITHDRAWALTYPEHASH(&_Orderescrow.CallOpts)
+}
+
+// CLAIMABLEWITHDRAWALTYPEHASH is a free data retrieval call binding the contract method 0x55b4ce3b.
+//
+// Solidity: function CLAIMABLE_WITHDRAWAL_TYPEHASH() view returns(bytes32)
+func (_Orderescrow *OrderescrowCallerSession) CLAIMABLEWITHDRAWALTYPEHASH() ([32]byte, error) {
+	return _Orderescrow.Contract.CLAIMABLEWITHDRAWALTYPEHASH(&_Orderescrow.CallOpts)
+}
+
 // CONFIGUREMERCHANT is a free data retrieval call binding the contract method 0xec43ec3d.
 //
 // Solidity: function CONFIGURE_MERCHANT() view returns(bytes32)
@@ -637,6 +668,37 @@ func (_Orderescrow *OrderescrowCallerSession) RECEIPTTYPEHASH() ([32]byte, error
 	return _Orderescrow.Contract.RECEIPTTYPEHASH(&_Orderescrow.CallOpts)
 }
 
+// RECOVERSURPLUS is a free data retrieval call binding the contract method 0x7c6e1f73.
+//
+// Solidity: function RECOVER_SURPLUS() view returns(bytes32)
+func (_Orderescrow *OrderescrowCaller) RECOVERSURPLUS(opts *bind.CallOpts) ([32]byte, error) {
+	var out []interface{}
+	err := _Orderescrow.contract.Call(opts, &out, "RECOVER_SURPLUS")
+
+	if err != nil {
+		return *new([32]byte), err
+	}
+
+	out0 := *abi.ConvertType(out[0], new([32]byte)).(*[32]byte)
+
+	return out0, err
+
+}
+
+// RECOVERSURPLUS is a free data retrieval call binding the contract method 0x7c6e1f73.
+//
+// Solidity: function RECOVER_SURPLUS() view returns(bytes32)
+func (_Orderescrow *OrderescrowSession) RECOVERSURPLUS() ([32]byte, error) {
+	return _Orderescrow.Contract.RECOVERSURPLUS(&_Orderescrow.CallOpts)
+}
+
+// RECOVERSURPLUS is a free data retrieval call binding the contract method 0x7c6e1f73.
+//
+// Solidity: function RECOVER_SURPLUS() view returns(bytes32)
+func (_Orderescrow *OrderescrowCallerSession) RECOVERSURPLUS() ([32]byte, error) {
+	return _Orderescrow.Contract.RECOVERSURPLUS(&_Orderescrow.CallOpts)
+}
+
 // SETARBITER is a free data retrieval call binding the contract method 0x05e812fe.
 //
 // Solidity: function SET_ARBITER() view returns(bytes32)
@@ -914,6 +976,99 @@ func (_Orderescrow *OrderescrowSession) ClaimStatus(merchantId [32]byte, orderId
 // Solidity: function claimStatus(bytes32 merchantId, bytes32 orderId) view returns(uint8)
 func (_Orderescrow *OrderescrowCallerSession) ClaimStatus(merchantId [32]byte, orderId [32]byte) (uint8, error) {
 	return _Orderescrow.Contract.ClaimStatus(&_Orderescrow.CallOpts, merchantId, orderId)
+}
+
+// Claimable is a free data retrieval call binding the contract method 0x402914f5.
+//
+// Solidity: function claimable(address ) view returns(uint256)
+func (_Orderescrow *OrderescrowCaller) Claimable(opts *bind.CallOpts, arg0 common.Address) (*big.Int, error) {
+	var out []interface{}
+	err := _Orderescrow.contract.Call(opts, &out, "claimable", arg0)
+
+	if err != nil {
+		return *new(*big.Int), err
+	}
+
+	out0 := *abi.ConvertType(out[0], new(*big.Int)).(**big.Int)
+
+	return out0, err
+
+}
+
+// Claimable is a free data retrieval call binding the contract method 0x402914f5.
+//
+// Solidity: function claimable(address ) view returns(uint256)
+func (_Orderescrow *OrderescrowSession) Claimable(arg0 common.Address) (*big.Int, error) {
+	return _Orderescrow.Contract.Claimable(&_Orderescrow.CallOpts, arg0)
+}
+
+// Claimable is a free data retrieval call binding the contract method 0x402914f5.
+//
+// Solidity: function claimable(address ) view returns(uint256)
+func (_Orderescrow *OrderescrowCallerSession) Claimable(arg0 common.Address) (*big.Int, error) {
+	return _Orderescrow.Contract.Claimable(&_Orderescrow.CallOpts, arg0)
+}
+
+// ClaimableNonce is a free data retrieval call binding the contract method 0x67726a09.
+//
+// Solidity: function claimableNonce(address ) view returns(uint256)
+func (_Orderescrow *OrderescrowCaller) ClaimableNonce(opts *bind.CallOpts, arg0 common.Address) (*big.Int, error) {
+	var out []interface{}
+	err := _Orderescrow.contract.Call(opts, &out, "claimableNonce", arg0)
+
+	if err != nil {
+		return *new(*big.Int), err
+	}
+
+	out0 := *abi.ConvertType(out[0], new(*big.Int)).(**big.Int)
+
+	return out0, err
+
+}
+
+// ClaimableNonce is a free data retrieval call binding the contract method 0x67726a09.
+//
+// Solidity: function claimableNonce(address ) view returns(uint256)
+func (_Orderescrow *OrderescrowSession) ClaimableNonce(arg0 common.Address) (*big.Int, error) {
+	return _Orderescrow.Contract.ClaimableNonce(&_Orderescrow.CallOpts, arg0)
+}
+
+// ClaimableNonce is a free data retrieval call binding the contract method 0x67726a09.
+//
+// Solidity: function claimableNonce(address ) view returns(uint256)
+func (_Orderescrow *OrderescrowCallerSession) ClaimableNonce(arg0 common.Address) (*big.Int, error) {
+	return _Orderescrow.Contract.ClaimableNonce(&_Orderescrow.CallOpts, arg0)
+}
+
+// ClaimableWithdrawalDigest is a free data retrieval call binding the contract method 0xd7a0cc04.
+//
+// Solidity: function claimableWithdrawalDigest(address account, address to, uint64 validUntil) view returns(bytes32)
+func (_Orderescrow *OrderescrowCaller) ClaimableWithdrawalDigest(opts *bind.CallOpts, account common.Address, to common.Address, validUntil uint64) ([32]byte, error) {
+	var out []interface{}
+	err := _Orderescrow.contract.Call(opts, &out, "claimableWithdrawalDigest", account, to, validUntil)
+
+	if err != nil {
+		return *new([32]byte), err
+	}
+
+	out0 := *abi.ConvertType(out[0], new([32]byte)).(*[32]byte)
+
+	return out0, err
+
+}
+
+// ClaimableWithdrawalDigest is a free data retrieval call binding the contract method 0xd7a0cc04.
+//
+// Solidity: function claimableWithdrawalDigest(address account, address to, uint64 validUntil) view returns(bytes32)
+func (_Orderescrow *OrderescrowSession) ClaimableWithdrawalDigest(account common.Address, to common.Address, validUntil uint64) ([32]byte, error) {
+	return _Orderescrow.Contract.ClaimableWithdrawalDigest(&_Orderescrow.CallOpts, account, to, validUntil)
+}
+
+// ClaimableWithdrawalDigest is a free data retrieval call binding the contract method 0xd7a0cc04.
+//
+// Solidity: function claimableWithdrawalDigest(address account, address to, uint64 validUntil) view returns(bytes32)
+func (_Orderescrow *OrderescrowCallerSession) ClaimableWithdrawalDigest(account common.Address, to common.Address, validUntil uint64) ([32]byte, error) {
+	return _Orderescrow.Contract.ClaimableWithdrawalDigest(&_Orderescrow.CallOpts, account, to, validUntil)
 }
 
 // DomainSeparator is a free data retrieval call binding the contract method 0xf698da25.
@@ -1297,6 +1452,99 @@ func (_Orderescrow *OrderescrowCallerSession) QuoteDigest(quote PaymentTypesV2Me
 	return _Orderescrow.Contract.QuoteDigest(&_Orderescrow.CallOpts, quote)
 }
 
+// StoreActionDigest is a free data retrieval call binding the contract method 0xc3aa9799.
+//
+// Solidity: function storeActionDigest(bytes32 typehash, bytes32 merchantId, bytes32 orderId, uint8 state) view returns(bytes32)
+func (_Orderescrow *OrderescrowCaller) StoreActionDigest(opts *bind.CallOpts, typehash [32]byte, merchantId [32]byte, orderId [32]byte, state uint8) ([32]byte, error) {
+	var out []interface{}
+	err := _Orderescrow.contract.Call(opts, &out, "storeActionDigest", typehash, merchantId, orderId, state)
+
+	if err != nil {
+		return *new([32]byte), err
+	}
+
+	out0 := *abi.ConvertType(out[0], new([32]byte)).(*[32]byte)
+
+	return out0, err
+
+}
+
+// StoreActionDigest is a free data retrieval call binding the contract method 0xc3aa9799.
+//
+// Solidity: function storeActionDigest(bytes32 typehash, bytes32 merchantId, bytes32 orderId, uint8 state) view returns(bytes32)
+func (_Orderescrow *OrderescrowSession) StoreActionDigest(typehash [32]byte, merchantId [32]byte, orderId [32]byte, state uint8) ([32]byte, error) {
+	return _Orderescrow.Contract.StoreActionDigest(&_Orderescrow.CallOpts, typehash, merchantId, orderId, state)
+}
+
+// StoreActionDigest is a free data retrieval call binding the contract method 0xc3aa9799.
+//
+// Solidity: function storeActionDigest(bytes32 typehash, bytes32 merchantId, bytes32 orderId, uint8 state) view returns(bytes32)
+func (_Orderescrow *OrderescrowCallerSession) StoreActionDigest(typehash [32]byte, merchantId [32]byte, orderId [32]byte, state uint8) ([32]byte, error) {
+	return _Orderescrow.Contract.StoreActionDigest(&_Orderescrow.CallOpts, typehash, merchantId, orderId, state)
+}
+
+// Surplus is a free data retrieval call binding the contract method 0x13888565.
+//
+// Solidity: function surplus() view returns(uint256)
+func (_Orderescrow *OrderescrowCaller) Surplus(opts *bind.CallOpts) (*big.Int, error) {
+	var out []interface{}
+	err := _Orderescrow.contract.Call(opts, &out, "surplus")
+
+	if err != nil {
+		return *new(*big.Int), err
+	}
+
+	out0 := *abi.ConvertType(out[0], new(*big.Int)).(**big.Int)
+
+	return out0, err
+
+}
+
+// Surplus is a free data retrieval call binding the contract method 0x13888565.
+//
+// Solidity: function surplus() view returns(uint256)
+func (_Orderescrow *OrderescrowSession) Surplus() (*big.Int, error) {
+	return _Orderescrow.Contract.Surplus(&_Orderescrow.CallOpts)
+}
+
+// Surplus is a free data retrieval call binding the contract method 0x13888565.
+//
+// Solidity: function surplus() view returns(uint256)
+func (_Orderescrow *OrderescrowCallerSession) Surplus() (*big.Int, error) {
+	return _Orderescrow.Contract.Surplus(&_Orderescrow.CallOpts)
+}
+
+// TotalClaimable is a free data retrieval call binding the contract method 0x4838ed19.
+//
+// Solidity: function totalClaimable() view returns(uint256)
+func (_Orderescrow *OrderescrowCaller) TotalClaimable(opts *bind.CallOpts) (*big.Int, error) {
+	var out []interface{}
+	err := _Orderescrow.contract.Call(opts, &out, "totalClaimable")
+
+	if err != nil {
+		return *new(*big.Int), err
+	}
+
+	out0 := *abi.ConvertType(out[0], new(*big.Int)).(**big.Int)
+
+	return out0, err
+
+}
+
+// TotalClaimable is a free data retrieval call binding the contract method 0x4838ed19.
+//
+// Solidity: function totalClaimable() view returns(uint256)
+func (_Orderescrow *OrderescrowSession) TotalClaimable() (*big.Int, error) {
+	return _Orderescrow.Contract.TotalClaimable(&_Orderescrow.CallOpts)
+}
+
+// TotalClaimable is a free data retrieval call binding the contract method 0x4838ed19.
+//
+// Solidity: function totalClaimable() view returns(uint256)
+func (_Orderescrow *OrderescrowCallerSession) TotalClaimable() (*big.Int, error) {
+	return _Orderescrow.Contract.TotalClaimable(&_Orderescrow.CallOpts)
+}
+
 // TotalHeld is a free data retrieval call binding the contract method 0xf43cc773.
 //
 // Solidity: function totalHeld() view returns(uint256)
@@ -1454,6 +1702,27 @@ func (_Orderescrow *OrderescrowTransactorSession) ClaimBatch(merchantId [32]byte
 	return _Orderescrow.Contract.ClaimBatch(&_Orderescrow.TransactOpts, merchantId, beneficiary, orderIds)
 }
 
+// CloseOrCredit is a paid mutator transaction binding the contract method 0x1861d2ee.
+//
+// Solidity: function closeOrCredit(bytes call) returns(bytes result)
+func (_Orderescrow *OrderescrowTransactor) CloseOrCredit(opts *bind.TransactOpts, call []byte) (*types.Transaction, error) {
+	return _Orderescrow.contract.Transact(opts, "closeOrCredit", call)
+}
+
+// CloseOrCredit is a paid mutator transaction binding the contract method 0x1861d2ee.
+//
+// Solidity: function closeOrCredit(bytes call) returns(bytes result)
+func (_Orderescrow *OrderescrowSession) CloseOrCredit(call []byte) (*types.Transaction, error) {
+	return _Orderescrow.Contract.CloseOrCredit(&_Orderescrow.TransactOpts, call)
+}
+
+// CloseOrCredit is a paid mutator transaction binding the contract method 0x1861d2ee.
+//
+// Solidity: function closeOrCredit(bytes call) returns(bytes result)
+func (_Orderescrow *OrderescrowTransactorSession) CloseOrCredit(call []byte) (*types.Transaction, error) {
+	return _Orderescrow.Contract.CloseOrCredit(&_Orderescrow.TransactOpts, call)
+}
+
 // ConfigureMerchant is a paid mutator transaction binding the contract method 0x8c9dd892.
 //
 // Solidity: function configureMerchant(bytes32 merchantId, address signer, address beneficiary, uint32 confirmWindow, uint32 deliveryWindow) returns()
@@ -1557,6 +1826,48 @@ func (_Orderescrow *OrderescrowSession) NominateGovernor(next common.Address) (*
 // Solidity: function nominateGovernor(address next) returns(bytes32 changeId)
 func (_Orderescrow *OrderescrowTransactorSession) NominateGovernor(next common.Address) (*types.Transaction, error) {
 	return _Orderescrow.Contract.NominateGovernor(&_Orderescrow.TransactOpts, next)
+}
+
+// PushOut is a paid mutator transaction binding the contract method 0x8825ab12.
+//
+// Solidity: function pushOut(address to, uint256 amount) returns()
+func (_Orderescrow *OrderescrowTransactor) PushOut(opts *bind.TransactOpts, to common.Address, amount *big.Int) (*types.Transaction, error) {
+	return _Orderescrow.contract.Transact(opts, "pushOut", to, amount)
+}
+
+// PushOut is a paid mutator transaction binding the contract method 0x8825ab12.
+//
+// Solidity: function pushOut(address to, uint256 amount) returns()
+func (_Orderescrow *OrderescrowSession) PushOut(to common.Address, amount *big.Int) (*types.Transaction, error) {
+	return _Orderescrow.Contract.PushOut(&_Orderescrow.TransactOpts, to, amount)
+}
+
+// PushOut is a paid mutator transaction binding the contract method 0x8825ab12.
+//
+// Solidity: function pushOut(address to, uint256 amount) returns()
+func (_Orderescrow *OrderescrowTransactorSession) PushOut(to common.Address, amount *big.Int) (*types.Transaction, error) {
+	return _Orderescrow.Contract.PushOut(&_Orderescrow.TransactOpts, to, amount)
+}
+
+// RecoverSurplus is a paid mutator transaction binding the contract method 0x0e57c69a.
+//
+// Solidity: function recoverSurplus(address to, uint256 amount) returns()
+func (_Orderescrow *OrderescrowTransactor) RecoverSurplus(opts *bind.TransactOpts, to common.Address, amount *big.Int) (*types.Transaction, error) {
+	return _Orderescrow.contract.Transact(opts, "recoverSurplus", to, amount)
+}
+
+// RecoverSurplus is a paid mutator transaction binding the contract method 0x0e57c69a.
+//
+// Solidity: function recoverSurplus(address to, uint256 amount) returns()
+func (_Orderescrow *OrderescrowSession) RecoverSurplus(to common.Address, amount *big.Int) (*types.Transaction, error) {
+	return _Orderescrow.Contract.RecoverSurplus(&_Orderescrow.TransactOpts, to, amount)
+}
+
+// RecoverSurplus is a paid mutator transaction binding the contract method 0x0e57c69a.
+//
+// Solidity: function recoverSurplus(address to, uint256 amount) returns()
+func (_Orderescrow *OrderescrowTransactorSession) RecoverSurplus(to common.Address, amount *big.Int) (*types.Transaction, error) {
+	return _Orderescrow.Contract.RecoverSurplus(&_Orderescrow.TransactOpts, to, amount)
 }
 
 // RefundExpiredDispute is a paid mutator transaction binding the contract method 0x642275d1.
@@ -1685,6 +1996,27 @@ func (_Orderescrow *OrderescrowTransactorSession) ScheduleMerchantConfiguration(
 	return _Orderescrow.Contract.ScheduleMerchantConfiguration(&_Orderescrow.TransactOpts, merchantId, signer, beneficiary, confirmWindow, deliveryWindow)
 }
 
+// ScheduleSurplusRecovery is a paid mutator transaction binding the contract method 0x03f07b57.
+//
+// Solidity: function scheduleSurplusRecovery(address to, uint256 amount) returns(bytes32 changeId)
+func (_Orderescrow *OrderescrowTransactor) ScheduleSurplusRecovery(opts *bind.TransactOpts, to common.Address, amount *big.Int) (*types.Transaction, error) {
+	return _Orderescrow.contract.Transact(opts, "scheduleSurplusRecovery", to, amount)
+}
+
+// ScheduleSurplusRecovery is a paid mutator transaction binding the contract method 0x03f07b57.
+//
+// Solidity: function scheduleSurplusRecovery(address to, uint256 amount) returns(bytes32 changeId)
+func (_Orderescrow *OrderescrowSession) ScheduleSurplusRecovery(to common.Address, amount *big.Int) (*types.Transaction, error) {
+	return _Orderescrow.Contract.ScheduleSurplusRecovery(&_Orderescrow.TransactOpts, to, amount)
+}
+
+// ScheduleSurplusRecovery is a paid mutator transaction binding the contract method 0x03f07b57.
+//
+// Solidity: function scheduleSurplusRecovery(address to, uint256 amount) returns(bytes32 changeId)
+func (_Orderescrow *OrderescrowTransactorSession) ScheduleSurplusRecovery(to common.Address, amount *big.Int) (*types.Transaction, error) {
+	return _Orderescrow.Contract.ScheduleSurplusRecovery(&_Orderescrow.TransactOpts, to, amount)
+}
+
 // SetArbiter is a paid mutator transaction binding the contract method 0x1c9c088a.
 //
 // Solidity: function setArbiter(address next) returns()
@@ -1725,6 +2057,27 @@ func (_Orderescrow *OrderescrowSession) SetMerchantActive(merchantId [32]byte, a
 // Solidity: function setMerchantActive(bytes32 merchantId, bool active) returns()
 func (_Orderescrow *OrderescrowTransactorSession) SetMerchantActive(merchantId [32]byte, active bool) (*types.Transaction, error) {
 	return _Orderescrow.Contract.SetMerchantActive(&_Orderescrow.TransactOpts, merchantId, active)
+}
+
+// WithdrawClaimable is a paid mutator transaction binding the contract method 0xe41a6e4b.
+//
+// Solidity: function withdrawClaimable(address account, address to, uint64 validUntil, bytes signature) returns()
+func (_Orderescrow *OrderescrowTransactor) WithdrawClaimable(opts *bind.TransactOpts, account common.Address, to common.Address, validUntil uint64, signature []byte) (*types.Transaction, error) {
+	return _Orderescrow.contract.Transact(opts, "withdrawClaimable", account, to, validUntil, signature)
+}
+
+// WithdrawClaimable is a paid mutator transaction binding the contract method 0xe41a6e4b.
+//
+// Solidity: function withdrawClaimable(address account, address to, uint64 validUntil, bytes signature) returns()
+func (_Orderescrow *OrderescrowSession) WithdrawClaimable(account common.Address, to common.Address, validUntil uint64, signature []byte) (*types.Transaction, error) {
+	return _Orderescrow.Contract.WithdrawClaimable(&_Orderescrow.TransactOpts, account, to, validUntil, signature)
+}
+
+// WithdrawClaimable is a paid mutator transaction binding the contract method 0xe41a6e4b.
+//
+// Solidity: function withdrawClaimable(address account, address to, uint64 validUntil, bytes signature) returns()
+func (_Orderescrow *OrderescrowTransactorSession) WithdrawClaimable(account common.Address, to common.Address, validUntil uint64, signature []byte) (*types.Transaction, error) {
+	return _Orderescrow.Contract.WithdrawClaimable(&_Orderescrow.TransactOpts, account, to, validUntil, signature)
 }
 
 // WithdrawDispute is a paid mutator transaction binding the contract method 0xe2696cfd.
@@ -2500,6 +2853,160 @@ func (_Orderescrow *OrderescrowFilterer) ParseClaimSkipped(log types.Log) (*Orde
 	return event, nil
 }
 
+// OrderescrowClaimableWithdrawnIterator is returned from FilterClaimableWithdrawn and is used to iterate over the raw logs and unpacked data for ClaimableWithdrawn events raised by the Orderescrow contract.
+type OrderescrowClaimableWithdrawnIterator struct {
+	Event *OrderescrowClaimableWithdrawn // Event containing the contract specifics and raw log
+
+	contract *bind.BoundContract // Generic contract to use for unpacking event data
+	event    string              // Event name to use for unpacking event data
+
+	logs chan types.Log        // Log channel receiving the found contract events
+	sub  ethereum.Subscription // Subscription for errors, completion and termination
+	done bool                  // Whether the subscription completed delivering logs
+	fail error                 // Occurred error to stop iteration
+}
+
+// Next advances the iterator to the subsequent event, returning whether there
+// are any more events found. In case of a retrieval or parsing error, false is
+// returned and Error() can be queried for the exact failure.
+func (it *OrderescrowClaimableWithdrawnIterator) Next() bool {
+	// If the iterator failed, stop iterating
+	if it.fail != nil {
+		return false
+	}
+	// If the iterator completed, deliver directly whatever's available
+	if it.done {
+		select {
+		case log := <-it.logs:
+			it.Event = new(OrderescrowClaimableWithdrawn)
+			if err := it.contract.UnpackLog(it.Event, it.event, log); err != nil {
+				it.fail = err
+				return false
+			}
+			it.Event.Raw = log
+			return true
+
+		default:
+			return false
+		}
+	}
+	// Iterator still in progress, wait for either a data or an error event
+	select {
+	case log := <-it.logs:
+		it.Event = new(OrderescrowClaimableWithdrawn)
+		if err := it.contract.UnpackLog(it.Event, it.event, log); err != nil {
+			it.fail = err
+			return false
+		}
+		it.Event.Raw = log
+		return true
+
+	case err := <-it.sub.Err():
+		it.done = true
+		it.fail = err
+		return it.Next()
+	}
+}
+
+// Error returns any retrieval or parsing error occurred during filtering.
+func (it *OrderescrowClaimableWithdrawnIterator) Error() error {
+	return it.fail
+}
+
+// Close terminates the iteration process, releasing any pending underlying
+// resources.
+func (it *OrderescrowClaimableWithdrawnIterator) Close() error {
+	it.sub.Unsubscribe()
+	return nil
+}
+
+// OrderescrowClaimableWithdrawn represents a ClaimableWithdrawn event raised by the Orderescrow contract.
+type OrderescrowClaimableWithdrawn struct {
+	Account common.Address
+	To      common.Address
+	Amount  *big.Int
+	Raw     types.Log // Blockchain specific contextual infos
+}
+
+// FilterClaimableWithdrawn is a free log retrieval operation binding the contract event 0x3c1cfb867306d056f0b4657c8aa0ff3b8585705568de06bfc47ab5bcd72f9040.
+//
+// Solidity: event ClaimableWithdrawn(address indexed account, address indexed to, uint256 amount)
+func (_Orderescrow *OrderescrowFilterer) FilterClaimableWithdrawn(opts *bind.FilterOpts, account []common.Address, to []common.Address) (*OrderescrowClaimableWithdrawnIterator, error) {
+
+	var accountRule []interface{}
+	for _, accountItem := range account {
+		accountRule = append(accountRule, accountItem)
+	}
+	var toRule []interface{}
+	for _, toItem := range to {
+		toRule = append(toRule, toItem)
+	}
+
+	logs, sub, err := _Orderescrow.contract.FilterLogs(opts, "ClaimableWithdrawn", accountRule, toRule)
+	if err != nil {
+		return nil, err
+	}
+	return &OrderescrowClaimableWithdrawnIterator{contract: _Orderescrow.contract, event: "ClaimableWithdrawn", logs: logs, sub: sub}, nil
+}
+
+// WatchClaimableWithdrawn is a free log subscription operation binding the contract event 0x3c1cfb867306d056f0b4657c8aa0ff3b8585705568de06bfc47ab5bcd72f9040.
+//
+// Solidity: event ClaimableWithdrawn(address indexed account, address indexed to, uint256 amount)
+func (_Orderescrow *OrderescrowFilterer) WatchClaimableWithdrawn(opts *bind.WatchOpts, sink chan<- *OrderescrowClaimableWithdrawn, account []common.Address, to []common.Address) (event.Subscription, error) {
+
+	var accountRule []interface{}
+	for _, accountItem := range account {
+		accountRule = append(accountRule, accountItem)
+	}
+	var toRule []interface{}
+	for _, toItem := range to {
+		toRule = append(toRule, toItem)
+	}
+
+	logs, sub, err := _Orderescrow.contract.WatchLogs(opts, "ClaimableWithdrawn", accountRule, toRule)
+	if err != nil {
+		return nil, err
+	}
+	return event.NewSubscription(func(quit <-chan struct{}) error {
+		defer sub.Unsubscribe()
+		for {
+			select {
+			case log := <-logs:
+				// New log arrived, parse the event and forward to the user
+				event := new(OrderescrowClaimableWithdrawn)
+				if err := _Orderescrow.contract.UnpackLog(event, "ClaimableWithdrawn", log); err != nil {
+					return err
+				}
+				event.Raw = log
+
+				select {
+				case sink <- event:
+				case err := <-sub.Err():
+					return err
+				case <-quit:
+					return nil
+				}
+			case err := <-sub.Err():
+				return err
+			case <-quit:
+				return nil
+			}
+		}
+	}), nil
+}
+
+// ParseClaimableWithdrawn is a log parse operation binding the contract event 0x3c1cfb867306d056f0b4657c8aa0ff3b8585705568de06bfc47ab5bcd72f9040.
+//
+// Solidity: event ClaimableWithdrawn(address indexed account, address indexed to, uint256 amount)
+func (_Orderescrow *OrderescrowFilterer) ParseClaimableWithdrawn(log types.Log) (*OrderescrowClaimableWithdrawn, error) {
+	event := new(OrderescrowClaimableWithdrawn)
+	if err := _Orderescrow.contract.UnpackLog(event, "ClaimableWithdrawn", log); err != nil {
+		return nil, err
+	}
+	event.Raw = log
+	return event, nil
+}
+
 // OrderescrowGovernorChangedIterator is returned from FilterGovernorChanged and is used to iterate over the raw logs and unpacked data for GovernorChanged events raised by the Orderescrow contract.
 type OrderescrowGovernorChangedIterator struct {
 	Event *OrderescrowGovernorChanged // Event containing the contract specifics and raw log
@@ -3249,6 +3756,161 @@ func (_Orderescrow *OrderescrowFilterer) ParseOrderCancelled(log types.Log) (*Or
 	return event, nil
 }
 
+// OrderescrowOrderCreditedIterator is returned from FilterOrderCredited and is used to iterate over the raw logs and unpacked data for OrderCredited events raised by the Orderescrow contract.
+type OrderescrowOrderCreditedIterator struct {
+	Event *OrderescrowOrderCredited // Event containing the contract specifics and raw log
+
+	contract *bind.BoundContract // Generic contract to use for unpacking event data
+	event    string              // Event name to use for unpacking event data
+
+	logs chan types.Log        // Log channel receiving the found contract events
+	sub  ethereum.Subscription // Subscription for errors, completion and termination
+	done bool                  // Whether the subscription completed delivering logs
+	fail error                 // Occurred error to stop iteration
+}
+
+// Next advances the iterator to the subsequent event, returning whether there
+// are any more events found. In case of a retrieval or parsing error, false is
+// returned and Error() can be queried for the exact failure.
+func (it *OrderescrowOrderCreditedIterator) Next() bool {
+	// If the iterator failed, stop iterating
+	if it.fail != nil {
+		return false
+	}
+	// If the iterator completed, deliver directly whatever's available
+	if it.done {
+		select {
+		case log := <-it.logs:
+			it.Event = new(OrderescrowOrderCredited)
+			if err := it.contract.UnpackLog(it.Event, it.event, log); err != nil {
+				it.fail = err
+				return false
+			}
+			it.Event.Raw = log
+			return true
+
+		default:
+			return false
+		}
+	}
+	// Iterator still in progress, wait for either a data or an error event
+	select {
+	case log := <-it.logs:
+		it.Event = new(OrderescrowOrderCredited)
+		if err := it.contract.UnpackLog(it.Event, it.event, log); err != nil {
+			it.fail = err
+			return false
+		}
+		it.Event.Raw = log
+		return true
+
+	case err := <-it.sub.Err():
+		it.done = true
+		it.fail = err
+		return it.Next()
+	}
+}
+
+// Error returns any retrieval or parsing error occurred during filtering.
+func (it *OrderescrowOrderCreditedIterator) Error() error {
+	return it.fail
+}
+
+// Close terminates the iteration process, releasing any pending underlying
+// resources.
+func (it *OrderescrowOrderCreditedIterator) Close() error {
+	it.sub.Unsubscribe()
+	return nil
+}
+
+// OrderescrowOrderCredited represents a OrderCredited event raised by the Orderescrow contract.
+type OrderescrowOrderCredited struct {
+	MerchantId [32]byte
+	OrderId    [32]byte
+	Account    common.Address
+	Amount     *big.Int
+	Raw        types.Log // Blockchain specific contextual infos
+}
+
+// FilterOrderCredited is a free log retrieval operation binding the contract event 0xe7649bf9b89bf635d797ccbd7651907c99190d8cb6a14b4636e243eecd95e914.
+//
+// Solidity: event OrderCredited(bytes32 indexed merchantId, bytes32 indexed orderId, address account, uint256 amount)
+func (_Orderescrow *OrderescrowFilterer) FilterOrderCredited(opts *bind.FilterOpts, merchantId [][32]byte, orderId [][32]byte) (*OrderescrowOrderCreditedIterator, error) {
+
+	var merchantIdRule []interface{}
+	for _, merchantIdItem := range merchantId {
+		merchantIdRule = append(merchantIdRule, merchantIdItem)
+	}
+	var orderIdRule []interface{}
+	for _, orderIdItem := range orderId {
+		orderIdRule = append(orderIdRule, orderIdItem)
+	}
+
+	logs, sub, err := _Orderescrow.contract.FilterLogs(opts, "OrderCredited", merchantIdRule, orderIdRule)
+	if err != nil {
+		return nil, err
+	}
+	return &OrderescrowOrderCreditedIterator{contract: _Orderescrow.contract, event: "OrderCredited", logs: logs, sub: sub}, nil
+}
+
+// WatchOrderCredited is a free log subscription operation binding the contract event 0xe7649bf9b89bf635d797ccbd7651907c99190d8cb6a14b4636e243eecd95e914.
+//
+// Solidity: event OrderCredited(bytes32 indexed merchantId, bytes32 indexed orderId, address account, uint256 amount)
+func (_Orderescrow *OrderescrowFilterer) WatchOrderCredited(opts *bind.WatchOpts, sink chan<- *OrderescrowOrderCredited, merchantId [][32]byte, orderId [][32]byte) (event.Subscription, error) {
+
+	var merchantIdRule []interface{}
+	for _, merchantIdItem := range merchantId {
+		merchantIdRule = append(merchantIdRule, merchantIdItem)
+	}
+	var orderIdRule []interface{}
+	for _, orderIdItem := range orderId {
+		orderIdRule = append(orderIdRule, orderIdItem)
+	}
+
+	logs, sub, err := _Orderescrow.contract.WatchLogs(opts, "OrderCredited", merchantIdRule, orderIdRule)
+	if err != nil {
+		return nil, err
+	}
+	return event.NewSubscription(func(quit <-chan struct{}) error {
+		defer sub.Unsubscribe()
+		for {
+			select {
+			case log := <-logs:
+				// New log arrived, parse the event and forward to the user
+				event := new(OrderescrowOrderCredited)
+				if err := _Orderescrow.contract.UnpackLog(event, "OrderCredited", log); err != nil {
+					return err
+				}
+				event.Raw = log
+
+				select {
+				case sink <- event:
+				case err := <-sub.Err():
+					return err
+				case <-quit:
+					return nil
+				}
+			case err := <-sub.Err():
+				return err
+			case <-quit:
+				return nil
+			}
+		}
+	}), nil
+}
+
+// ParseOrderCredited is a log parse operation binding the contract event 0xe7649bf9b89bf635d797ccbd7651907c99190d8cb6a14b4636e243eecd95e914.
+//
+// Solidity: event OrderCredited(bytes32 indexed merchantId, bytes32 indexed orderId, address account, uint256 amount)
+func (_Orderescrow *OrderescrowFilterer) ParseOrderCredited(log types.Log) (*OrderescrowOrderCredited, error) {
+	event := new(OrderescrowOrderCredited)
+	if err := _Orderescrow.contract.UnpackLog(event, "OrderCredited", log); err != nil {
+		return nil, err
+	}
+	event.Raw = log
+	return event, nil
+}
+
 // OrderescrowOrderDeliveredIterator is returned from FilterOrderDelivered and is used to iterate over the raw logs and unpacked data for OrderDelivered events raised by the Orderescrow contract.
 type OrderescrowOrderDeliveredIterator struct {
 	Event *OrderescrowOrderDelivered // Event containing the contract specifics and raw log
@@ -3875,6 +4537,151 @@ func (_Orderescrow *OrderescrowFilterer) WatchOrderReleased(opts *bind.WatchOpts
 func (_Orderescrow *OrderescrowFilterer) ParseOrderReleased(log types.Log) (*OrderescrowOrderReleased, error) {
 	event := new(OrderescrowOrderReleased)
 	if err := _Orderescrow.contract.UnpackLog(event, "OrderReleased", log); err != nil {
+		return nil, err
+	}
+	event.Raw = log
+	return event, nil
+}
+
+// OrderescrowSurplusRecoveredIterator is returned from FilterSurplusRecovered and is used to iterate over the raw logs and unpacked data for SurplusRecovered events raised by the Orderescrow contract.
+type OrderescrowSurplusRecoveredIterator struct {
+	Event *OrderescrowSurplusRecovered // Event containing the contract specifics and raw log
+
+	contract *bind.BoundContract // Generic contract to use for unpacking event data
+	event    string              // Event name to use for unpacking event data
+
+	logs chan types.Log        // Log channel receiving the found contract events
+	sub  ethereum.Subscription // Subscription for errors, completion and termination
+	done bool                  // Whether the subscription completed delivering logs
+	fail error                 // Occurred error to stop iteration
+}
+
+// Next advances the iterator to the subsequent event, returning whether there
+// are any more events found. In case of a retrieval or parsing error, false is
+// returned and Error() can be queried for the exact failure.
+func (it *OrderescrowSurplusRecoveredIterator) Next() bool {
+	// If the iterator failed, stop iterating
+	if it.fail != nil {
+		return false
+	}
+	// If the iterator completed, deliver directly whatever's available
+	if it.done {
+		select {
+		case log := <-it.logs:
+			it.Event = new(OrderescrowSurplusRecovered)
+			if err := it.contract.UnpackLog(it.Event, it.event, log); err != nil {
+				it.fail = err
+				return false
+			}
+			it.Event.Raw = log
+			return true
+
+		default:
+			return false
+		}
+	}
+	// Iterator still in progress, wait for either a data or an error event
+	select {
+	case log := <-it.logs:
+		it.Event = new(OrderescrowSurplusRecovered)
+		if err := it.contract.UnpackLog(it.Event, it.event, log); err != nil {
+			it.fail = err
+			return false
+		}
+		it.Event.Raw = log
+		return true
+
+	case err := <-it.sub.Err():
+		it.done = true
+		it.fail = err
+		return it.Next()
+	}
+}
+
+// Error returns any retrieval or parsing error occurred during filtering.
+func (it *OrderescrowSurplusRecoveredIterator) Error() error {
+	return it.fail
+}
+
+// Close terminates the iteration process, releasing any pending underlying
+// resources.
+func (it *OrderescrowSurplusRecoveredIterator) Close() error {
+	it.sub.Unsubscribe()
+	return nil
+}
+
+// OrderescrowSurplusRecovered represents a SurplusRecovered event raised by the Orderescrow contract.
+type OrderescrowSurplusRecovered struct {
+	To     common.Address
+	Amount *big.Int
+	Raw    types.Log // Blockchain specific contextual infos
+}
+
+// FilterSurplusRecovered is a free log retrieval operation binding the contract event 0x8d062d570e15e665f57873e5745c84e024c3b6a4c94cfcda6af54a9ccd416af7.
+//
+// Solidity: event SurplusRecovered(address indexed to, uint256 amount)
+func (_Orderescrow *OrderescrowFilterer) FilterSurplusRecovered(opts *bind.FilterOpts, to []common.Address) (*OrderescrowSurplusRecoveredIterator, error) {
+
+	var toRule []interface{}
+	for _, toItem := range to {
+		toRule = append(toRule, toItem)
+	}
+
+	logs, sub, err := _Orderescrow.contract.FilterLogs(opts, "SurplusRecovered", toRule)
+	if err != nil {
+		return nil, err
+	}
+	return &OrderescrowSurplusRecoveredIterator{contract: _Orderescrow.contract, event: "SurplusRecovered", logs: logs, sub: sub}, nil
+}
+
+// WatchSurplusRecovered is a free log subscription operation binding the contract event 0x8d062d570e15e665f57873e5745c84e024c3b6a4c94cfcda6af54a9ccd416af7.
+//
+// Solidity: event SurplusRecovered(address indexed to, uint256 amount)
+func (_Orderescrow *OrderescrowFilterer) WatchSurplusRecovered(opts *bind.WatchOpts, sink chan<- *OrderescrowSurplusRecovered, to []common.Address) (event.Subscription, error) {
+
+	var toRule []interface{}
+	for _, toItem := range to {
+		toRule = append(toRule, toItem)
+	}
+
+	logs, sub, err := _Orderescrow.contract.WatchLogs(opts, "SurplusRecovered", toRule)
+	if err != nil {
+		return nil, err
+	}
+	return event.NewSubscription(func(quit <-chan struct{}) error {
+		defer sub.Unsubscribe()
+		for {
+			select {
+			case log := <-logs:
+				// New log arrived, parse the event and forward to the user
+				event := new(OrderescrowSurplusRecovered)
+				if err := _Orderescrow.contract.UnpackLog(event, "SurplusRecovered", log); err != nil {
+					return err
+				}
+				event.Raw = log
+
+				select {
+				case sink <- event:
+				case err := <-sub.Err():
+					return err
+				case <-quit:
+					return nil
+				}
+			case err := <-sub.Err():
+				return err
+			case <-quit:
+				return nil
+			}
+		}
+	}), nil
+}
+
+// ParseSurplusRecovered is a log parse operation binding the contract event 0x8d062d570e15e665f57873e5745c84e024c3b6a4c94cfcda6af54a9ccd416af7.
+//
+// Solidity: event SurplusRecovered(address indexed to, uint256 amount)
+func (_Orderescrow *OrderescrowFilterer) ParseSurplusRecovered(log types.Log) (*OrderescrowSurplusRecovered, error) {
+	event := new(OrderescrowSurplusRecovered)
+	if err := _Orderescrow.contract.UnpackLog(event, "SurplusRecovered", log); err != nil {
 		return nil, err
 	}
 	event.Raw = log
