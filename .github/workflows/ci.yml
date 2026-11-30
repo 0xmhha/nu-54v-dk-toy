@@ -105,10 +105,12 @@ jobs:
           name: placesd-linux-amd64-unsigned-candidate
           path: ${{ runner.temp }}/nu54-placesd
 
-  commercial-integration:
-    name: Strict commercial PostgreSQL and Anvil integration
+  # The commercial gate runs as parallel jobs; the last job below keeps one check with the old name.
+  # Its groups are listed in scripts/test_commercial_integrations.py and each runs every test of its part.
+  commercial-integration-workspace:
+    name: Commercial workspace cleanup and P03 PostgreSQL lifecycle
     runs-on: ubuntu-24.04
-    timeout-minutes: 50
+    timeout-minutes: 25
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
@@ -139,6 +141,7 @@ jobs:
           python3 -B scripts/test_root_make_workspace.py
           python3 -B scripts/test_bitcoin_core_workspace.py
           python3 -B scripts/test_commercial_integration_gate.py
+          python3 -B scripts/test_commercial_integration_groups.py
           python3 -B scripts/test_simulate_user_app_stale_build.py
           python3 -B scripts/test_simulate_kiosk_app_stale_build.py
           python3 -B products/p05-operations-backoffice/test/pickup-native/test_cafe_simulators.py
@@ -153,13 +156,73 @@ jobs:
         run: make -C products/p03-cloud-mpc-wallet db-test
         env:
           POSTGRES_BIN: /usr/lib/postgresql/16/bin
+      - name: Check for contract test artifacts left in the checkout
+        if: always()
+        shell: bash
+        run: |
+          for path in products/{p06-stablenet-contracts,p08-market-services}/{out,cache}; do
+            if [[ -e "$path" || -L "$path" ]]; then
+              echo "Commercial tests left generated files at $path" >&2
+              exit 1
+            fi
+          done
+
+  commercial-integration:
+    name: Commercial integration (${{ matrix.group }})
+    runs-on: ubuntu-24.04
+    # Each group took about 8 to 10 minutes of tests on GitHub's runners (measured on PR #73 and #75).
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        # packages: the group's tests use the firmware and fleet Python packages and the P04 Node workspace.
+        include:
+          - group: upgrades-and-services
+            packages: true
+          - group: settlement
+            packages: true
+          - group: protected-close
+            packages: false
+          - group: close-recovery
+            packages: false
+          - group: renter-return
+            packages: false
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5
+        with:
+          go-version: "1.26.11"
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
+        with:
+          python-version: "3.12.12"
+      - uses: foundry-rs/foundry-toolchain@dba66c27052e63476d886f22216e119ba7e615bf # v1
+        with:
+          version: v1.5.1
+      - uses: pnpm/action-setup@b906affcce14559ad1aafd4ab0e942779e9f58b1 # v4
+        with:
+          version: "10.18.0"
+      # The gate checks the pinned Node version before any group runs.
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: "22.23.5"
+      - run: python3 scripts/verify_ci_inputs.py python go node pnpm foundry cast
+      - name: Install the verified Solidity compiler
+        run: |
+          solc=$(python3 scripts/install_contract_compiler.py "$RUNNER_TEMP/solc-0.8.39")
+          printf 'FOUNDRY_SOLC=%s\n' "$solc" >> "$GITHUB_ENV"
       - name: Install the Python packages of the firmware tests
+        if: matrix.packages
         run: "python3 -m pip install --require-hashes --only-binary=:all: -r products/p01-device-firmware/test/requirements.txt"
       - name: Install fleet PostgreSQL adapter
+        if: matrix.packages
         run: "python3 -m pip install --require-hashes --no-binary=:all: -r products/p10-platform/release/requirements.txt"
-      - run: pnpm --filter @nu54/p04-kiosk... install --frozen-lockfile
-      - run: make commercial-integration-test
+      - if: matrix.packages
+        run: pnpm --filter @nu54/p04-kiosk... install --frozen-lockfile
+      - run: make commercial-integration-test COMMERCIAL_GROUP="$COMMERCIAL_GROUP"
         env:
+          COMMERCIAL_GROUP: ${{ matrix.group }}
           POSTGRES_BIN: /usr/lib/postgresql/16/bin
       - name: Check for contract test artifacts left in the checkout
         if: always()
@@ -168,6 +231,25 @@ jobs:
           for path in products/{p06-stablenet-contracts,p08-market-services}/{out,cache}; do
             if [[ -e "$path" || -L "$path" ]]; then
               echo "Commercial tests left generated files at $path" >&2
+              exit 1
+            fi
+          done
+
+  commercial-integration-result:
+    name: Strict commercial PostgreSQL and Anvil integration
+    if: always()
+    needs: [commercial-integration-workspace, commercial-integration]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: Require every commercial integration job to pass
+        env:
+          RESULTS: ${{ join(needs.*.result, ' ') }}
+        run: |
+          echo "Results: $RESULTS"
+          for result in $RESULTS; do
+            if [ "$result" != success ]; then
+              echo "A commercial integration job did not succeed" >&2
               exit 1
             fi
           done
