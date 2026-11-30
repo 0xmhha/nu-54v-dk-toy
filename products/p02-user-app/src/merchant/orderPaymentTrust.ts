@@ -8,9 +8,10 @@ import {approvedOrderPayment, type OrderPaymentPin} from './customerEntranceDepl
 
 // What a phone without any store registration trusts when it pays (use-case-review.md chapter 9): the chain, the
 // order contract and the token of its own build, and the merchant record that contract holds. The contract's
-// governor alone writes that record (OrderEscrow.configureMerchant), and the contract pays an order only when the
-// record's signer signed its quote and the quote names the record's beneficiary (OrderEscrow._checkQuote). So the
-// phone asks the contract who may quote for a store and where that store's money goes, and checks the quote against
+// governor writes that record (OrderEscrow.configureMerchant; for an existing store a day after it was
+// scheduled), and the contract pays an order only when the record's signer signed its quote and the quote names
+// the record's beneficiary (OrderEscrow._checkQuote). So the phone asks the contract who may quote for a store
+// and where that store's money goes, and checks the quote against
 // the answer before the board is asked. The server tells only which merchant number a store has.
 //
 // What remains: a server that names another registered merchant's number. The quote then verifies, and the money is

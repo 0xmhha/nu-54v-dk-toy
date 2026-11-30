@@ -104,7 +104,7 @@ pnpm -C products/p02-user-app test customerOrderBuild orderPaymentTrust storeOrd
 - 서버 인증서의 키를 바꾸면 `pin`이 달라진다. 순서는 이렇다. (1) `pin`에 지금 키와 다음 키를 함께 묶은 앱을 낸다. (2) 그 앱이 퍼진 뒤 서버 키를 바꾼다. (3) 다음 배포에서 옛 키를 뺀다. `pin`을 하나만 묶은 옛 앱은 키가 바뀐 서버에 연결하지 못한다. 같은 키로 인증서만 다시 받으면 `pin`은 그대로다.
 - CA를 바꾸면 `ca`가, 서버 주소를 바꾸면 `origin`이 달라져 앱을 다시 내야 한다.
 - 주문 계약을 새로 배포하거나 토큰을 바꾸면 `contract`·`asset`·`token`이 달라져 앱을 다시 내야 한다. 옛 앱은 새 계약의 견적을 거절한다.
-- 매장의 견적 서명 키나 받는 주소를 바꾸는 것(`configureMerchant`)은 앱을 다시 내지 않는다. 앱이 결제 때마다 계약에서 읽는다. 확정된 블록을 읽으므로 바꾼 직후 잠깐은 옛 값으로 검증해 새 견적을 거절할 수 있다.
+- 매장의 견적 서명 키나 받는 주소를 바꾸는 것(`scheduleMerchantConfiguration` 뒤 24시간이 지나 `configureMerchant`)은 앱을 다시 내지 않는다. 앱이 결제 때마다 계약에서 읽는다. 기다리는 동안에는 옛 값이 그대로 유효하다. 확정된 블록을 읽으므로 적용 직후 잠깐은 옛 값으로 검증해 새 견적을 거절할 수 있다.
 
 플랫폼마다 다른 점(`packages/protocol/platform/android/com/nu54/protocol/CommerceHttp.kt`, `platform/ios/CommerceHttp.h`). 서버를 준비할 때 더 좁은 쪽에 맞춘다.
 

@@ -57,7 +57,7 @@ A branch pays either through SettlementV2 or through OrderEscrow ([wire agreemen
   "asset": "0x<TestUSDC3009>", "abiSha256": "88b08ff35ad47a4c63427d8e5c477aacd1ef7dc65ae17b1a07bd059be997a136"}}
 ```
 
-- **Before switching a branch**: register the merchant with `OrderEscrow.configureMerchant` and call the token's `setTrustedSender(escrow, true)`.
+- **Before switching a branch**: register the merchant with `OrderEscrow.configureMerchant` and call the token's `setTrustedSender(escrow, true)` (`script/DeployOrderEscrow.s.sol` does both when it holds the keys). A later change of that merchant is `scheduleMerchantConfiguration` first and the same `configureMerchant` a day later; until then the store's current signer can cancel it.
 - **Quote lifetime**: `ledger.issuance_profile.quote_lifetime_seconds` already allows at most 120 seconds. The board refuses an order that expires more than 180 seconds after its own earliest possible time, so the board may lag this server by up to 60 seconds.
 - **Payment**: `order.lock` is accepted from the terminal or the paying customer. The 65-byte board signature and the phone key are sealed together in `ledger.settlement_submission`. The relay worker signs, stores and sends `OrderEscrow.lock` with the same nonce, lease and recovery rules as `settle`. It first asks the node whether the lock would run, and leaves it unsent if not. `payment.forward` on an escrow branch and `order.lock` on a SettlementV2 branch answer `UNSUPPORTED_CAPABILITY`.
 - **Orders that are not offered**: rented payers, POS, travel and subscription orders get `UNSUPPORTED_CAPABILITY` at `quote.issue`.

@@ -97,6 +97,20 @@ func SponsorReady(ctx context.Context, client *ethclient.Client, target Target, 
 	return true
 }
 
+// SponsorSetupOpen reports whether the branch's GasSponsor is still in its setup, when its owner adds relays and
+// actions without the day's wait. An unreadable answer counts as open.
+func SponsorSetupOpen(ctx context.Context, client *ethclient.Client, target Target) bool {
+	if target.Sponsor == (common.Address{}) {
+		return false
+	}
+	caller, err := sponsorabi.NewGassponsorCaller(target.Sponsor, client)
+	if err != nil {
+		return true
+	}
+	open, err := caller.SetupOpen(&bind.CallOpts{Context: ctx})
+	return err != nil || open
+}
+
 // signedAction is GasSponsor.Kind.SIGNED: the target checks the signature itself.
 const signedAction = 1
 

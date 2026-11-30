@@ -479,6 +479,8 @@ func checkSettlementDeployments(ctx context.Context, client *ethclient.Client, t
 				view = settlement.VerifyOperatorDeployment(ctx, client, target, gas, approvals, key, signatures, required)
 				if !settlement.SponsorReady(ctx, client, target, gas) {
 					view.Status = "invalid"
+				} else if settlement.SponsorSetupOpen(ctx, client, target) {
+					log.Printf("WARNING: the GasSponsor of branch %s has not ended its setup; its owner can still list actions at once", branch)
 				}
 			}
 			lock.Lock()
