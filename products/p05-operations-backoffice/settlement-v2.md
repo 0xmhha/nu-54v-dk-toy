@@ -51,13 +51,13 @@ A branch pays either through SettlementV2 or through OrderEscrow ([wire agreemen
 // P05_COMMERCE_PROFILES
 {"<branch uuid>": {"chainId": 8283, "contract": "0x<OrderEscrow>", "asset": "0x<TestUSDC3009>", "beneficiary": "0x<payout>",
   "signer": "0x<quote key>", "merchantId": "<64 hex>", "keyVersion": 1, "beneficiaryVersion": 1,
-  "abiSha256": "e326762a55880c673cec09249bab8a76725183e812f3b3709dec2b92bd936c29"}}
+  "abiSha256": "88b08ff35ad47a4c63427d8e5c477aacd1ef7dc65ae17b1a07bd059be997a136"}}
 // P05_SETTLEMENT_TARGETS (refundSigner and refundKeyVersion are not used by an escrow branch)
 {"<branch uuid>": {"streamId": "<uuid>", "manifestSha256": "<64 hex>", "contract": "0x<OrderEscrow>", "codeHash": "0x<64 hex>",
-  "asset": "0x<TestUSDC3009>", "abiSha256": "e326762a55880c673cec09249bab8a76725183e812f3b3709dec2b92bd936c29"}}
+  "asset": "0x<TestUSDC3009>", "abiSha256": "88b08ff35ad47a4c63427d8e5c477aacd1ef7dc65ae17b1a07bd059be997a136"}}
 ```
 
-- **Before switching a branch**: register the merchant with `OrderEscrow.configureMerchant` and call the token's `setTrustedSender(escrow, true)`.
+- **Before switching a branch**: register the merchant with `OrderEscrow.configureMerchant` and call the token's `setTrustedSender(escrow, true)` (`script/DeployOrderEscrow.s.sol` does both when it holds the keys). A later change of that merchant is `scheduleMerchantConfiguration` first and the same `configureMerchant` a day later; until then the store's current signer can cancel it.
 - **Quote lifetime**: `ledger.issuance_profile.quote_lifetime_seconds` already allows at most 120 seconds. The board refuses an order that expires more than 180 seconds after its own earliest possible time, so the board may lag this server by up to 60 seconds.
 - **Payment**: `order.lock` is accepted from the terminal or the paying customer. The 65-byte board signature and the phone key are sealed together in `ledger.settlement_submission`. The relay worker signs, stores and sends `OrderEscrow.lock` with the same nonce, lease and recovery rules as `settle`. It first asks the node whether the lock would run, and leaves it unsent if not. `payment.forward` on an escrow branch and `order.lock` on a SettlementV2 branch answer `UNSUPPORTED_CAPABILITY`.
 - **Orders that are not offered**: rented payers, POS, travel and subscription orders get `UNSUPPORTED_CAPABILITY` at `quote.issue`.

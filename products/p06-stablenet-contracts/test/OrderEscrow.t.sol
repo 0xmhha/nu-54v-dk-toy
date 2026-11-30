@@ -481,18 +481,23 @@ contract OrderEscrowTest is Test {
         assertEq(token.balanceOf(store), PRICE);
     }
 
-    function testRotatedStoreKeyTakesOverAndTheOldOneStops() public {
+    function testRotatedStoreKeyTakesNewOrdersAndOpenOrdersKeepTheirKey() public {
+        escrow.scheduleMerchantConfiguration(MERCHANT, vm.addr(STRANGER_KEY), store, 2 days, 7 days);
+        escrow.scheduleMerchantConfiguration(MERCHANT, vm.addr(MERCHANT_KEY), store, 2 days, 7 days);
+        start += 24 hours;
+        vm.warp(start);
         bytes32 order = lockOrder(1);
         Types.MerchantQuote memory stale = quoteFor(2);
         bytes memory oldQuote = sig(MERCHANT_KEY, escrow.quoteDigest(stale));
         bytes memory w = walletSig(WALLET_KEY, stale, phone);
         bytes memory oldMark = action(MERCHANT_KEY, escrow.DELIVERY_TYPEHASH(), order);
+        bytes memory newMark = action(STRANGER_KEY, escrow.DELIVERY_TYPEHASH(), order);
         escrow.configureMerchant(MERCHANT, vm.addr(STRANGER_KEY), store, 2 days, 7 days);
         vm.expectRevert(OrderEscrow.InvalidMerchant.selector);
         escrow.lock(stale, phone, oldQuote, w);
         vm.expectRevert(OrderEscrow.InvalidSignature.selector);
+        escrow.markDelivered(MERCHANT, order, newMark);
         escrow.markDelivered(MERCHANT, order, oldMark);
-        escrow.markDelivered(MERCHANT, order, action(STRANGER_KEY, escrow.DELIVERY_TYPEHASH(), order));
         // Going back to the first key does not revive its old quotes.
         escrow.configureMerchant(MERCHANT, vm.addr(MERCHANT_KEY), store, 2 days, 7 days);
         vm.expectRevert(OrderEscrow.InvalidMerchant.selector);
@@ -500,6 +505,9 @@ contract OrderEscrowTest is Test {
     }
 
     function testBatchPaysOnlyTheNamedPayoutAddress() public {
+        escrow.scheduleMerchantConfiguration(MERCHANT, vm.addr(MERCHANT_KEY), makeAddr("next payout"), 2 days, 7 days);
+        start += 24 hours;
+        vm.warp(start);
         bytes32 a = lockOrder(1);
         address nextStore = makeAddr("next payout");
         escrow.configureMerchant(MERCHANT, vm.addr(MERCHANT_KEY), nextStore, 2 days, 7 days);
@@ -623,6 +631,9 @@ contract OrderEscrowTest is Test {
     // ---- settings and the token ----
 
     function testMerchantChangesDoNotMoveExistingOrders() public {
+        escrow.scheduleMerchantConfiguration(MERCHANT, vm.addr(MERCHANT_KEY), makeAddr("next payout"), 30 days, 30 days);
+        start += 24 hours;
+        vm.warp(start);
         bytes32 order = lockOrder(1);
         address nextStore = makeAddr("next payout");
         escrow.configureMerchant(MERCHANT, vm.addr(MERCHANT_KEY), nextStore, 30 days, 30 days);

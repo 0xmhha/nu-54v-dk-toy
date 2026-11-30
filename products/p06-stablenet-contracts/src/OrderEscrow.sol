@@ -2,6 +2,7 @@
 pragma solidity ^0.8.30;
 
 import {PaymentTypesV2 as Types} from "./PaymentTypesV2.sol";
+import {DelayedChanges} from "./governance/DelayedChanges.sol";
 
 interface IAuthorizedToken {
     function balanceOf(address account) external view returns (uint256);
@@ -27,7 +28,14 @@ interface IAuthorizedToken {
 ///
 /// One wallet signature pays: the token authorization's nonce commits to the merchant quote and
 /// to the phone key that may later confirm or dispute, so neither can be swapped by a relay.
+///
+/// A new merchant is configured at once. A change of an existing merchant, of the arbiter and of the governor is
+/// scheduled first and takes effect a day later (`CHANGE_DELAY`), within three days (`CHANGE_WINDOW`). Until then the
+/// governor, or the merchant's current signer by signature, cancels a change of that merchant. Each order keeps the
+/// store key it was paid under, so a change never moves an order that already exists.
 contract OrderEscrow {
+    using DelayedChanges for DelayedChanges.Book;
+
     enum State {
         None,
         Locked,
@@ -106,14 +114,27 @@ contract OrderEscrow {
     bytes32 public constant WITHDRAW_DISPUTE_TYPEHASH =
         keccak256("OrderDisputeWithdraw(bytes32 merchantId,bytes32 orderId,uint64 claimableAt)");
 
+    uint64 public constant CHANGE_DELAY = DelayedChanges.DELAY;
+    uint64 public constant CHANGE_WINDOW = DelayedChanges.WINDOW;
+    bytes32 public constant CONFIGURE_MERCHANT = keccak256("configureMerchant");
+    bytes32 public constant SET_ARBITER = keccak256("setArbiter");
+    bytes32 public constant SET_GOVERNOR = keccak256("setGovernor");
+    /// @notice What a merchant's current signer signs to stop a change of its own merchant.
+    bytes32 public constant CHANGE_CANCEL_TYPEHASH = keccak256("ChangeCancel(bytes32 changeId)");
+
     address public immutable asset;
-    address public immutable governor;
     address public arbiter;
     uint256 public totalHeld;
     bool private entered;
 
     mapping(bytes32 => Merchant) public merchants;
     mapping(bytes32 => mapping(bytes32 => Order)) public orders;
+    // Appended after the earlier variables so their slots stay where they were.
+    address public governor;
+    address public pendingGovernor;
+    DelayedChanges.Book private changes;
+    /// @notice The store key an order was paid under; only it marks the order delivered or cancels it.
+    mapping(bytes32 => mapping(bytes32 => address)) public orderSigner;
 
     event MerchantConfigured(
         bytes32 indexed merchantId,
@@ -146,6 +167,20 @@ contract OrderEscrow {
         bytes32 indexed merchantId, bytes32 indexed orderId, address payer, uint256 amount, Refund reason
     );
     event ClaimSkipped(bytes32 indexed merchantId, bytes32 indexed orderId, SkipReason reason);
+    /// @notice `subject` is the merchant the change is about, zero for the arbiter and the governor. `arguments` are
+    /// the arguments of the applying function, ABI-encoded.
+    event ChangeScheduled(
+        bytes32 indexed changeId,
+        bytes32 indexed kind,
+        bytes32 indexed subject,
+        bytes arguments,
+        uint64 readyAt,
+        uint64 lapsesAt
+    );
+    event ChangeCancelled(bytes32 indexed changeId, address by);
+    event ChangeApplied(bytes32 indexed changeId);
+    event GovernorNominated(address indexed next, bytes32 changeId);
+    event GovernorChanged(address indexed previous, address indexed next);
 
     error WrongDomain();
     error Unauthorized();
@@ -167,6 +202,7 @@ contract OrderEscrow {
         governor = governor_;
         arbiter = arbiter_;
         emit ArbiterChanged(arbiter_);
+        emit GovernorChanged(address(0), governor_);
     }
 
     modifier onlyGovernor() {
@@ -183,13 +219,38 @@ contract OrderEscrow {
 
     // ---- settings ----
 
+    /// @notice Starts the day's wait of a new arbiter. The arbiter it replaces cannot stop it.
+    function scheduleArbiter(address next) external onlyGovernor returns (bytes32 changeId) {
+        if (next == address(0)) revert InvalidParameters();
+        return _schedule(SET_ARBITER, 0, abi.encode(next));
+    }
+
+    /// @notice Applies an arbiter change scheduled at least `CHANGE_DELAY` earlier.
     function setArbiter(address next) external onlyGovernor {
         if (next == address(0)) revert InvalidParameters();
+        _apply(SET_ARBITER, abi.encode(next));
         arbiter = next;
         emit ArbiterChanged(next);
     }
 
-    /// @notice Registers a merchant or rotates its keys and windows. Existing orders keep their terms.
+    /// @notice Starts the day's wait of a change of an existing merchant, with the arguments `configureMerchant`
+    /// will be called with.
+    function scheduleMerchantConfiguration(
+        bytes32 merchantId,
+        address signer,
+        address beneficiary,
+        uint32 confirmWindow,
+        uint32 deliveryWindow
+    ) external onlyGovernor returns (bytes32 changeId) {
+        _checkConfiguration(merchantId, signer, beneficiary, confirmWindow, deliveryWindow);
+        if (merchants[merchantId].signer == address(0)) revert InvalidMerchant();
+        return _schedule(
+            CONFIGURE_MERCHANT, merchantId, abi.encode(merchantId, signer, beneficiary, confirmWindow, deliveryWindow)
+        );
+    }
+
+    /// @notice Registers a merchant at once, or applies a change of an existing one scheduled at least
+    /// `CHANGE_DELAY` earlier with the same arguments. Existing orders keep their terms and their store key.
     function configureMerchant(
         bytes32 merchantId,
         address signer,
@@ -197,13 +258,13 @@ contract OrderEscrow {
         uint32 confirmWindow,
         uint32 deliveryWindow
     ) external onlyGovernor {
-        if (
-            merchantId == 0 || signer == address(0) || beneficiary == address(0) || beneficiary == address(this)
-                || beneficiary == asset || confirmWindow < MIN_WINDOW || confirmWindow > MAX_WINDOW
-                || deliveryWindow < MIN_WINDOW || deliveryWindow > MAX_WINDOW
-        ) revert InvalidParameters();
+        _checkConfiguration(merchantId, signer, beneficiary, confirmWindow, deliveryWindow);
         Merchant storage merchant = merchants[merchantId];
-        if (merchant.signer == address(0)) merchant.active = true;
+        if (merchant.signer == address(0)) {
+            merchant.active = true;
+        } else {
+            _apply(CONFIGURE_MERCHANT, abi.encode(merchantId, signer, beneficiary, confirmWindow, deliveryWindow));
+        }
         if (merchant.signer != signer) merchant.keyVersion += 1;
         if (merchant.beneficiary != beneficiary) merchant.beneficiaryVersion += 1;
         merchant.signer = signer;
@@ -228,6 +289,56 @@ contract OrderEscrow {
         emit MerchantActive(merchantId, active);
     }
 
+    // ---- the governor seat and waiting changes ----
+
+    /// @notice Names the next governor. It takes the seat itself by `acceptGovernor` from `CHANGE_DELAY` later,
+    /// within `CHANGE_WINDOW`, so a mistyped address never locks the contract. A new nomination replaces one that
+    /// waits.
+    function nominateGovernor(address next) external onlyGovernor returns (bytes32 changeId) {
+        if (next == address(0) || next == governor) revert InvalidParameters();
+        address previous = pendingGovernor;
+        if (previous != address(0)) changes.drop(_governorKey(previous));
+        pendingGovernor = next;
+        changeId = _schedule(SET_GOVERNOR, 0, abi.encode(next));
+        emit GovernorNominated(next, changeId);
+    }
+
+    function acceptGovernor() external {
+        address next = pendingGovernor;
+        if (next == address(0) || msg.sender != next) revert Unauthorized();
+        emit ChangeApplied(changes.consume(_governorKey(next)));
+        emit GovernorChanged(governor, next);
+        governor = next;
+        pendingGovernor = address(0);
+    }
+
+    /// @notice The governor stops any waiting change, its own nomination included.
+    function cancelChange(bytes32 changeId) external onlyGovernor {
+        _cancel(changeId);
+    }
+
+    /// @notice The current signer of the merchant a change is about stops it by signing `changeCancelDigest`.
+    /// Anyone may send it.
+    function cancelChangeBySignature(bytes32 changeId, bytes calldata signature) external {
+        (bool waits, bytes32 merchantId) = changes.subjectOf(changeId);
+        if (!waits) revert DelayedChanges.ChangeNotScheduled();
+        if (merchantId == 0) revert Unauthorized();
+        if (_recover(changeCancelDigest(changeId), signature) != merchants[merchantId].signer) {
+            revert InvalidSignature();
+        }
+        _cancel(changeId);
+    }
+
+    /// @notice The id and ready time of the waiting change of this kind and these ABI-encoded arguments; zeros if
+    /// none waits.
+    function pendingChange(bytes32 kind, bytes calldata arguments)
+        external
+        view
+        returns (bytes32 changeId, uint64 readyAt)
+    {
+        return changes.status(DelayedChanges.keyOf(kind, arguments));
+    }
+
     // ---- digests ----
 
     function domainSeparator() public view returns (bytes32) {
@@ -245,6 +356,10 @@ contract OrderEscrow {
 
     function actionDigest(bytes32 typehash, bytes32 merchantId, bytes32 orderId) public view returns (bytes32) {
         return Types.digest(domainSeparator(), keccak256(abi.encode(typehash, merchantId, orderId)));
+    }
+
+    function changeCancelDigest(bytes32 changeId) public view returns (bytes32) {
+        return Types.digest(domainSeparator(), keccak256(abi.encode(CHANGE_CANCEL_TYPEHASH, changeId)));
     }
 
     function buyerDigest(bytes32 typehash, bytes32 merchantId, bytes32 orderId) public view returns (bytes32) {
@@ -275,6 +390,7 @@ contract OrderEscrow {
             confirmWindow: merchant.confirmWindow,
             state: State.Locked
         });
+        orderSigner[quote.merchantId][quote.orderId] = merchant.signer;
         totalHeld += quote.amount;
         _pull(quote, keccak256(abi.encode(LOCK_TYPEHASH, hash, confirmer)), payerSignature);
         emit OrderLocked(
@@ -442,8 +558,46 @@ contract OrderEscrow {
         private
         view
     {
-        address signer = merchants[merchantId].signer;
+        // The key of the order, not the merchant's current one: a later rotation leaves open orders as they were.
+        address signer = orderSigner[merchantId][orderId];
         if (_recover(actionDigest(typehash, merchantId, orderId), signature) != signer) revert InvalidSignature();
+    }
+
+    function _checkConfiguration(
+        bytes32 merchantId,
+        address signer,
+        address beneficiary,
+        uint32 confirmWindow,
+        uint32 deliveryWindow
+    ) private view {
+        if (
+            merchantId == 0 || signer == address(0) || beneficiary == address(0) || beneficiary == address(this)
+                || beneficiary == asset || confirmWindow < MIN_WINDOW || confirmWindow > MAX_WINDOW
+                || deliveryWindow < MIN_WINDOW || deliveryWindow > MAX_WINDOW
+        ) revert InvalidParameters();
+    }
+
+    function _schedule(bytes32 kind, bytes32 subject, bytes memory arguments) private returns (bytes32 changeId) {
+        uint64 readyAt;
+        uint64 lapsesAt;
+        (changeId, readyAt, lapsesAt) =
+            changes.schedule(DelayedChanges.keyOf(kind, arguments), subject, DelayedChanges.DELAY);
+        emit ChangeScheduled(changeId, kind, subject, arguments, readyAt, lapsesAt);
+    }
+
+    function _apply(bytes32 kind, bytes memory arguments) private {
+        emit ChangeApplied(changes.consume(DelayedChanges.keyOf(kind, arguments)));
+    }
+
+    function _cancel(bytes32 changeId) private {
+        (bytes32 key,) = changes.cancel(changeId);
+        address nominee = pendingGovernor;
+        if (nominee != address(0) && key == _governorKey(nominee)) pendingGovernor = address(0);
+        emit ChangeCancelled(changeId, msg.sender);
+    }
+
+    function _governorKey(address next) private pure returns (bytes32) {
+        return DelayedChanges.keyOf(SET_GOVERNOR, abi.encode(next));
     }
 
     function _checkBuyerAction(

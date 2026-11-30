@@ -10,8 +10,8 @@
         "storageLayoutSha256": "fc10b393c89e46be5a2d09d5cc6d124e7730aca55b17cecd9dfe94834b8d2904"
       },
       "SettlementV2": {
-        "abiSha256": "fa62949d373f952f6edf118bcc291ef9357aaedcbf253e11da4b850bb9d94b2e",
-        "storageLayoutSha256": "309e117f8d6a84a12e558b6b62608e2adf4f06076607779f07b30eb04af6c327"
+        "abiSha256": "7260648ad1ada758534a1ef281bad0b5f95aa1b6589ac4da9c92c23dae194620",
+        "storageLayoutSha256": "eeaf41eaee94db0697f2ac09696977d96c4eb0bddd44d035d9ab774ca826eb53"
       },
       "TestUSDC": {
         "abiSha256": "248fc74d41338140451d45ef62aed54807b89d56ddf6ac8b13155b482798c7c4",

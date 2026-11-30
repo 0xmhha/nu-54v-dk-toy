@@ -2,7 +2,7 @@
   "abis": {
     "GasSponsor": {
       "frozenAtW6": false,
-      "sha256": "1d665bae7e68f5fcd9dd066a14292fa771ad515045f214b311c9aeff1b3f2b40"
+      "sha256": "7961fca89008d0a3a2ee7d51a792027586566aaae06e72fe45f483ef6d1e546a"
     },
     "IMerchantRegistry": {
       "frozenAtW6": true,
@@ -22,11 +22,11 @@
     },
     "OrderEscrow": {
       "frozenAtW6": false,
-      "sha256": "e326762a55880c673cec09249bab8a76725183e812f3b3709dec2b92bd936c29"
+      "sha256": "88b08ff35ad47a4c63427d8e5c477aacd1ef7dc65ae17b1a07bd059be997a136"
     },
     "SettlementV2": {
       "frozenAtW6": false,
-      "sha256": "06f5bad7c462de2835bb3054583d7d962b179424bd67e411360313d47da02814"
+      "sha256": "ea47b8b9bcae1b18bc2a312e6cc010f3d88c0c605f03263b749a93c7d11d9663"
     },
     "TestUSDC": {
       "frozenAtW6": false,

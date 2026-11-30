@@ -64,8 +64,8 @@ escrow는 사용자의 예치금이 아니라 **주문 한 건의 구매 보호*
 
 | 항목 | 현재 | 근거 |
 |---|---|---|
-| escrow 입금 | governor만 할 수 있다 | `SettlementV2.sol:242`(`onlyGovernor`), V1 `PaymentSettlement.sol:99` |
-| 지급자 등록과 반환 주소 | governor가 `registerPayer(payer, generation, role, withdrawalAddress)`로 등록한다 | `SettlementV2.sol:225-235` |
+| escrow 입금 | governor만 할 수 있다 | `SettlementV2.sol:345`(`onlyGovernor`), V1 `PaymentSettlement.sol:99` |
+| 지급자 등록과 반환 주소 | governor가 `registerPayer(payer, generation, role, withdrawalAddress)`로 등록한다 | `SettlementV2.sol:328-338` |
 | 반환 | V2 `withdrawEscrow`는 반환 주소가 직접 호출하고 가스를 낸다. V1 `executeWithdrawal`은 누구나 호출할 수 있고 고정 주소로만 보낸다 | `SettlementV2.sol:250-256`, `PaymentSettlement.sol:204-217` |
 | 제출자 | `settle`은 msg.sender를 확인하지 않으므로 누구나 제출할 수 있다 | `SettlementV2.sol:265` |
 | 배포 | 8283 manifest에는 V1 계약만 있다. V2 배포 여부는 확인 안 됨 | `deployments/8283.json` |

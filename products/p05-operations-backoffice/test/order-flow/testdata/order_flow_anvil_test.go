@@ -64,7 +64,7 @@ const customer, finance1, dispatcher, kitchen, terminal, finance2 = 0, 1, 2, 3, 
 const perShop = 10
 
 // namedTokenABI is namedTokenAbiSha256 of packages/protocol/ts/src/commerce-payment.ts.
-const namedTokenABI = "6627cf1b4142565d31cb1fc786a43c3aca301a107eb19a97eb3093e5a93bcc92"
+const namedTokenABI = "86151f6a1a5bb8715bf13a3a0f2de31fbc4f13c36a525191076d4949f62b0b14"
 
 // wonToken is what opsd reads from the settings of a won branch.
 var wonToken = commerce.Token{Name: "NU54 Test KRW", Symbol: "tKRW", Label: "tKRW", Decimals: 2}
@@ -314,6 +314,7 @@ func deploySponsor(t *testing.T, ctx context.Context, client *ethclient.Client, 
 			t.Fatal("sponsor readiness")
 		}
 	}
+	mined(sponsor.EndSetup(owner))
 	return gas
 }
 

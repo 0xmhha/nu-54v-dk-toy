@@ -29,7 +29,42 @@ type PayoutState = {
   notifiedAt?: string;
   txHash?: string;
   phase?: "review" | "frozen" | "signed" | "active" | "held";
+  onChain?: { schedule?: GovernorCall; cutover?: GovernorCall };
 };
+/** A transaction the server prepared for a person to send from the governor multisig. */
+type GovernorCall = {
+  to: string;
+  data: string;
+  value: string;
+  chainId: number;
+  description: string;
+  readyAt?: string;
+};
+
+function GovernorCallView({ title, call }: { title: string; call: GovernorCall }) {
+  return (
+    <section aria-label={title}>
+      <h3>{title}</h3>
+      <p>{call.description}</p>
+      <dl>
+        <dt>체인</dt>
+        <dd>{call.chainId}</dd>
+        <dt>받는 계약</dt>
+        <dd>{call.to}</dd>
+        <dt>보내는 금액</dt>
+        <dd>{call.value}</dd>
+        <dt>호출 데이터</dt>
+        <dd><code>{call.data}</code></dd>
+        {call.readyAt && (
+          <>
+            <dt>계약이 적용을 받는 시각</dt>
+            <dd>{new Date(call.readyAt).toLocaleString("ko-KR")}</dd>
+          </>
+        )}
+      </dl>
+    </section>
+  );
+}
 type Challenge = {
   requestKey: string;
   address: string;
@@ -222,6 +257,12 @@ export function Payout({ initialBranch }: { initialBranch: string }) {
                   </dd>
                 </dl>
                 {state.txHash && <p>등록 거래 {state.txHash}</p>}
+                {state.onChain?.schedule && (
+                  <GovernorCallView title="관리 다중 서명이 보낼 예약 거래" call={state.onChain.schedule} />
+                )}
+                {state.onChain?.cutover && (
+                  <GovernorCallView title="관리 다중 서명이 보낼 전환 거래" call={state.onChain.cutover} />
+                )}
                 <button disabled={busy} onClick={() => run(async () => {
                   setState((await exchange(branch, undefined, undefined, state.requestKey)) as PayoutState);
                 })}>

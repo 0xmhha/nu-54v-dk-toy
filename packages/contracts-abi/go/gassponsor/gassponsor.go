@@ -41,7 +41,7 @@ type GasSponsorRequest struct {
 
 // GassponsorMetaData contains all meta data concerning the Gassponsor contract.
 var GassponsorMetaData = &bind.MetaData{
-	ABI: "[{\"inputs\":[{\"internalType\":\"address\",\"name\":\"owner_\",\"type\":\"address\"}],\"stateMutability\":\"nonpayable\",\"type\":\"constructor\"},{\"inputs\":[],\"name\":\"DOMAIN_SEPARATOR\",\"outputs\":[{\"internalType\":\"bytes32\",\"name\":\"\",\"type\":\"bytes32\"}],\"stateMutability\":\"view\",\"type\":\"function\"},{\"inputs\":[],\"name\":\"MAX_LIFE\",\"outputs\":[{\"internalType\":\"uint64\",\"name\":\"\",\"type\":\"uint64\"}],\"stateMutability\":\"view\",\"type\":\"function\"},{\"inputs\":[],\"name\":\"REQUEST_TYPEHASH\",\"outputs\":[{\"internalType\":\"bytes32\",\"name\":\"\",\"type\":\"bytes32\"}],\"stateMutability\":\"view\",\"type\":\"function\"},{\"inputs\":[{\"internalType\":\"address\",\"name\":\"\",\"type\":\"address\"},{\"internalType\":\"bytes4\",\"name\":\"\",\"type\":\"bytes4\"}],\"name\":\"actions\",\"outputs\":[{\"internalType\":\"enumGasSponsor.Kind\",\"name\":\"\",\"type\":\"uint8\"}],\"stateMutability\":\"view\",\"type\":\"function\"},{\"inputs\":[{\"components\":[{\"internalType\":\"address\",\"name\":\"user\",\"type\":\"address\"},{\"internalType\":\"address\",\"name\":\"target\",\"type\":\"address\"},{\"internalType\":\"bytes\",\"name\":\"data\",\"type\":\"bytes\"},{\"internalType\":\"uint256\",\"name\":\"gas\",\"type\":\"uint256\"},{\"internalType\":\"uint64\",\"name\":\"validBefore\",\"type\":\"uint64\"},{\"internalType\":\"bytes32\",\"name\":\"nonce\",\"type\":\"bytes32\"}],\"internalType\":\"structGasSponsor.Request\",\"name\":\"request\",\"type\":\"tuple\"},{\"internalType\":\"bytes\",\"name\":\"signature\",\"type\":\"bytes\"}],\"name\":\"execute\",\"outputs\":[{\"internalType\":\"bytes\",\"name\":\"\",\"type\":\"bytes\"}],\"stateMutability\":\"nonpayable\",\"type\":\"function\"},{\"inputs\":[],\"name\":\"owner\",\"outputs\":[{\"internalType\":\"address\",\"name\":\"\",\"type\":\"address\"}],\"stateMutability\":\"view\",\"type\":\"function\"},{\"inputs\":[{\"internalType\":\"address\",\"name\":\"\",\"type\":\"address\"}],\"name\":\"relays\",\"outputs\":[{\"internalType\":\"bool\",\"name\":\"\",\"type\":\"bool\"}],\"stateMutability\":\"view\",\"type\":\"function\"},{\"inputs\":[{\"components\":[{\"internalType\":\"address\",\"name\":\"user\",\"type\":\"address\"},{\"internalType\":\"address\",\"name\":\"target\",\"type\":\"address\"},{\"internalType\":\"bytes\",\"name\":\"data\",\"type\":\"bytes\"},{\"internalType\":\"uint256\",\"name\":\"gas\",\"type\":\"uint256\"},{\"internalType\":\"uint64\",\"name\":\"validBefore\",\"type\":\"uint64\"},{\"internalType\":\"bytes32\",\"name\":\"nonce\",\"type\":\"bytes32\"}],\"internalType\":\"structGasSponsor.Request\",\"name\":\"request\",\"type\":\"tuple\"}],\"name\":\"requestDigest\",\"outputs\":[{\"internalType\":\"bytes32\",\"name\":\"\",\"type\":\"bytes32\"}],\"stateMutability\":\"view\",\"type\":\"function\"},{\"inputs\":[{\"internalType\":\"address\",\"name\":\"target\",\"type\":\"address\"},{\"internalType\":\"bytes4[]\",\"name\":\"selectors\",\"type\":\"bytes4[]\"},{\"internalType\":\"enumGasSponsor.Kind\",\"name\":\"kind\",\"type\":\"uint8\"}],\"name\":\"setActions\",\"outputs\":[],\"stateMutability\":\"nonpayable\",\"type\":\"function\"},{\"inputs\":[{\"internalType\":\"address\",\"name\":\"relay\",\"type\":\"address\"},{\"internalType\":\"bool\",\"name\":\"allowed\",\"type\":\"bool\"}],\"name\":\"setRelay\",\"outputs\":[],\"stateMutability\":\"nonpayable\",\"type\":\"function\"},{\"inputs\":[{\"internalType\":\"address\",\"name\":\"target\",\"type\":\"address\"},{\"internalType\":\"bytes\",\"name\":\"data\",\"type\":\"bytes\"}],\"name\":\"sponsor\",\"outputs\":[{\"internalType\":\"bytes\",\"name\":\"\",\"type\":\"bytes\"}],\"stateMutability\":\"nonpayable\",\"type\":\"function\"},{\"inputs\":[{\"internalType\":\"address\",\"name\":\"\",\"type\":\"address\"},{\"internalType\":\"bytes32\",\"name\":\"\",\"type\":\"bytes32\"}],\"name\":\"used\",\"outputs\":[{\"internalType\":\"bool\",\"name\":\"\",\"type\":\"bool\"}],\"stateMutability\":\"view\",\"type\":\"function\"},{\"anonymous\":false,\"inputs\":[{\"indexed\":true,\"internalType\":\"address\",\"name\":\"target\",\"type\":\"address\"},{\"indexed\":true,\"internalType\":\"bytes4\",\"name\":\"selector\",\"type\":\"bytes4\"},{\"indexed\":false,\"internalType\":\"enumGasSponsor.Kind\",\"name\":\"kind\",\"type\":\"uint8\"}],\"name\":\"ActionSet\",\"type\":\"event\"},{\"anonymous\":false,\"inputs\":[{\"indexed\":true,\"internalType\":\"address\",\"name\":\"relay\",\"type\":\"address\"},{\"indexed\":false,\"internalType\":\"bool\",\"name\":\"allowed\",\"type\":\"bool\"}],\"name\":\"RelaySet\",\"type\":\"event\"},{\"anonymous\":false,\"inputs\":[{\"indexed\":true,\"internalType\":\"address\",\"name\":\"relay\",\"type\":\"address\"},{\"indexed\":true,\"internalType\":\"address\",\"name\":\"target\",\"type\":\"address\"},{\"indexed\":true,\"internalType\":\"bytes4\",\"name\":\"selector\",\"type\":\"bytes4\"},{\"indexed\":false,\"internalType\":\"address\",\"name\":\"user\",\"type\":\"address\"},{\"indexed\":false,\"internalType\":\"bytes32\",\"name\":\"nonce\",\"type\":\"bytes32\"}],\"name\":\"Sponsored\",\"type\":\"event\"},{\"inputs\":[],\"name\":\"ActionNotAllowed\",\"type\":\"error\"},{\"inputs\":[],\"name\":\"InvalidParameters\",\"type\":\"error\"},{\"inputs\":[],\"name\":\"InvalidSignature\",\"type\":\"error\"},{\"inputs\":[],\"name\":\"NotEnoughGas\",\"type\":\"error\"},{\"inputs\":[],\"name\":\"NotOwner\",\"type\":\"error\"},{\"inputs\":[],\"name\":\"NotRelay\",\"type\":\"error\"},{\"inputs\":[],\"name\":\"Reentered\",\"type\":\"error\"},{\"inputs\":[],\"name\":\"RequestExpired\",\"type\":\"error\"},{\"inputs\":[],\"name\":\"RequestTooLong\",\"type\":\"error\"},{\"inputs\":[],\"name\":\"RequestUsed\",\"type\":\"error\"}]",
+	ABI: "[{\"inputs\":[{\"internalType\":\"address\",\"name\":\"owner_\",\"type\":\"address\"}],\"stateMutability\":\"nonpayable\",\"type\":\"constructor\"},{\"inputs\":[],\"name\":\"CHANGE_DELAY\",\"outputs\":[{\"internalType\":\"uint64\",\"name\":\"\",\"type\":\"uint64\"}],\"stateMutability\":\"view\",\"type\":\"function\"},{\"inputs\":[],\"name\":\"CHANGE_WINDOW\",\"outputs\":[{\"internalType\":\"uint64\",\"name\":\"\",\"type\":\"uint64\"}],\"stateMutability\":\"view\",\"type\":\"function\"},{\"inputs\":[],\"name\":\"DOMAIN_SEPARATOR\",\"outputs\":[{\"internalType\":\"bytes32\",\"name\":\"\",\"type\":\"bytes32\"}],\"stateMutability\":\"view\",\"type\":\"function\"},{\"inputs\":[],\"name\":\"MAX_LIFE\",\"outputs\":[{\"internalType\":\"uint64\",\"name\":\"\",\"type\":\"uint64\"}],\"stateMutability\":\"view\",\"type\":\"function\"},{\"inputs\":[],\"name\":\"REQUEST_TYPEHASH\",\"outputs\":[{\"internalType\":\"bytes32\",\"name\":\"\",\"type\":\"bytes32\"}],\"stateMutability\":\"view\",\"type\":\"function\"},{\"inputs\":[],\"name\":\"SET_ACTIONS\",\"outputs\":[{\"internalType\":\"bytes32\",\"name\":\"\",\"type\":\"bytes32\"}],\"stateMutability\":\"view\",\"type\":\"function\"},{\"inputs\":[],\"name\":\"SET_OWNER\",\"outputs\":[{\"internalType\":\"bytes32\",\"name\":\"\",\"type\":\"bytes32\"}],\"stateMutability\":\"view\",\"type\":\"function\"},{\"inputs\":[],\"name\":\"SET_RELAY\",\"outputs\":[{\"internalType\":\"bytes32\",\"name\":\"\",\"type\":\"bytes32\"}],\"stateMutability\":\"view\",\"type\":\"function\"},{\"inputs\":[],\"name\":\"acceptOwnership\",\"outputs\":[],\"stateMutability\":\"nonpayable\",\"type\":\"function\"},{\"inputs\":[{\"internalType\":\"address\",\"name\":\"\",\"type\":\"address\"},{\"internalType\":\"bytes4\",\"name\":\"\",\"type\":\"bytes4\"}],\"name\":\"actions\",\"outputs\":[{\"internalType\":\"enumGasSponsor.Kind\",\"name\":\"\",\"type\":\"uint8\"}],\"stateMutability\":\"view\",\"type\":\"function\"},{\"inputs\":[{\"internalType\":\"bytes32\",\"name\":\"changeId\",\"type\":\"bytes32\"}],\"name\":\"cancelChange\",\"outputs\":[],\"stateMutability\":\"nonpayable\",\"type\":\"function\"},{\"inputs\":[],\"name\":\"endSetup\",\"outputs\":[],\"stateMutability\":\"nonpayable\",\"type\":\"function\"},{\"inputs\":[{\"components\":[{\"internalType\":\"address\",\"name\":\"user\",\"type\":\"address\"},{\"internalType\":\"address\",\"name\":\"target\",\"type\":\"address\"},{\"internalType\":\"bytes\",\"name\":\"data\",\"type\":\"bytes\"},{\"internalType\":\"uint256\",\"name\":\"gas\",\"type\":\"uint256\"},{\"internalType\":\"uint64\",\"name\":\"validBefore\",\"type\":\"uint64\"},{\"internalType\":\"bytes32\",\"name\":\"nonce\",\"type\":\"bytes32\"}],\"internalType\":\"structGasSponsor.Request\",\"name\":\"request\",\"type\":\"tuple\"},{\"internalType\":\"bytes\",\"name\":\"signature\",\"type\":\"bytes\"}],\"name\":\"execute\",\"outputs\":[{\"internalType\":\"bytes\",\"name\":\"\",\"type\":\"bytes\"}],\"stateMutability\":\"nonpayable\",\"type\":\"function\"},{\"inputs\":[{\"internalType\":\"address\",\"name\":\"next\",\"type\":\"address\"}],\"name\":\"nominateOwner\",\"outputs\":[{\"internalType\":\"bytes32\",\"name\":\"changeId\",\"type\":\"bytes32\"}],\"stateMutability\":\"nonpayable\",\"type\":\"function\"},{\"inputs\":[],\"name\":\"owner\",\"outputs\":[{\"internalType\":\"address\",\"name\":\"\",\"type\":\"address\"}],\"stateMutability\":\"view\",\"type\":\"function\"},{\"inputs\":[{\"internalType\":\"bytes32\",\"name\":\"kind\",\"type\":\"bytes32\"},{\"internalType\":\"bytes\",\"name\":\"arguments\",\"type\":\"bytes\"}],\"name\":\"pendingChange\",\"outputs\":[{\"internalType\":\"bytes32\",\"name\":\"changeId\",\"type\":\"bytes32\"},{\"internalType\":\"uint64\",\"name\":\"readyAt\",\"type\":\"uint64\"}],\"stateMutability\":\"view\",\"type\":\"function\"},{\"inputs\":[],\"name\":\"pendingOwner\",\"outputs\":[{\"internalType\":\"address\",\"name\":\"\",\"type\":\"address\"}],\"stateMutability\":\"view\",\"type\":\"function\"},{\"inputs\":[{\"internalType\":\"address\",\"name\":\"\",\"type\":\"address\"}],\"name\":\"relays\",\"outputs\":[{\"internalType\":\"bool\",\"name\":\"\",\"type\":\"bool\"}],\"stateMutability\":\"view\",\"type\":\"function\"},{\"inputs\":[{\"components\":[{\"internalType\":\"address\",\"name\":\"user\",\"type\":\"address\"},{\"internalType\":\"address\",\"name\":\"target\",\"type\":\"address\"},{\"internalType\":\"bytes\",\"name\":\"data\",\"type\":\"bytes\"},{\"internalType\":\"uint256\",\"name\":\"gas\",\"type\":\"uint256\"},{\"internalType\":\"uint64\",\"name\":\"validBefore\",\"type\":\"uint64\"},{\"internalType\":\"bytes32\",\"name\":\"nonce\",\"type\":\"bytes32\"}],\"internalType\":\"structGasSponsor.Request\",\"name\":\"request\",\"type\":\"tuple\"}],\"name\":\"requestDigest\",\"outputs\":[{\"internalType\":\"bytes32\",\"name\":\"\",\"type\":\"bytes32\"}],\"stateMutability\":\"view\",\"type\":\"function\"},{\"inputs\":[{\"internalType\":\"address\",\"name\":\"target\",\"type\":\"address\"},{\"internalType\":\"bytes4[]\",\"name\":\"selectors\",\"type\":\"bytes4[]\"},{\"internalType\":\"enumGasSponsor.Kind\",\"name\":\"kind\",\"type\":\"uint8\"}],\"name\":\"scheduleActions\",\"outputs\":[{\"internalType\":\"bytes32\",\"name\":\"changeId\",\"type\":\"bytes32\"}],\"stateMutability\":\"nonpayable\",\"type\":\"function\"},{\"inputs\":[{\"internalType\":\"address\",\"name\":\"relay\",\"type\":\"address\"}],\"name\":\"scheduleRelay\",\"outputs\":[{\"internalType\":\"bytes32\",\"name\":\"changeId\",\"type\":\"bytes32\"}],\"stateMutability\":\"nonpayable\",\"type\":\"function\"},{\"inputs\":[{\"internalType\":\"address\",\"name\":\"target\",\"type\":\"address\"},{\"internalType\":\"bytes4[]\",\"name\":\"selectors\",\"type\":\"bytes4[]\"},{\"internalType\":\"enumGasSponsor.Kind\",\"name\":\"kind\",\"type\":\"uint8\"}],\"name\":\"setActions\",\"outputs\":[],\"stateMutability\":\"nonpayable\",\"type\":\"function\"},{\"inputs\":[{\"internalType\":\"address\",\"name\":\"relay\",\"type\":\"address\"},{\"internalType\":\"bool\",\"name\":\"allowed\",\"type\":\"bool\"}],\"name\":\"setRelay\",\"outputs\":[],\"stateMutability\":\"nonpayable\",\"type\":\"function\"},{\"inputs\":[],\"name\":\"setupOpen\",\"outputs\":[{\"internalType\":\"bool\",\"name\":\"\",\"type\":\"bool\"}],\"stateMutability\":\"view\",\"type\":\"function\"},{\"inputs\":[{\"internalType\":\"address\",\"name\":\"target\",\"type\":\"address\"},{\"internalType\":\"bytes\",\"name\":\"data\",\"type\":\"bytes\"}],\"name\":\"sponsor\",\"outputs\":[{\"internalType\":\"bytes\",\"name\":\"\",\"type\":\"bytes\"}],\"stateMutability\":\"nonpayable\",\"type\":\"function\"},{\"inputs\":[{\"internalType\":\"address\",\"name\":\"\",\"type\":\"address\"},{\"internalType\":\"bytes32\",\"name\":\"\",\"type\":\"bytes32\"}],\"name\":\"used\",\"outputs\":[{\"internalType\":\"bool\",\"name\":\"\",\"type\":\"bool\"}],\"stateMutability\":\"view\",\"type\":\"function\"},{\"anonymous\":false,\"inputs\":[{\"indexed\":true,\"internalType\":\"address\",\"name\":\"target\",\"type\":\"address\"},{\"indexed\":true,\"internalType\":\"bytes4\",\"name\":\"selector\",\"type\":\"bytes4\"},{\"indexed\":false,\"internalType\":\"enumGasSponsor.Kind\",\"name\":\"kind\",\"type\":\"uint8\"}],\"name\":\"ActionSet\",\"type\":\"event\"},{\"anonymous\":false,\"inputs\":[{\"indexed\":true,\"internalType\":\"bytes32\",\"name\":\"changeId\",\"type\":\"bytes32\"}],\"name\":\"ChangeApplied\",\"type\":\"event\"},{\"anonymous\":false,\"inputs\":[{\"indexed\":true,\"internalType\":\"bytes32\",\"name\":\"changeId\",\"type\":\"bytes32\"},{\"indexed\":false,\"internalType\":\"address\",\"name\":\"by\",\"type\":\"address\"}],\"name\":\"ChangeCancelled\",\"type\":\"event\"},{\"anonymous\":false,\"inputs\":[{\"indexed\":true,\"internalType\":\"bytes32\",\"name\":\"changeId\",\"type\":\"bytes32\"},{\"indexed\":true,\"internalType\":\"bytes32\",\"name\":\"kind\",\"type\":\"bytes32\"},{\"indexed\":true,\"internalType\":\"bytes32\",\"name\":\"subject\",\"type\":\"bytes32\"},{\"indexed\":false,\"internalType\":\"bytes\",\"name\":\"arguments\",\"type\":\"bytes\"},{\"indexed\":false,\"internalType\":\"uint64\",\"name\":\"readyAt\",\"type\":\"uint64\"},{\"indexed\":false,\"internalType\":\"uint64\",\"name\":\"lapsesAt\",\"type\":\"uint64\"}],\"name\":\"ChangeScheduled\",\"type\":\"event\"},{\"anonymous\":false,\"inputs\":[{\"indexed\":true,\"internalType\":\"address\",\"name\":\"previous\",\"type\":\"address\"},{\"indexed\":true,\"internalType\":\"address\",\"name\":\"next\",\"type\":\"address\"}],\"name\":\"OwnerChanged\",\"type\":\"event\"},{\"anonymous\":false,\"inputs\":[{\"indexed\":true,\"internalType\":\"address\",\"name\":\"next\",\"type\":\"address\"},{\"indexed\":false,\"internalType\":\"bytes32\",\"name\":\"changeId\",\"type\":\"bytes32\"}],\"name\":\"OwnerNominated\",\"type\":\"event\"},{\"anonymous\":false,\"inputs\":[{\"indexed\":true,\"internalType\":\"address\",\"name\":\"relay\",\"type\":\"address\"},{\"indexed\":false,\"internalType\":\"bool\",\"name\":\"allowed\",\"type\":\"bool\"}],\"name\":\"RelaySet\",\"type\":\"event\"},{\"anonymous\":false,\"inputs\":[],\"name\":\"SetupEnded\",\"type\":\"event\"},{\"anonymous\":false,\"inputs\":[{\"indexed\":true,\"internalType\":\"address\",\"name\":\"relay\",\"type\":\"address\"},{\"indexed\":true,\"internalType\":\"address\",\"name\":\"target\",\"type\":\"address\"},{\"indexed\":true,\"internalType\":\"bytes4\",\"name\":\"selector\",\"type\":\"bytes4\"},{\"indexed\":false,\"internalType\":\"address\",\"name\":\"user\",\"type\":\"address\"},{\"indexed\":false,\"internalType\":\"bytes32\",\"name\":\"nonce\",\"type\":\"bytes32\"}],\"name\":\"Sponsored\",\"type\":\"event\"},{\"inputs\":[],\"name\":\"ActionNotAllowed\",\"type\":\"error\"},{\"inputs\":[],\"name\":\"ChangeLapsed\",\"type\":\"error\"},{\"inputs\":[],\"name\":\"ChangeNotReady\",\"type\":\"error\"},{\"inputs\":[],\"name\":\"ChangeNotScheduled\",\"type\":\"error\"},{\"inputs\":[],\"name\":\"ChangeWaiting\",\"type\":\"error\"},{\"inputs\":[],\"name\":\"InvalidParameters\",\"type\":\"error\"},{\"inputs\":[],\"name\":\"InvalidSignature\",\"type\":\"error\"},{\"inputs\":[],\"name\":\"NotEnoughGas\",\"type\":\"error\"},{\"inputs\":[],\"name\":\"NotOwner\",\"type\":\"error\"},{\"inputs\":[],\"name\":\"NotRelay\",\"type\":\"error\"},{\"inputs\":[],\"name\":\"Reentered\",\"type\":\"error\"},{\"inputs\":[],\"name\":\"RequestExpired\",\"type\":\"error\"},{\"inputs\":[],\"name\":\"RequestTooLong\",\"type\":\"error\"},{\"inputs\":[],\"name\":\"RequestUsed\",\"type\":\"error\"}]",
 }
 
 // GassponsorABI is the input ABI used to generate the binding from.
@@ -190,6 +190,68 @@ func (_Gassponsor *GassponsorTransactorRaw) Transact(opts *bind.TransactOpts, me
 	return _Gassponsor.Contract.contract.Transact(opts, method, params...)
 }
 
+// CHANGEDELAY is a free data retrieval call binding the contract method 0x65b1342c.
+//
+// Solidity: function CHANGE_DELAY() view returns(uint64)
+func (_Gassponsor *GassponsorCaller) CHANGEDELAY(opts *bind.CallOpts) (uint64, error) {
+	var out []interface{}
+	err := _Gassponsor.contract.Call(opts, &out, "CHANGE_DELAY")
+
+	if err != nil {
+		return *new(uint64), err
+	}
+
+	out0 := *abi.ConvertType(out[0], new(uint64)).(*uint64)
+
+	return out0, err
+
+}
+
+// CHANGEDELAY is a free data retrieval call binding the contract method 0x65b1342c.
+//
+// Solidity: function CHANGE_DELAY() view returns(uint64)
+func (_Gassponsor *GassponsorSession) CHANGEDELAY() (uint64, error) {
+	return _Gassponsor.Contract.CHANGEDELAY(&_Gassponsor.CallOpts)
+}
+
+// CHANGEDELAY is a free data retrieval call binding the contract method 0x65b1342c.
+//
+// Solidity: function CHANGE_DELAY() view returns(uint64)
+func (_Gassponsor *GassponsorCallerSession) CHANGEDELAY() (uint64, error) {
+	return _Gassponsor.Contract.CHANGEDELAY(&_Gassponsor.CallOpts)
+}
+
+// CHANGEWINDOW is a free data retrieval call binding the contract method 0x6229897d.
+//
+// Solidity: function CHANGE_WINDOW() view returns(uint64)
+func (_Gassponsor *GassponsorCaller) CHANGEWINDOW(opts *bind.CallOpts) (uint64, error) {
+	var out []interface{}
+	err := _Gassponsor.contract.Call(opts, &out, "CHANGE_WINDOW")
+
+	if err != nil {
+		return *new(uint64), err
+	}
+
+	out0 := *abi.ConvertType(out[0], new(uint64)).(*uint64)
+
+	return out0, err
+
+}
+
+// CHANGEWINDOW is a free data retrieval call binding the contract method 0x6229897d.
+//
+// Solidity: function CHANGE_WINDOW() view returns(uint64)
+func (_Gassponsor *GassponsorSession) CHANGEWINDOW() (uint64, error) {
+	return _Gassponsor.Contract.CHANGEWINDOW(&_Gassponsor.CallOpts)
+}
+
+// CHANGEWINDOW is a free data retrieval call binding the contract method 0x6229897d.
+//
+// Solidity: function CHANGE_WINDOW() view returns(uint64)
+func (_Gassponsor *GassponsorCallerSession) CHANGEWINDOW() (uint64, error) {
+	return _Gassponsor.Contract.CHANGEWINDOW(&_Gassponsor.CallOpts)
+}
+
 // DOMAINSEPARATOR is a free data retrieval call binding the contract method 0x3644e515.
 //
 // Solidity: function DOMAIN_SEPARATOR() view returns(bytes32)
@@ -283,6 +345,99 @@ func (_Gassponsor *GassponsorCallerSession) REQUESTTYPEHASH() ([32]byte, error) 
 	return _Gassponsor.Contract.REQUESTTYPEHASH(&_Gassponsor.CallOpts)
 }
 
+// SETACTIONS is a free data retrieval call binding the contract method 0xdec0f02d.
+//
+// Solidity: function SET_ACTIONS() view returns(bytes32)
+func (_Gassponsor *GassponsorCaller) SETACTIONS(opts *bind.CallOpts) ([32]byte, error) {
+	var out []interface{}
+	err := _Gassponsor.contract.Call(opts, &out, "SET_ACTIONS")
+
+	if err != nil {
+		return *new([32]byte), err
+	}
+
+	out0 := *abi.ConvertType(out[0], new([32]byte)).(*[32]byte)
+
+	return out0, err
+
+}
+
+// SETACTIONS is a free data retrieval call binding the contract method 0xdec0f02d.
+//
+// Solidity: function SET_ACTIONS() view returns(bytes32)
+func (_Gassponsor *GassponsorSession) SETACTIONS() ([32]byte, error) {
+	return _Gassponsor.Contract.SETACTIONS(&_Gassponsor.CallOpts)
+}
+
+// SETACTIONS is a free data retrieval call binding the contract method 0xdec0f02d.
+//
+// Solidity: function SET_ACTIONS() view returns(bytes32)
+func (_Gassponsor *GassponsorCallerSession) SETACTIONS() ([32]byte, error) {
+	return _Gassponsor.Contract.SETACTIONS(&_Gassponsor.CallOpts)
+}
+
+// SETOWNER is a free data retrieval call binding the contract method 0x1bf52e2e.
+//
+// Solidity: function SET_OWNER() view returns(bytes32)
+func (_Gassponsor *GassponsorCaller) SETOWNER(opts *bind.CallOpts) ([32]byte, error) {
+	var out []interface{}
+	err := _Gassponsor.contract.Call(opts, &out, "SET_OWNER")
+
+	if err != nil {
+		return *new([32]byte), err
+	}
+
+	out0 := *abi.ConvertType(out[0], new([32]byte)).(*[32]byte)
+
+	return out0, err
+
+}
+
+// SETOWNER is a free data retrieval call binding the contract method 0x1bf52e2e.
+//
+// Solidity: function SET_OWNER() view returns(bytes32)
+func (_Gassponsor *GassponsorSession) SETOWNER() ([32]byte, error) {
+	return _Gassponsor.Contract.SETOWNER(&_Gassponsor.CallOpts)
+}
+
+// SETOWNER is a free data retrieval call binding the contract method 0x1bf52e2e.
+//
+// Solidity: function SET_OWNER() view returns(bytes32)
+func (_Gassponsor *GassponsorCallerSession) SETOWNER() ([32]byte, error) {
+	return _Gassponsor.Contract.SETOWNER(&_Gassponsor.CallOpts)
+}
+
+// SETRELAY is a free data retrieval call binding the contract method 0x00410f88.
+//
+// Solidity: function SET_RELAY() view returns(bytes32)
+func (_Gassponsor *GassponsorCaller) SETRELAY(opts *bind.CallOpts) ([32]byte, error) {
+	var out []interface{}
+	err := _Gassponsor.contract.Call(opts, &out, "SET_RELAY")
+
+	if err != nil {
+		return *new([32]byte), err
+	}
+
+	out0 := *abi.ConvertType(out[0], new([32]byte)).(*[32]byte)
+
+	return out0, err
+
+}
+
+// SETRELAY is a free data retrieval call binding the contract method 0x00410f88.
+//
+// Solidity: function SET_RELAY() view returns(bytes32)
+func (_Gassponsor *GassponsorSession) SETRELAY() ([32]byte, error) {
+	return _Gassponsor.Contract.SETRELAY(&_Gassponsor.CallOpts)
+}
+
+// SETRELAY is a free data retrieval call binding the contract method 0x00410f88.
+//
+// Solidity: function SET_RELAY() view returns(bytes32)
+func (_Gassponsor *GassponsorCallerSession) SETRELAY() ([32]byte, error) {
+	return _Gassponsor.Contract.SETRELAY(&_Gassponsor.CallOpts)
+}
+
 // Actions is a free data retrieval call binding the contract method 0xc7619cec.
 //
 // Solidity: function actions(address , bytes4 ) view returns(uint8)
@@ -343,6 +498,82 @@ func (_Gassponsor *GassponsorSession) Owner() (common.Address, error) {
 // Solidity: function owner() view returns(address)
 func (_Gassponsor *GassponsorCallerSession) Owner() (common.Address, error) {
 	return _Gassponsor.Contract.Owner(&_Gassponsor.CallOpts)
+}
+
+// PendingChange is a free data retrieval call binding the contract method 0x951046e0.
+//
+// Solidity: function pendingChange(bytes32 kind, bytes arguments) view returns(bytes32 changeId, uint64 readyAt)
+func (_Gassponsor *GassponsorCaller) PendingChange(opts *bind.CallOpts, kind [32]byte, arguments []byte) (struct {
+	ChangeId [32]byte
+	ReadyAt  uint64
+}, error) {
+	var out []interface{}
+	err := _Gassponsor.contract.Call(opts, &out, "pendingChange", kind, arguments)
+
+	outstruct := new(struct {
+		ChangeId [32]byte
+		ReadyAt  uint64
+	})
+	if err != nil {
+		return *outstruct, err
+	}
+
+	outstruct.ChangeId = *abi.ConvertType(out[0], new([32]byte)).(*[32]byte)
+	outstruct.ReadyAt = *abi.ConvertType(out[1], new(uint64)).(*uint64)
+
+	return *outstruct, err
+
+}
+
+// PendingChange is a free data retrieval call binding the contract method 0x951046e0.
+//
+// Solidity: function pendingChange(bytes32 kind, bytes arguments) view returns(bytes32 changeId, uint64 readyAt)
+func (_Gassponsor *GassponsorSession) PendingChange(kind [32]byte, arguments []byte) (struct {
+	ChangeId [32]byte
+	ReadyAt  uint64
+}, error) {
+	return _Gassponsor.Contract.PendingChange(&_Gassponsor.CallOpts, kind, arguments)
+}
+
+// PendingChange is a free data retrieval call binding the contract method 0x951046e0.
+//
+// Solidity: function pendingChange(bytes32 kind, bytes arguments) view returns(bytes32 changeId, uint64 readyAt)
+func (_Gassponsor *GassponsorCallerSession) PendingChange(kind [32]byte, arguments []byte) (struct {
+	ChangeId [32]byte
+	ReadyAt  uint64
+}, error) {
+	return _Gassponsor.Contract.PendingChange(&_Gassponsor.CallOpts, kind, arguments)
+}
+
+// PendingOwner is a free data retrieval call binding the contract method 0xe30c3978.
+//
+// Solidity: function pendingOwner() view returns(address)
+func (_Gassponsor *GassponsorCaller) PendingOwner(opts *bind.CallOpts) (common.Address, error) {
+	var out []interface{}
+	err := _Gassponsor.contract.Call(opts, &out, "pendingOwner")
+
+	if err != nil {
+		return *new(common.Address), err
+	}
+
+	out0 := *abi.ConvertType(out[0], new(common.Address)).(*common.Address)
+
+	return out0, err
+
+}
+
+// PendingOwner is a free data retrieval call binding the contract method 0xe30c3978.
+//
+// Solidity: function pendingOwner() view returns(address)
+func (_Gassponsor *GassponsorSession) PendingOwner() (common.Address, error) {
+	return _Gassponsor.Contract.PendingOwner(&_Gassponsor.CallOpts)
+}
+
+// PendingOwner is a free data retrieval call binding the contract method 0xe30c3978.
+//
+// Solidity: function pendingOwner() view returns(address)
+func (_Gassponsor *GassponsorCallerSession) PendingOwner() (common.Address, error) {
+	return _Gassponsor.Contract.PendingOwner(&_Gassponsor.CallOpts)
 }
 
 // Relays is a free data retrieval call binding the contract method 0xcb8d406f.
@@ -407,6 +638,37 @@ func (_Gassponsor *GassponsorCallerSession) RequestDigest(request GasSponsorRequ
 	return _Gassponsor.Contract.RequestDigest(&_Gassponsor.CallOpts, request)
 }
 
+// SetupOpen is a free data retrieval call binding the contract method 0xf1c841fd.
+//
+// Solidity: function setupOpen() view returns(bool)
+func (_Gassponsor *GassponsorCaller) SetupOpen(opts *bind.CallOpts) (bool, error) {
+	var out []interface{}
+	err := _Gassponsor.contract.Call(opts, &out, "setupOpen")
+
+	if err != nil {
+		return *new(bool), err
+	}
+
+	out0 := *abi.ConvertType(out[0], new(bool)).(*bool)
+
+	return out0, err
+
+}
+
+// SetupOpen is a free data retrieval call binding the contract method 0xf1c841fd.
+//
+// Solidity: function setupOpen() view returns(bool)
+func (_Gassponsor *GassponsorSession) SetupOpen() (bool, error) {
+	return _Gassponsor.Contract.SetupOpen(&_Gassponsor.CallOpts)
+}
+
+// SetupOpen is a free data retrieval call binding the contract method 0xf1c841fd.
+//
+// Solidity: function setupOpen() view returns(bool)
+func (_Gassponsor *GassponsorCallerSession) SetupOpen() (bool, error) {
+	return _Gassponsor.Contract.SetupOpen(&_Gassponsor.CallOpts)
+}
+
 // Used is a free data retrieval call binding the contract method 0x41a1c110.
 //
 // Solidity: function used(address , bytes32 ) view returns(bool)
@@ -438,6 +700,69 @@ func (_Gassponsor *GassponsorCallerSession) Used(arg0 common.Address, arg1 [32]b
 	return _Gassponsor.Contract.Used(&_Gassponsor.CallOpts, arg0, arg1)
 }
 
+// AcceptOwnership is a paid mutator transaction binding the contract method 0x79ba5097.
+//
+// Solidity: function acceptOwnership() returns()
+func (_Gassponsor *GassponsorTransactor) AcceptOwnership(opts *bind.TransactOpts) (*types.Transaction, error) {
+	return _Gassponsor.contract.Transact(opts, "acceptOwnership")
+}
+
+// AcceptOwnership is a paid mutator transaction binding the contract method 0x79ba5097.
+//
+// Solidity: function acceptOwnership() returns()
+func (_Gassponsor *GassponsorSession) AcceptOwnership() (*types.Transaction, error) {
+	return _Gassponsor.Contract.AcceptOwnership(&_Gassponsor.TransactOpts)
+}
+
+// AcceptOwnership is a paid mutator transaction binding the contract method 0x79ba5097.
+//
+// Solidity: function acceptOwnership() returns()
+func (_Gassponsor *GassponsorTransactorSession) AcceptOwnership() (*types.Transaction, error) {
+	return _Gassponsor.Contract.AcceptOwnership(&_Gassponsor.TransactOpts)
+}
+
+// CancelChange is a paid mutator transaction binding the contract method 0x5449b798.
+//
+// Solidity: function cancelChange(bytes32 changeId) returns()
+func (_Gassponsor *GassponsorTransactor) CancelChange(opts *bind.TransactOpts, changeId [32]byte) (*types.Transaction, error) {
+	return _Gassponsor.contract.Transact(opts, "cancelChange", changeId)
+}
+
+// CancelChange is a paid mutator transaction binding the contract method 0x5449b798.
+//
+// Solidity: function cancelChange(bytes32 changeId) returns()
+func (_Gassponsor *GassponsorSession) CancelChange(changeId [32]byte) (*types.Transaction, error) {
+	return _Gassponsor.Contract.CancelChange(&_Gassponsor.TransactOpts, changeId)
+}
+
+// CancelChange is a paid mutator transaction binding the contract method 0x5449b798.
+//
+// Solidity: function cancelChange(bytes32 changeId) returns()
+func (_Gassponsor *GassponsorTransactorSession) CancelChange(changeId [32]byte) (*types.Transaction, error) {
+	return _Gassponsor.Contract.CancelChange(&_Gassponsor.TransactOpts, changeId)
+}
+
+// EndSetup is a paid mutator transaction binding the contract method 0x6e98b0ff.
+//
+// Solidity: function endSetup() returns()
+func (_Gassponsor *GassponsorTransactor) EndSetup(opts *bind.TransactOpts) (*types.Transaction, error) {
+	return _Gassponsor.contract.Transact(opts, "endSetup")
+}
+
+// EndSetup is a paid mutator transaction binding the contract method 0x6e98b0ff.
+//
+// Solidity: function endSetup() returns()
+func (_Gassponsor *GassponsorSession) EndSetup() (*types.Transaction, error) {
+	return _Gassponsor.Contract.EndSetup(&_Gassponsor.TransactOpts)
+}
+
+// EndSetup is a paid mutator transaction binding the contract method 0x6e98b0ff.
+//
+// Solidity: function endSetup() returns()
+func (_Gassponsor *GassponsorTransactorSession) EndSetup() (*types.Transaction, error) {
+	return _Gassponsor.Contract.EndSetup(&_Gassponsor.TransactOpts)
+}
+
 // Execute is a paid mutator transaction binding the contract method 0xf830b447.
 //
 // Solidity: function execute((address,address,bytes,uint256,uint64,bytes32) request, bytes signature) returns(bytes)
@@ -457,6 +782,69 @@ func (_Gassponsor *GassponsorSession) Execute(request GasSponsorRequest, signatu
 // Solidity: function execute((address,address,bytes,uint256,uint64,bytes32) request, bytes signature) returns(bytes)
 func (_Gassponsor *GassponsorTransactorSession) Execute(request GasSponsorRequest, signature []byte) (*types.Transaction, error) {
 	return _Gassponsor.Contract.Execute(&_Gassponsor.TransactOpts, request, signature)
+}
+
+// NominateOwner is a paid mutator transaction binding the contract method 0x5b94db27.
+//
+// Solidity: function nominateOwner(address next) returns(bytes32 changeId)
+func (_Gassponsor *GassponsorTransactor) NominateOwner(opts *bind.TransactOpts, next common.Address) (*types.Transaction, error) {
+	return _Gassponsor.contract.Transact(opts, "nominateOwner", next)
+}
+
+// NominateOwner is a paid mutator transaction binding the contract method 0x5b94db27.
+//
+// Solidity: function nominateOwner(address next) returns(bytes32 changeId)
+func (_Gassponsor *GassponsorSession) NominateOwner(next common.Address) (*types.Transaction, error) {
+	return _Gassponsor.Contract.NominateOwner(&_Gassponsor.TransactOpts, next)
+}
+
+// NominateOwner is a paid mutator transaction binding the contract method 0x5b94db27.
+//
+// Solidity: function nominateOwner(address next) returns(bytes32 changeId)
+func (_Gassponsor *GassponsorTransactorSession) NominateOwner(next common.Address) (*types.Transaction, error) {
+	return _Gassponsor.Contract.NominateOwner(&_Gassponsor.TransactOpts, next)
+}
+
+// ScheduleActions is a paid mutator transaction binding the contract method 0xddea3b26.
+//
+// Solidity: function scheduleActions(address target, bytes4[] selectors, uint8 kind) returns(bytes32 changeId)
+func (_Gassponsor *GassponsorTransactor) ScheduleActions(opts *bind.TransactOpts, target common.Address, selectors [][4]byte, kind uint8) (*types.Transaction, error) {
+	return _Gassponsor.contract.Transact(opts, "scheduleActions", target, selectors, kind)
+}
+
+// ScheduleActions is a paid mutator transaction binding the contract method 0xddea3b26.
+//
+// Solidity: function scheduleActions(address target, bytes4[] selectors, uint8 kind) returns(bytes32 changeId)
+func (_Gassponsor *GassponsorSession) ScheduleActions(target common.Address, selectors [][4]byte, kind uint8) (*types.Transaction, error) {
+	return _Gassponsor.Contract.ScheduleActions(&_Gassponsor.TransactOpts, target, selectors, kind)
+}
+
+// ScheduleActions is a paid mutator transaction binding the contract method 0xddea3b26.
+//
+// Solidity: function scheduleActions(address target, bytes4[] selectors, uint8 kind) returns(bytes32 changeId)
+func (_Gassponsor *GassponsorTransactorSession) ScheduleActions(target common.Address, selectors [][4]byte, kind uint8) (*types.Transaction, error) {
+	return _Gassponsor.Contract.ScheduleActions(&_Gassponsor.TransactOpts, target, selectors, kind)
+}
+
+// ScheduleRelay is a paid mutator transaction binding the contract method 0xe27ad7dc.
+//
+// Solidity: function scheduleRelay(address relay) returns(bytes32 changeId)
+func (_Gassponsor *GassponsorTransactor) ScheduleRelay(opts *bind.TransactOpts, relay common.Address) (*types.Transaction, error) {
+	return _Gassponsor.contract.Transact(opts, "scheduleRelay", relay)
+}
+
+// ScheduleRelay is a paid mutator transaction binding the contract method 0xe27ad7dc.
+//
+// Solidity: function scheduleRelay(address relay) returns(bytes32 changeId)
+func (_Gassponsor *GassponsorSession) ScheduleRelay(relay common.Address) (*types.Transaction, error) {
+	return _Gassponsor.Contract.ScheduleRelay(&_Gassponsor.TransactOpts, relay)
+}
+
+// ScheduleRelay is a paid mutator transaction binding the contract method 0xe27ad7dc.
+//
+// Solidity: function scheduleRelay(address relay) returns(bytes32 changeId)
+func (_Gassponsor *GassponsorTransactorSession) ScheduleRelay(relay common.Address) (*types.Transaction, error) {
+	return _Gassponsor.Contract.ScheduleRelay(&_Gassponsor.TransactOpts, relay)
 }
 
 // SetActions is a paid mutator transaction binding the contract method 0x9175dfb7.
@@ -676,6 +1064,758 @@ func (_Gassponsor *GassponsorFilterer) ParseActionSet(log types.Log) (*Gassponso
 	return event, nil
 }
 
+// GassponsorChangeAppliedIterator is returned from FilterChangeApplied and is used to iterate over the raw logs and unpacked data for ChangeApplied events raised by the Gassponsor contract.
+type GassponsorChangeAppliedIterator struct {
+	Event *GassponsorChangeApplied // Event containing the contract specifics and raw log
+
+	contract *bind.BoundContract // Generic contract to use for unpacking event data
+	event    string              // Event name to use for unpacking event data
+
+	logs chan types.Log        // Log channel receiving the found contract events
+	sub  ethereum.Subscription // Subscription for errors, completion and termination
+	done bool                  // Whether the subscription completed delivering logs
+	fail error                 // Occurred error to stop iteration
+}
+
+// Next advances the iterator to the subsequent event, returning whether there
+// are any more events found. In case of a retrieval or parsing error, false is
+// returned and Error() can be queried for the exact failure.
+func (it *GassponsorChangeAppliedIterator) Next() bool {
+	// If the iterator failed, stop iterating
+	if it.fail != nil {
+		return false
+	}
+	// If the iterator completed, deliver directly whatever's available
+	if it.done {
+		select {
+		case log := <-it.logs:
+			it.Event = new(GassponsorChangeApplied)
+			if err := it.contract.UnpackLog(it.Event, it.event, log); err != nil {
+				it.fail = err
+				return false
+			}
+			it.Event.Raw = log
+			return true
+
+		default:
+			return false
+		}
+	}
+	// Iterator still in progress, wait for either a data or an error event
+	select {
+	case log := <-it.logs:
+		it.Event = new(GassponsorChangeApplied)
+		if err := it.contract.UnpackLog(it.Event, it.event, log); err != nil {
+			it.fail = err
+			return false
+		}
+		it.Event.Raw = log
+		return true
+
+	case err := <-it.sub.Err():
+		it.done = true
+		it.fail = err
+		return it.Next()
+	}
+}
+
+// Error returns any retrieval or parsing error occurred during filtering.
+func (it *GassponsorChangeAppliedIterator) Error() error {
+	return it.fail
+}
+
+// Close terminates the iteration process, releasing any pending underlying
+// resources.
+func (it *GassponsorChangeAppliedIterator) Close() error {
+	it.sub.Unsubscribe()
+	return nil
+}
+
+// GassponsorChangeApplied represents a ChangeApplied event raised by the Gassponsor contract.
+type GassponsorChangeApplied struct {
+	ChangeId [32]byte
+	Raw      types.Log // Blockchain specific contextual infos
+}
+
+// FilterChangeApplied is a free log retrieval operation binding the contract event 0xa3eb3ec3a9359278acd49a2a4af36e0b76b8af87e06eeaec723514f31764cb85.
+//
+// Solidity: event ChangeApplied(bytes32 indexed changeId)
+func (_Gassponsor *GassponsorFilterer) FilterChangeApplied(opts *bind.FilterOpts, changeId [][32]byte) (*GassponsorChangeAppliedIterator, error) {
+
+	var changeIdRule []interface{}
+	for _, changeIdItem := range changeId {
+		changeIdRule = append(changeIdRule, changeIdItem)
+	}
+
+	logs, sub, err := _Gassponsor.contract.FilterLogs(opts, "ChangeApplied", changeIdRule)
+	if err != nil {
+		return nil, err
+	}
+	return &GassponsorChangeAppliedIterator{contract: _Gassponsor.contract, event: "ChangeApplied", logs: logs, sub: sub}, nil
+}
+
+// WatchChangeApplied is a free log subscription operation binding the contract event 0xa3eb3ec3a9359278acd49a2a4af36e0b76b8af87e06eeaec723514f31764cb85.
+//
+// Solidity: event ChangeApplied(bytes32 indexed changeId)
+func (_Gassponsor *GassponsorFilterer) WatchChangeApplied(opts *bind.WatchOpts, sink chan<- *GassponsorChangeApplied, changeId [][32]byte) (event.Subscription, error) {
+
+	var changeIdRule []interface{}
+	for _, changeIdItem := range changeId {
+		changeIdRule = append(changeIdRule, changeIdItem)
+	}
+
+	logs, sub, err := _Gassponsor.contract.WatchLogs(opts, "ChangeApplied", changeIdRule)
+	if err != nil {
+		return nil, err
+	}
+	return event.NewSubscription(func(quit <-chan struct{}) error {
+		defer sub.Unsubscribe()
+		for {
+			select {
+			case log := <-logs:
+				// New log arrived, parse the event and forward to the user
+				event := new(GassponsorChangeApplied)
+				if err := _Gassponsor.contract.UnpackLog(event, "ChangeApplied", log); err != nil {
+					return err
+				}
+				event.Raw = log
+
+				select {
+				case sink <- event:
+				case err := <-sub.Err():
+					return err
+				case <-quit:
+					return nil
+				}
+			case err := <-sub.Err():
+				return err
+			case <-quit:
+				return nil
+			}
+		}
+	}), nil
+}
+
+// ParseChangeApplied is a log parse operation binding the contract event 0xa3eb3ec3a9359278acd49a2a4af36e0b76b8af87e06eeaec723514f31764cb85.
+//
+// Solidity: event ChangeApplied(bytes32 indexed changeId)
+func (_Gassponsor *GassponsorFilterer) ParseChangeApplied(log types.Log) (*GassponsorChangeApplied, error) {
+	event := new(GassponsorChangeApplied)
+	if err := _Gassponsor.contract.UnpackLog(event, "ChangeApplied", log); err != nil {
+		return nil, err
+	}
+	event.Raw = log
+	return event, nil
+}
+
+// GassponsorChangeCancelledIterator is returned from FilterChangeCancelled and is used to iterate over the raw logs and unpacked data for ChangeCancelled events raised by the Gassponsor contract.
+type GassponsorChangeCancelledIterator struct {
+	Event *GassponsorChangeCancelled // Event containing the contract specifics and raw log
+
+	contract *bind.BoundContract // Generic contract to use for unpacking event data
+	event    string              // Event name to use for unpacking event data
+
+	logs chan types.Log        // Log channel receiving the found contract events
+	sub  ethereum.Subscription // Subscription for errors, completion and termination
+	done bool                  // Whether the subscription completed delivering logs
+	fail error                 // Occurred error to stop iteration
+}
+
+// Next advances the iterator to the subsequent event, returning whether there
+// are any more events found. In case of a retrieval or parsing error, false is
+// returned and Error() can be queried for the exact failure.
+func (it *GassponsorChangeCancelledIterator) Next() bool {
+	// If the iterator failed, stop iterating
+	if it.fail != nil {
+		return false
+	}
+	// If the iterator completed, deliver directly whatever's available
+	if it.done {
+		select {
+		case log := <-it.logs:
+			it.Event = new(GassponsorChangeCancelled)
+			if err := it.contract.UnpackLog(it.Event, it.event, log); err != nil {
+				it.fail = err
+				return false
+			}
+			it.Event.Raw = log
+			return true
+
+		default:
+			return false
+		}
+	}
+	// Iterator still in progress, wait for either a data or an error event
+	select {
+	case log := <-it.logs:
+		it.Event = new(GassponsorChangeCancelled)
+		if err := it.contract.UnpackLog(it.Event, it.event, log); err != nil {
+			it.fail = err
+			return false
+		}
+		it.Event.Raw = log
+		return true
+
+	case err := <-it.sub.Err():
+		it.done = true
+		it.fail = err
+		return it.Next()
+	}
+}
+
+// Error returns any retrieval or parsing error occurred during filtering.
+func (it *GassponsorChangeCancelledIterator) Error() error {
+	return it.fail
+}
+
+// Close terminates the iteration process, releasing any pending underlying
+// resources.
+func (it *GassponsorChangeCancelledIterator) Close() error {
+	it.sub.Unsubscribe()
+	return nil
+}
+
+// GassponsorChangeCancelled represents a ChangeCancelled event raised by the Gassponsor contract.
+type GassponsorChangeCancelled struct {
+	ChangeId [32]byte
+	By       common.Address
+	Raw      types.Log // Blockchain specific contextual infos
+}
+
+// FilterChangeCancelled is a free log retrieval operation binding the contract event 0x7a085c57876bc87bfd5039351f8ef885bd8e9d85c94c003685be4a64c308753f.
+//
+// Solidity: event ChangeCancelled(bytes32 indexed changeId, address by)
+func (_Gassponsor *GassponsorFilterer) FilterChangeCancelled(opts *bind.FilterOpts, changeId [][32]byte) (*GassponsorChangeCancelledIterator, error) {
+
+	var changeIdRule []interface{}
+	for _, changeIdItem := range changeId {
+		changeIdRule = append(changeIdRule, changeIdItem)
+	}
+
+	logs, sub, err := _Gassponsor.contract.FilterLogs(opts, "ChangeCancelled", changeIdRule)
+	if err != nil {
+		return nil, err
+	}
+	return &GassponsorChangeCancelledIterator{contract: _Gassponsor.contract, event: "ChangeCancelled", logs: logs, sub: sub}, nil
+}
+
+// WatchChangeCancelled is a free log subscription operation binding the contract event 0x7a085c57876bc87bfd5039351f8ef885bd8e9d85c94c003685be4a64c308753f.
+//
+// Solidity: event ChangeCancelled(bytes32 indexed changeId, address by)
+func (_Gassponsor *GassponsorFilterer) WatchChangeCancelled(opts *bind.WatchOpts, sink chan<- *GassponsorChangeCancelled, changeId [][32]byte) (event.Subscription, error) {
+
+	var changeIdRule []interface{}
+	for _, changeIdItem := range changeId {
+		changeIdRule = append(changeIdRule, changeIdItem)
+	}
+
+	logs, sub, err := _Gassponsor.contract.WatchLogs(opts, "ChangeCancelled", changeIdRule)
+	if err != nil {
+		return nil, err
+	}
+	return event.NewSubscription(func(quit <-chan struct{}) error {
+		defer sub.Unsubscribe()
+		for {
+			select {
+			case log := <-logs:
+				// New log arrived, parse the event and forward to the user
+				event := new(GassponsorChangeCancelled)
+				if err := _Gassponsor.contract.UnpackLog(event, "ChangeCancelled", log); err != nil {
+					return err
+				}
+				event.Raw = log
+
+				select {
+				case sink <- event:
+				case err := <-sub.Err():
+					return err
+				case <-quit:
+					return nil
+				}
+			case err := <-sub.Err():
+				return err
+			case <-quit:
+				return nil
+			}
+		}
+	}), nil
+}
+
+// ParseChangeCancelled is a log parse operation binding the contract event 0x7a085c57876bc87bfd5039351f8ef885bd8e9d85c94c003685be4a64c308753f.
+//
+// Solidity: event ChangeCancelled(bytes32 indexed changeId, address by)
+func (_Gassponsor *GassponsorFilterer) ParseChangeCancelled(log types.Log) (*GassponsorChangeCancelled, error) {
+	event := new(GassponsorChangeCancelled)
+	if err := _Gassponsor.contract.UnpackLog(event, "ChangeCancelled", log); err != nil {
+		return nil, err
+	}
+	event.Raw = log
+	return event, nil
+}
+
+// GassponsorChangeScheduledIterator is returned from FilterChangeScheduled and is used to iterate over the raw logs and unpacked data for ChangeScheduled events raised by the Gassponsor contract.
+type GassponsorChangeScheduledIterator struct {
+	Event *GassponsorChangeScheduled // Event containing the contract specifics and raw log
+
+	contract *bind.BoundContract // Generic contract to use for unpacking event data
+	event    string              // Event name to use for unpacking event data
+
+	logs chan types.Log        // Log channel receiving the found contract events
+	sub  ethereum.Subscription // Subscription for errors, completion and termination
+	done bool                  // Whether the subscription completed delivering logs
+	fail error                 // Occurred error to stop iteration
+}
+
+// Next advances the iterator to the subsequent event, returning whether there
+// are any more events found. In case of a retrieval or parsing error, false is
+// returned and Error() can be queried for the exact failure.
+func (it *GassponsorChangeScheduledIterator) Next() bool {
+	// If the iterator failed, stop iterating
+	if it.fail != nil {
+		return false
+	}
+	// If the iterator completed, deliver directly whatever's available
+	if it.done {
+		select {
+		case log := <-it.logs:
+			it.Event = new(GassponsorChangeScheduled)
+			if err := it.contract.UnpackLog(it.Event, it.event, log); err != nil {
+				it.fail = err
+				return false
+			}
+			it.Event.Raw = log
+			return true
+
+		default:
+			return false
+		}
+	}
+	// Iterator still in progress, wait for either a data or an error event
+	select {
+	case log := <-it.logs:
+		it.Event = new(GassponsorChangeScheduled)
+		if err := it.contract.UnpackLog(it.Event, it.event, log); err != nil {
+			it.fail = err
+			return false
+		}
+		it.Event.Raw = log
+		return true
+
+	case err := <-it.sub.Err():
+		it.done = true
+		it.fail = err
+		return it.Next()
+	}
+}
+
+// Error returns any retrieval or parsing error occurred during filtering.
+func (it *GassponsorChangeScheduledIterator) Error() error {
+	return it.fail
+}
+
+// Close terminates the iteration process, releasing any pending underlying
+// resources.
+func (it *GassponsorChangeScheduledIterator) Close() error {
+	it.sub.Unsubscribe()
+	return nil
+}
+
+// GassponsorChangeScheduled represents a ChangeScheduled event raised by the Gassponsor contract.
+type GassponsorChangeScheduled struct {
+	ChangeId  [32]byte
+	Kind      [32]byte
+	Subject   [32]byte
+	Arguments []byte
+	ReadyAt   uint64
+	LapsesAt  uint64
+	Raw       types.Log // Blockchain specific contextual infos
+}
+
+// FilterChangeScheduled is a free log retrieval operation binding the contract event 0x90258ff8107a367fd07de366639e64b6aac6c1a9479c02e5974f15bead3060d1.
+//
+// Solidity: event ChangeScheduled(bytes32 indexed changeId, bytes32 indexed kind, bytes32 indexed subject, bytes arguments, uint64 readyAt, uint64 lapsesAt)
+func (_Gassponsor *GassponsorFilterer) FilterChangeScheduled(opts *bind.FilterOpts, changeId [][32]byte, kind [][32]byte, subject [][32]byte) (*GassponsorChangeScheduledIterator, error) {
+
+	var changeIdRule []interface{}
+	for _, changeIdItem := range changeId {
+		changeIdRule = append(changeIdRule, changeIdItem)
+	}
+	var kindRule []interface{}
+	for _, kindItem := range kind {
+		kindRule = append(kindRule, kindItem)
+	}
+	var subjectRule []interface{}
+	for _, subjectItem := range subject {
+		subjectRule = append(subjectRule, subjectItem)
+	}
+
+	logs, sub, err := _Gassponsor.contract.FilterLogs(opts, "ChangeScheduled", changeIdRule, kindRule, subjectRule)
+	if err != nil {
+		return nil, err
+	}
+	return &GassponsorChangeScheduledIterator{contract: _Gassponsor.contract, event: "ChangeScheduled", logs: logs, sub: sub}, nil
+}
+
+// WatchChangeScheduled is a free log subscription operation binding the contract event 0x90258ff8107a367fd07de366639e64b6aac6c1a9479c02e5974f15bead3060d1.
+//
+// Solidity: event ChangeScheduled(bytes32 indexed changeId, bytes32 indexed kind, bytes32 indexed subject, bytes arguments, uint64 readyAt, uint64 lapsesAt)
+func (_Gassponsor *GassponsorFilterer) WatchChangeScheduled(opts *bind.WatchOpts, sink chan<- *GassponsorChangeScheduled, changeId [][32]byte, kind [][32]byte, subject [][32]byte) (event.Subscription, error) {
+
+	var changeIdRule []interface{}
+	for _, changeIdItem := range changeId {
+		changeIdRule = append(changeIdRule, changeIdItem)
+	}
+	var kindRule []interface{}
+	for _, kindItem := range kind {
+		kindRule = append(kindRule, kindItem)
+	}
+	var subjectRule []interface{}
+	for _, subjectItem := range subject {
+		subjectRule = append(subjectRule, subjectItem)
+	}
+
+	logs, sub, err := _Gassponsor.contract.WatchLogs(opts, "ChangeScheduled", changeIdRule, kindRule, subjectRule)
+	if err != nil {
+		return nil, err
+	}
+	return event.NewSubscription(func(quit <-chan struct{}) error {
+		defer sub.Unsubscribe()
+		for {
+			select {
+			case log := <-logs:
+				// New log arrived, parse the event and forward to the user
+				event := new(GassponsorChangeScheduled)
+				if err := _Gassponsor.contract.UnpackLog(event, "ChangeScheduled", log); err != nil {
+					return err
+				}
+				event.Raw = log
+
+				select {
+				case sink <- event:
+				case err := <-sub.Err():
+					return err
+				case <-quit:
+					return nil
+				}
+			case err := <-sub.Err():
+				return err
+			case <-quit:
+				return nil
+			}
+		}
+	}), nil
+}
+
+// ParseChangeScheduled is a log parse operation binding the contract event 0x90258ff8107a367fd07de366639e64b6aac6c1a9479c02e5974f15bead3060d1.
+//
+// Solidity: event ChangeScheduled(bytes32 indexed changeId, bytes32 indexed kind, bytes32 indexed subject, bytes arguments, uint64 readyAt, uint64 lapsesAt)
+func (_Gassponsor *GassponsorFilterer) ParseChangeScheduled(log types.Log) (*GassponsorChangeScheduled, error) {
+	event := new(GassponsorChangeScheduled)
+	if err := _Gassponsor.contract.UnpackLog(event, "ChangeScheduled", log); err != nil {
+		return nil, err
+	}
+	event.Raw = log
+	return event, nil
+}
+
+// GassponsorOwnerChangedIterator is returned from FilterOwnerChanged and is used to iterate over the raw logs and unpacked data for OwnerChanged events raised by the Gassponsor contract.
+type GassponsorOwnerChangedIterator struct {
+	Event *GassponsorOwnerChanged // Event containing the contract specifics and raw log
+
+	contract *bind.BoundContract // Generic contract to use for unpacking event data
+	event    string              // Event name to use for unpacking event data
+
+	logs chan types.Log        // Log channel receiving the found contract events
+	sub  ethereum.Subscription // Subscription for errors, completion and termination
+	done bool                  // Whether the subscription completed delivering logs
+	fail error                 // Occurred error to stop iteration
+}
+
+// Next advances the iterator to the subsequent event, returning whether there
+// are any more events found. In case of a retrieval or parsing error, false is
+// returned and Error() can be queried for the exact failure.
+func (it *GassponsorOwnerChangedIterator) Next() bool {
+	// If the iterator failed, stop iterating
+	if it.fail != nil {
+		return false
+	}
+	// If the iterator completed, deliver directly whatever's available
+	if it.done {
+		select {
+		case log := <-it.logs:
+			it.Event = new(GassponsorOwnerChanged)
+			if err := it.contract.UnpackLog(it.Event, it.event, log); err != nil {
+				it.fail = err
+				return false
+			}
+			it.Event.Raw = log
+			return true
+
+		default:
+			return false
+		}
+	}
+	// Iterator still in progress, wait for either a data or an error event
+	select {
+	case log := <-it.logs:
+		it.Event = new(GassponsorOwnerChanged)
+		if err := it.contract.UnpackLog(it.Event, it.event, log); err != nil {
+			it.fail = err
+			return false
+		}
+		it.Event.Raw = log
+		return true
+
+	case err := <-it.sub.Err():
+		it.done = true
+		it.fail = err
+		return it.Next()
+	}
+}
+
+// Error returns any retrieval or parsing error occurred during filtering.
+func (it *GassponsorOwnerChangedIterator) Error() error {
+	return it.fail
+}
+
+// Close terminates the iteration process, releasing any pending underlying
+// resources.
+func (it *GassponsorOwnerChangedIterator) Close() error {
+	it.sub.Unsubscribe()
+	return nil
+}
+
+// GassponsorOwnerChanged represents a OwnerChanged event raised by the Gassponsor contract.
+type GassponsorOwnerChanged struct {
+	Previous common.Address
+	Next     common.Address
+	Raw      types.Log // Blockchain specific contextual infos
+}
+
+// FilterOwnerChanged is a free log retrieval operation binding the contract event 0xb532073b38c83145e3e5135377a08bf9aab55bc0fd7c1179cd4fb995d2a5159c.
+//
+// Solidity: event OwnerChanged(address indexed previous, address indexed next)
+func (_Gassponsor *GassponsorFilterer) FilterOwnerChanged(opts *bind.FilterOpts, previous []common.Address, next []common.Address) (*GassponsorOwnerChangedIterator, error) {
+
+	var previousRule []interface{}
+	for _, previousItem := range previous {
+		previousRule = append(previousRule, previousItem)
+	}
+	var nextRule []interface{}
+	for _, nextItem := range next {
+		nextRule = append(nextRule, nextItem)
+	}
+
+	logs, sub, err := _Gassponsor.contract.FilterLogs(opts, "OwnerChanged", previousRule, nextRule)
+	if err != nil {
+		return nil, err
+	}
+	return &GassponsorOwnerChangedIterator{contract: _Gassponsor.contract, event: "OwnerChanged", logs: logs, sub: sub}, nil
+}
+
+// WatchOwnerChanged is a free log subscription operation binding the contract event 0xb532073b38c83145e3e5135377a08bf9aab55bc0fd7c1179cd4fb995d2a5159c.
+//
+// Solidity: event OwnerChanged(address indexed previous, address indexed next)
+func (_Gassponsor *GassponsorFilterer) WatchOwnerChanged(opts *bind.WatchOpts, sink chan<- *GassponsorOwnerChanged, previous []common.Address, next []common.Address) (event.Subscription, error) {
+
+	var previousRule []interface{}
+	for _, previousItem := range previous {
+		previousRule = append(previousRule, previousItem)
+	}
+	var nextRule []interface{}
+	for _, nextItem := range next {
+		nextRule = append(nextRule, nextItem)
+	}
+
+	logs, sub, err := _Gassponsor.contract.WatchLogs(opts, "OwnerChanged", previousRule, nextRule)
+	if err != nil {
+		return nil, err
+	}
+	return event.NewSubscription(func(quit <-chan struct{}) error {
+		defer sub.Unsubscribe()
+		for {
+			select {
+			case log := <-logs:
+				// New log arrived, parse the event and forward to the user
+				event := new(GassponsorOwnerChanged)
+				if err := _Gassponsor.contract.UnpackLog(event, "OwnerChanged", log); err != nil {
+					return err
+				}
+				event.Raw = log
+
+				select {
+				case sink <- event:
+				case err := <-sub.Err():
+					return err
+				case <-quit:
+					return nil
+				}
+			case err := <-sub.Err():
+				return err
+			case <-quit:
+				return nil
+			}
+		}
+	}), nil
+}
+
+// ParseOwnerChanged is a log parse operation binding the contract event 0xb532073b38c83145e3e5135377a08bf9aab55bc0fd7c1179cd4fb995d2a5159c.
+//
+// Solidity: event OwnerChanged(address indexed previous, address indexed next)
+func (_Gassponsor *GassponsorFilterer) ParseOwnerChanged(log types.Log) (*GassponsorOwnerChanged, error) {
+	event := new(GassponsorOwnerChanged)
+	if err := _Gassponsor.contract.UnpackLog(event, "OwnerChanged", log); err != nil {
+		return nil, err
+	}
+	event.Raw = log
+	return event, nil
+}
+
+// GassponsorOwnerNominatedIterator is returned from FilterOwnerNominated and is used to iterate over the raw logs and unpacked data for OwnerNominated events raised by the Gassponsor contract.
+type GassponsorOwnerNominatedIterator struct {
+	Event *GassponsorOwnerNominated // Event containing the contract specifics and raw log
+
+	contract *bind.BoundContract // Generic contract to use for unpacking event data
+	event    string              // Event name to use for unpacking event data
+
+	logs chan types.Log        // Log channel receiving the found contract events
+	sub  ethereum.Subscription // Subscription for errors, completion and termination
+	done bool                  // Whether the subscription completed delivering logs
+	fail error                 // Occurred error to stop iteration
+}
+
+// Next advances the iterator to the subsequent event, returning whether there
+// are any more events found. In case of a retrieval or parsing error, false is
+// returned and Error() can be queried for the exact failure.
+func (it *GassponsorOwnerNominatedIterator) Next() bool {
+	// If the iterator failed, stop iterating
+	if it.fail != nil {
+		return false
+	}
+	// If the iterator completed, deliver directly whatever's available
+	if it.done {
+		select {
+		case log := <-it.logs:
+			it.Event = new(GassponsorOwnerNominated)
+			if err := it.contract.UnpackLog(it.Event, it.event, log); err != nil {
+				it.fail = err
+				return false
+			}
+			it.Event.Raw = log
+			return true
+
+		default:
+			return false
+		}
+	}
+	// Iterator still in progress, wait for either a data or an error event
+	select {
+	case log := <-it.logs:
+		it.Event = new(GassponsorOwnerNominated)
+		if err := it.contract.UnpackLog(it.Event, it.event, log); err != nil {
+			it.fail = err
+			return false
+		}
+		it.Event.Raw = log
+		return true
+
+	case err := <-it.sub.Err():
+		it.done = true
+		it.fail = err
+		return it.Next()
+	}
+}
+
+// Error returns any retrieval or parsing error occurred during filtering.
+func (it *GassponsorOwnerNominatedIterator) Error() error {
+	return it.fail
+}
+
+// Close terminates the iteration process, releasing any pending underlying
+// resources.
+func (it *GassponsorOwnerNominatedIterator) Close() error {
+	it.sub.Unsubscribe()
+	return nil
+}
+
+// GassponsorOwnerNominated represents a OwnerNominated event raised by the Gassponsor contract.
+type GassponsorOwnerNominated struct {
+	Next     common.Address
+	ChangeId [32]byte
+	Raw      types.Log // Blockchain specific contextual infos
+}
+
+// FilterOwnerNominated is a free log retrieval operation binding the contract event 0xeb60cfdbc007da1b3002535a69ea29457497af3071d1cb970c9aaed501acdfbc.
+//
+// Solidity: event OwnerNominated(address indexed next, bytes32 changeId)
+func (_Gassponsor *GassponsorFilterer) FilterOwnerNominated(opts *bind.FilterOpts, next []common.Address) (*GassponsorOwnerNominatedIterator, error) {
+
+	var nextRule []interface{}
+	for _, nextItem := range next {
+		nextRule = append(nextRule, nextItem)
+	}
+
+	logs, sub, err := _Gassponsor.contract.FilterLogs(opts, "OwnerNominated", nextRule)
+	if err != nil {
+		return nil, err
+	}
+	return &GassponsorOwnerNominatedIterator{contract: _Gassponsor.contract, event: "OwnerNominated", logs: logs, sub: sub}, nil
+}
+
+// WatchOwnerNominated is a free log subscription operation binding the contract event 0xeb60cfdbc007da1b3002535a69ea29457497af3071d1cb970c9aaed501acdfbc.
+//
+// Solidity: event OwnerNominated(address indexed next, bytes32 changeId)
+func (_Gassponsor *GassponsorFilterer) WatchOwnerNominated(opts *bind.WatchOpts, sink chan<- *GassponsorOwnerNominated, next []common.Address) (event.Subscription, error) {
+
+	var nextRule []interface{}
+	for _, nextItem := range next {
+		nextRule = append(nextRule, nextItem)
+	}
+
+	logs, sub, err := _Gassponsor.contract.WatchLogs(opts, "OwnerNominated", nextRule)
+	if err != nil {
+		return nil, err
+	}
+	return event.NewSubscription(func(quit <-chan struct{}) error {
+		defer sub.Unsubscribe()
+		for {
+			select {
+			case log := <-logs:
+				// New log arrived, parse the event and forward to the user
+				event := new(GassponsorOwnerNominated)
+				if err := _Gassponsor.contract.UnpackLog(event, "OwnerNominated", log); err != nil {
+					return err
+				}
+				event.Raw = log
+
+				select {
+				case sink <- event:
+				case err := <-sub.Err():
+					return err
+				case <-quit:
+					return nil
+				}
+			case err := <-sub.Err():
+				return err
+			case <-quit:
+				return nil
+			}
+		}
+	}), nil
+}
+
+// ParseOwnerNominated is a log parse operation binding the contract event 0xeb60cfdbc007da1b3002535a69ea29457497af3071d1cb970c9aaed501acdfbc.
+//
+// Solidity: event OwnerNominated(address indexed next, bytes32 changeId)
+func (_Gassponsor *GassponsorFilterer) ParseOwnerNominated(log types.Log) (*GassponsorOwnerNominated, error) {
+	event := new(GassponsorOwnerNominated)
+	if err := _Gassponsor.contract.UnpackLog(event, "OwnerNominated", log); err != nil {
+		return nil, err
+	}
+	event.Raw = log
+	return event, nil
+}
+
 // GassponsorRelaySetIterator is returned from FilterRelaySet and is used to iterate over the raw logs and unpacked data for RelaySet events raised by the Gassponsor contract.
 type GassponsorRelaySetIterator struct {
 	Event *GassponsorRelaySet // Event containing the contract specifics and raw log
@@ -815,6 +1955,139 @@ func (_Gassponsor *GassponsorFilterer) WatchRelaySet(opts *bind.WatchOpts, sink 
 func (_Gassponsor *GassponsorFilterer) ParseRelaySet(log types.Log) (*GassponsorRelaySet, error) {
 	event := new(GassponsorRelaySet)
 	if err := _Gassponsor.contract.UnpackLog(event, "RelaySet", log); err != nil {
+		return nil, err
+	}
+	event.Raw = log
+	return event, nil
+}
+
+// GassponsorSetupEndedIterator is returned from FilterSetupEnded and is used to iterate over the raw logs and unpacked data for SetupEnded events raised by the Gassponsor contract.
+type GassponsorSetupEndedIterator struct {
+	Event *GassponsorSetupEnded // Event containing the contract specifics and raw log
+
+	contract *bind.BoundContract // Generic contract to use for unpacking event data
+	event    string              // Event name to use for unpacking event data
+
+	logs chan types.Log        // Log channel receiving the found contract events
+	sub  ethereum.Subscription // Subscription for errors, completion and termination
+	done bool                  // Whether the subscription completed delivering logs
+	fail error                 // Occurred error to stop iteration
+}
+
+// Next advances the iterator to the subsequent event, returning whether there
+// are any more events found. In case of a retrieval or parsing error, false is
+// returned and Error() can be queried for the exact failure.
+func (it *GassponsorSetupEndedIterator) Next() bool {
+	// If the iterator failed, stop iterating
+	if it.fail != nil {
+		return false
+	}
+	// If the iterator completed, deliver directly whatever's available
+	if it.done {
+		select {
+		case log := <-it.logs:
+			it.Event = new(GassponsorSetupEnded)
+			if err := it.contract.UnpackLog(it.Event, it.event, log); err != nil {
+				it.fail = err
+				return false
+			}
+			it.Event.Raw = log
+			return true
+
+		default:
+			return false
+		}
+	}
+	// Iterator still in progress, wait for either a data or an error event
+	select {
+	case log := <-it.logs:
+		it.Event = new(GassponsorSetupEnded)
+		if err := it.contract.UnpackLog(it.Event, it.event, log); err != nil {
+			it.fail = err
+			return false
+		}
+		it.Event.Raw = log
+		return true
+
+	case err := <-it.sub.Err():
+		it.done = true
+		it.fail = err
+		return it.Next()
+	}
+}
+
+// Error returns any retrieval or parsing error occurred during filtering.
+func (it *GassponsorSetupEndedIterator) Error() error {
+	return it.fail
+}
+
+// Close terminates the iteration process, releasing any pending underlying
+// resources.
+func (it *GassponsorSetupEndedIterator) Close() error {
+	it.sub.Unsubscribe()
+	return nil
+}
+
+// GassponsorSetupEnded represents a SetupEnded event raised by the Gassponsor contract.
+type GassponsorSetupEnded struct {
+	Raw types.Log // Blockchain specific contextual infos
+}
+
+// FilterSetupEnded is a free log retrieval operation binding the contract event 0x4561e408b30894cd21d5f1fd3537df4eaeeb0d29d095b57e81b7813dba3b644f.
+//
+// Solidity: event SetupEnded()
+func (_Gassponsor *GassponsorFilterer) FilterSetupEnded(opts *bind.FilterOpts) (*GassponsorSetupEndedIterator, error) {
+
+	logs, sub, err := _Gassponsor.contract.FilterLogs(opts, "SetupEnded")
+	if err != nil {
+		return nil, err
+	}
+	return &GassponsorSetupEndedIterator{contract: _Gassponsor.contract, event: "SetupEnded", logs: logs, sub: sub}, nil
+}
+
+// WatchSetupEnded is a free log subscription operation binding the contract event 0x4561e408b30894cd21d5f1fd3537df4eaeeb0d29d095b57e81b7813dba3b644f.
+//
+// Solidity: event SetupEnded()
+func (_Gassponsor *GassponsorFilterer) WatchSetupEnded(opts *bind.WatchOpts, sink chan<- *GassponsorSetupEnded) (event.Subscription, error) {
+
+	logs, sub, err := _Gassponsor.contract.WatchLogs(opts, "SetupEnded")
+	if err != nil {
+		return nil, err
+	}
+	return event.NewSubscription(func(quit <-chan struct{}) error {
+		defer sub.Unsubscribe()
+		for {
+			select {
+			case log := <-logs:
+				// New log arrived, parse the event and forward to the user
+				event := new(GassponsorSetupEnded)
+				if err := _Gassponsor.contract.UnpackLog(event, "SetupEnded", log); err != nil {
+					return err
+				}
+				event.Raw = log
+
+				select {
+				case sink <- event:
+				case err := <-sub.Err():
+					return err
+				case <-quit:
+					return nil
+				}
+			case err := <-sub.Err():
+				return err
+			case <-quit:
+				return nil
+			}
+		}
+	}), nil
+}
+
+// ParseSetupEnded is a log parse operation binding the contract event 0x4561e408b30894cd21d5f1fd3537df4eaeeb0d29d095b57e81b7813dba3b644f.
+//
+// Solidity: event SetupEnded()
+func (_Gassponsor *GassponsorFilterer) ParseSetupEnded(log types.Log) (*GassponsorSetupEnded, error) {
+	event := new(GassponsorSetupEnded)
+	if err := _Gassponsor.contract.UnpackLog(event, "SetupEnded", log); err != nil {
 		return nil, err
 	}
 	event.Raw = log
