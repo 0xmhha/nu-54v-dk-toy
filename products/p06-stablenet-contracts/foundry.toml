@@ -20,6 +20,8 @@ fs_permissions = [
     { access = "read", path = "../../docs/content/planning/design-freeze-checkpoint-02.json" },
     # The top-up signing vectors.
     { access = "read", path = "test/vectors" },
+    # DeployCharge: the deposit run writes the file the pool run reads.
+    { access = "read-write", path = "deployments" },
 ]
 
 # Invariant runs are kept small for CI; raise them locally when hardening (WBS2-P06-05).

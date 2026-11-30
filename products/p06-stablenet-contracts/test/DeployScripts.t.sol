@@ -639,9 +639,8 @@ contract DeployScriptsTest is Test {
         (WonPool pool, FixedRateProvider rates) = script.deployPool(
             _shared(poolDeployer, poolDeployer, nonce),
             _poolConfig(address(krw), address(deposit)),
-            deposit.pool(),
             "fixed",
-            _depositKeys(deposit)
+            _handoff(script, deposit, nonce)
         );
         assertEq(address(pool), deposit.pool());
         assertTrue(pool.isOrigin(SOURCE, address(deposit)));
@@ -658,10 +657,9 @@ contract DeployScriptsTest is Test {
         vm.setNonce(poolDeployer, nonce + 1); // something else was sent from the pool deployer
         DeployCharge.Shared memory shared = _shared(poolDeployer, poolDeployer, nonce);
         WonPool.Config memory config = _poolConfig(address(krw), address(deposit));
-        address expected = deposit.pool();
-        address[6] memory keys = _depositKeys(deposit);
+        DeployCharge.Handoff memory handoff = _handoff(script, deposit, nonce);
         vm.expectRevert(bytes("the pool nonce was used: deploy the deposit again"));
-        script.deployPool(shared, config, expected, "", keys);
+        script.deployPool(shared, config, "", handoff);
     }
 
     /// The pool run takes the deposit contract's keys and refuses another quoter or another signer.
@@ -673,15 +671,85 @@ contract DeployScriptsTest is Test {
         ChargeDeposit deposit = _deposit(script, address(krw), nonce);
         DeployCharge.Shared memory shared = _shared(poolDeployer, poolDeployer, nonce);
         WonPool.Config memory config = _poolConfig(address(krw), address(deposit));
-        address expected = deposit.pool();
-        address[6] memory keys = _depositKeys(deposit);
+        DeployCharge.Handoff memory handoff = _handoff(script, deposit, nonce);
         shared.keys.quoter = makeAddr("another quoter");
         vm.expectRevert(bytes("the quoter differs from the deposit contract's"));
-        script.deployPool(shared, config, expected, "", keys);
+        script.deployPool(shared, config, "", handoff);
         shared = _shared(poolDeployer, poolDeployer, nonce);
         shared.keys.signers[2] = makeAddr("another signer");
         vm.expectRevert(bytes("the keys differ from the deposit contract's"));
-        script.deployPool(shared, config, expected, "", keys);
+        script.deployPool(shared, config, "", handoff);
+    }
+
+    /// The Anvil re-test of 61bf992 passed the same wrong quoter typed in the pool run's keys and in its copy of the
+    /// deposit contract's list. The list now comes from the deposit step's file, read back from the deposit contract.
+    function testTheSameWrongQuoterTypedTwiceIsRefused() public {
+        DeployCharge script = new DeployCharge();
+        address poolDeployer = makeAddr("stablenet deployer");
+        TestKRW3009 krw = new TestKRW3009(krwOwner);
+        uint64 nonce = vm.getNonce(poolDeployer);
+        ChargeDeposit deposit = _deposit(script, address(krw), nonce);
+        DeployCharge.Shared memory shared = _shared(poolDeployer, poolDeployer, nonce);
+        WonPool.Config memory config = _poolConfig(address(krw), address(deposit));
+        DeployCharge.Handoff memory handoff = _handoff(script, deposit, nonce);
+        assertEq(handoff.quoter, deposit.quoter());
+        shared.keys.quoter = makeAddr("wrong quoter");
+        vm.expectRevert(bytes("the quoter differs from the deposit contract's"));
+        script.deployPool(shared, config, "", handoff);
+    }
+
+    /// Every other value the pool shares with the deposit contract is compared with the file too.
+    function testThePoolRefusesAnyOtherDifferenceFromTheDepositFile() public {
+        DeployCharge script = new DeployCharge();
+        address poolDeployer = makeAddr("stablenet deployer");
+        TestKRW3009 krw = new TestKRW3009(krwOwner);
+        uint64 nonce = vm.getNonce(poolDeployer);
+        ChargeDeposit deposit = _deposit(script, address(krw), nonce);
+        WonPool.Config memory config = _poolConfig(address(krw), address(deposit));
+        DeployCharge.Handoff memory handoff = _handoff(script, deposit, nonce);
+        DeployCharge.Shared memory shared = _shared(poolDeployer, poolDeployer, nonce);
+        shared.treasury = makeAddr("another treasury");
+        vm.expectRevert(bytes("the treasury differs from the deposit contract's"));
+        script.deployPool(shared, config, "", handoff);
+        shared = _shared(poolDeployer, poolDeployer, nonce);
+        shared.rate = RATE + 1;
+        vm.expectRevert(bytes("the rate or the minimum differs from the deposit contract's"));
+        script.deployPool(shared, config, "", handoff);
+        shared = _shared(poolDeployer, poolDeployer, nonce);
+        shared.minWon = 2_000_00;
+        vm.expectRevert(bytes("the rate or the minimum differs from the deposit contract's"));
+        script.deployPool(shared, config, "", handoff);
+        shared = _shared(poolDeployer, poolDeployer, nonce + 1);
+        vm.expectRevert(bytes("the pool deployer or nonce differs from the deposit step's"));
+        script.deployPool(shared, config, "", handoff);
+        shared = _shared(poolDeployer, poolDeployer, nonce);
+        config.asset = address(new TestKRW3009(krwOwner));
+        vm.expectRevert(bytes("the won asset is not the one the deposit contract names"));
+        script.deployPool(shared, config, "", handoff);
+        // The pool's origin is the deposit contract of the file, whatever the config says.
+        config = _poolConfig(address(krw), makeAddr("another deposit"));
+        (WonPool pool,) = script.deployPool(shared, config, "", handoff);
+        assertTrue(pool.isOrigin(SOURCE, address(deposit)));
+    }
+
+    /// The file holds what the deposit contract reports, and reads back to the same record.
+    function testTheDepositFileRoundTrips() public {
+        DeployCharge script = new DeployCharge();
+        address poolDeployer = makeAddr("stablenet deployer");
+        uint64 nonce = vm.getNonce(poolDeployer);
+        ChargeDeposit deposit = _deposit(script, address(new TestKRW3009(krwOwner)), nonce);
+        DeployCharge.Handoff memory read = script.handoffOf(deposit, poolDeployer, nonce);
+        string memory json = script.handoffJson(read);
+        DeployCharge.Handoff memory back = script.parseHandoff(json);
+        assertEq(abi.encode(back), abi.encode(read));
+        assertEq(back.chainId, SOURCE);
+        assertEq(back.deposit, address(deposit));
+        assertEq(back.pool, deposit.pool());
+        assertEq(back.signers[2], deposit.signers(2));
+        assertEq(back.treasury, deposit.treasury());
+        // A deposit contract that names another pool than the deployer and nonce give is not written.
+        vm.expectRevert(bytes("the deposit names another pool"));
+        script.handoffOf(deposit, poolDeployer, nonce + 1);
     }
 
     function testTheDepositRefusesAUsdcWithoutSignedReceipts() public {
@@ -706,15 +774,13 @@ contract DeployScriptsTest is Test {
         script.deployDeposit(shared, config);
     }
 
-    function _depositKeys(ChargeDeposit deposit) internal view returns (address[6] memory) {
-        return [
-            deposit.quoter(),
-            deposit.witness(),
-            deposit.pauser(),
-            deposit.signers(0),
-            deposit.signers(1),
-            deposit.signers(2)
-        ];
+    /// What the deposit step writes to its file and the pool step reads: read back from the deposit contract, through
+    /// the JSON the file holds.
+    function _handoff(DeployCharge script, ChargeDeposit deposit, uint64 nonce)
+        internal
+        returns (DeployCharge.Handoff memory)
+    {
+        return script.parseHandoff(script.handoffJson(script.handoffOf(deposit, makeAddr("stablenet deployer"), nonce)));
     }
 
     function testAPoolForAnotherDepositAddressIsRefused() public {
@@ -725,13 +791,13 @@ contract DeployScriptsTest is Test {
         ChargeDeposit deposit = _deposit(script, address(krw), nonce);
         DeployCharge.Shared memory shared = _shared(poolDeployer, poolDeployer, nonce);
         WonPool.Config memory config = _poolConfig(address(krw), address(deposit));
-        address[6] memory keys = _depositKeys(deposit);
-        address elsewhere = makeAddr("somewhere else");
+        DeployCharge.Handoff memory handoff = _handoff(script, deposit, nonce);
+        handoff.pool = makeAddr("somewhere else");
         vm.expectRevert(bytes("not the pool the deposit names"));
-        script.deployPool(shared, config, elsewhere, "", keys);
+        script.deployPool(shared, config, "", handoff);
         shared.keys.relay = poolDeployer;
-        address expected = deposit.pool();
+        handoff = _handoff(script, deposit, nonce);
         vm.expectRevert(bytes("a seat is the deployer"));
-        script.deployPool(shared, config, expected, "", keys);
+        script.deployPool(shared, config, "", handoff);
     }
 }
