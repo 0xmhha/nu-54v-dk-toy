@@ -125,9 +125,6 @@ contract OrderEscrow {
     /// @notice What a merchant's current signer signs to stop a change of its own merchant.
     bytes32 public constant CHANGE_CANCEL_TYPEHASH = keccak256("ChangeCancel(bytes32 changeId)");
     bytes32 public constant RECOVER_SURPLUS = keccak256("recoverSurplus");
-    /// @notice What an account signs to send its credited money to another address.
-    bytes32 public constant CLAIMABLE_WITHDRAWAL_TYPEHASH =
-        keccak256("ClaimableWithdrawal(address account,address to,uint256 nonce,uint64 validUntil)");
 
     address public immutable asset;
     address public arbiter;
@@ -145,7 +142,6 @@ contract OrderEscrow {
     /// @notice Money of closed orders that the token refused to send to its account; the account withdraws it.
     mapping(address => uint256) public claimable;
     uint256 public totalClaimable;
-    mapping(address => uint256) public claimableNonce;
     /// @dev Set only while `closeOrCredit` runs its call: a refused payout is then credited instead of reverting.
     bool private transient crediting;
 
@@ -387,13 +383,6 @@ contract OrderEscrow {
         return Types.digest(domainSeparator(), keccak256(abi.encode(typehash, merchantId, orderId, uint8(state))));
     }
 
-    function claimableWithdrawalDigest(address account, address to, uint64 validUntil) public view returns (bytes32) {
-        return Types.digest(
-            domainSeparator(),
-            keccak256(abi.encode(CLAIMABLE_WITHDRAWAL_TYPEHASH, account, to, claimableNonce[account], validUntil))
-        );
-    }
-
     function changeCancelDigest(bytes32 changeId) public view returns (bytes32) {
         return Types.digest(domainSeparator(), keccak256(abi.encode(CHANGE_CANCEL_TYPEHASH, changeId)));
     }
@@ -601,25 +590,15 @@ contract OrderEscrow {
         _push(to, amount);
     }
 
-    /// @notice Sends an account's credited money. To the account itself anyone may send it; to another address the
-    /// account sends it, or signs `claimableWithdrawalDigest` (once: the nonce moves). A refused transfer reverts.
-    function withdrawClaimable(address account, address to, uint64 validUntil, bytes calldata signature)
-        external
-        guarded
-    {
+    /// @notice Sends an account's credited money to that account and nowhere else, so a freeze by the token's issuer
+    /// has no way around it here. Anyone may send it (a board account has no gas). A refused transfer reverts.
+    function withdrawClaimable(address account) external guarded {
         uint256 amount = claimable[account];
-        if (amount == 0 || to == address(0) || to == address(this) || to == asset) revert InvalidParameters();
-        if (to != account && msg.sender != account) {
-            if (block.timestamp >= validUntil) revert InvalidTime();
-            if (_recover(claimableWithdrawalDigest(account, to, validUntil), signature) != account) {
-                revert InvalidSignature();
-            }
-            ++claimableNonce[account];
-        }
+        if (amount == 0) revert InvalidParameters();
         claimable[account] = 0;
         totalClaimable -= amount;
-        emit ClaimableWithdrawn(account, to, amount);
-        _push(to, amount);
+        emit ClaimableWithdrawn(account, account, amount);
+        _push(account, amount);
     }
 
     /// @notice Tokens that belong to no open order and no credited account.

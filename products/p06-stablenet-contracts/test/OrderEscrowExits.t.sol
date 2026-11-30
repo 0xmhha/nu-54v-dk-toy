@@ -279,13 +279,14 @@ contract OrderEscrowRefusedPayoutTest is DollarEscrowBase {
         assertEq(token.balanceOf(address(escrow)), PRICE);
         assertBacked();
 
-        // The store sends its money to another address it names.
-        address other = makeAddr("store's other account");
-        vm.expectEmit(address(escrow));
-        emit ClaimableWithdrawn(store, other, PRICE);
+        // Once the store receives again, anyone sends it its money; it can go nowhere else.
         vm.prank(store);
-        escrow.withdrawClaimable(store, other, 0, "");
-        assertEq(token.balanceOf(other), PRICE);
+        token.setRefusalMode(false);
+        vm.expectEmit(address(escrow));
+        emit ClaimableWithdrawn(store, store, PRICE);
+        vm.prank(relay);
+        escrow.withdrawClaimable(store);
+        assertEq(token.balanceOf(store), PRICE);
         assertEq(escrow.totalClaimable(), 0);
         assertBacked();
     }
@@ -334,7 +335,7 @@ contract OrderEscrowRefusedPayoutTest is DollarEscrowBase {
         bytes[6] memory others = [
             abi.encodeCall(OrderEscrow.markDelivered, (MERCHANT, order, bytes(""))),
             abi.encodeCall(OrderEscrow.dispute, (MERCHANT, order, bytes(""))),
-            abi.encodeCall(OrderEscrow.withdrawClaimable, (wallet, wallet, 0, bytes(""))),
+            abi.encodeCall(OrderEscrow.withdrawClaimable, (wallet)),
             abi.encodeCall(OrderEscrow.closeOrCredit, (bytes(""))),
             abi.encodeCall(OrderEscrow.pushOut, (attacker, PRICE)),
             abi.encodeCall(OrderEscrow.setMerchantActive, (MERCHANT, false))
@@ -391,54 +392,32 @@ contract OrderEscrowRefusedPayoutTest is DollarEscrowBase {
             abi.encodeCall(OrderEscrow.cancel, (MERCHANT, order, storeSig(escrow.CANCEL_TYPEHASH(), order)))
         );
         assertEq(escrow.claimable(wallet), PRICE);
-        address home = makeAddr("wallet's home account");
 
         vm.expectRevert(OrderEscrow.InvalidParameters.selector);
-        escrow.withdrawClaimable(store, store, 0, "");
-        vm.expectRevert(OrderEscrow.InvalidParameters.selector);
-        escrow.withdrawClaimable(wallet, address(escrow), 0, "");
-        vm.expectRevert(OrderEscrow.InvalidParameters.selector);
-        escrow.withdrawClaimable(wallet, address(token), 0, "");
-        vm.expectRevert(OrderEscrow.InvalidParameters.selector);
-        escrow.withdrawClaimable(wallet, address(0), 0, "");
-        // To itself anyone may send it, but the token still refuses: it waits.
+        escrow.withdrawClaimable(store); // nothing credited
+        // Anyone may send it to the account, but the token still refuses: it waits, and has no other way out.
         vm.prank(relay);
         vm.expectRevert(OrderEscrow.TokenBalanceMismatch.selector);
-        escrow.withdrawClaimable(wallet, wallet, 0, "");
-        // Elsewhere only with the account's signature.
-        uint64 until = uint64(start + 10 minutes);
-        bytes memory forged = sig(0xBAD, escrow.claimableWithdrawalDigest(wallet, attacker, until));
-        vm.prank(attacker);
-        vm.expectRevert(OrderEscrow.InvalidSignature.selector);
-        escrow.withdrawClaimable(wallet, attacker, until, forged);
-        bytes memory toHome = sig(WALLET_KEY, escrow.claimableWithdrawalDigest(wallet, home, until));
-        vm.prank(relay);
-        vm.expectRevert(OrderEscrow.InvalidSignature.selector);
-        escrow.withdrawClaimable(wallet, attacker, until, toHome); // a signature names its destination
-        vm.warp(until);
-        vm.prank(relay);
-        vm.expectRevert(OrderEscrow.InvalidTime.selector);
-        escrow.withdrawClaimable(wallet, home, until, toHome);
-        vm.warp(start);
-        vm.prank(relay); // the board has no gas; the relay sends its signature
-        escrow.withdrawClaimable(wallet, home, until, toHome);
-        assertEq(token.balanceOf(home), PRICE);
-        assertEq(escrow.claimableNonce(wallet), 1);
+        escrow.withdrawClaimable(wallet);
+        vm.prank(wallet);
+        vm.expectRevert(OrderEscrow.TokenBalanceMismatch.selector);
+        escrow.withdrawClaimable(wallet);
+        assertEq(escrow.claimable(wallet), PRICE);
 
-        // The same signature cannot move a later credit.
+        // A later credit adds up, and both leave together once the account receives again.
         bytes32 next = lockOrder(2);
         escrow.closeOrCredit(
             abi.encodeCall(OrderEscrow.cancel, (MERCHANT, next, storeSig(escrow.CANCEL_TYPEHASH(), next)))
         );
-        vm.prank(relay);
-        vm.expectRevert(OrderEscrow.InvalidSignature.selector);
-        escrow.withdrawClaimable(wallet, home, until, toHome);
-        // Once the account receives again, anyone sends the money to it.
+        assertEq(escrow.claimable(wallet), 2 * PRICE);
         vm.prank(wallet);
         token.setRefusalMode(false);
-        vm.prank(relay);
-        escrow.withdrawClaimable(wallet, wallet, 0, "");
-        assertEq(token.balanceOf(wallet), DEPOSIT - PRICE);
+        vm.prank(relay); // the board has no gas
+        escrow.withdrawClaimable(wallet);
+        assertEq(token.balanceOf(wallet), DEPOSIT);
+        assertEq(escrow.totalClaimable(), 0);
+        vm.expectRevert(OrderEscrow.InvalidParameters.selector);
+        escrow.withdrawClaimable(wallet);
         assertBacked();
     }
 
@@ -450,7 +429,10 @@ contract OrderEscrowRefusedPayoutTest is DollarEscrowBase {
             uint256 step = steps[i] % 10;
             if (step == 0) lockOrder(++orders);
             bytes32 order = bytes32(orders);
-            if (step == 1 && orders > 0 && state(order) == OrderEscrow.State.Locked) deliver(order);
+            if (step == 1 && orders > 0 && state(order) == OrderEscrow.State.Locked) {
+                bytes memory mark = storeSig(escrow.DELIVERY_TYPEHASH(), order);
+                try escrow.markDelivered(MERCHANT, order, mark) {} catch {} // too late after a warp
+            }
             if (step == 2 && orders > 0) {
                 bytes memory stop = storeSig(escrow.CANCEL_TYPEHASH(), order);
                 try escrow.closeOrCredit(abi.encodeCall(OrderEscrow.cancel, (MERCHANT, order, stop))) {} catch {}
@@ -472,8 +454,8 @@ contract OrderEscrowRefusedPayoutTest is DollarEscrowBase {
                 token.setTrustOptOut(address(escrow), true);
             }
             if (step == 7) {
-                try escrow.withdrawClaimable(wallet, wallet, 0, "") {} catch {}
-                try escrow.withdrawClaimable(store, store, 0, "") {} catch {}
+                try escrow.withdrawClaimable(wallet) {} catch {}
+                try escrow.withdrawClaimable(store) {} catch {}
             }
             if (step == 8) {
                 vm.prank(wallet);
@@ -534,15 +516,18 @@ contract OrderEscrowBlockedCoinTest is Test {
         escrow.closeOrCredit(abi.encodeCall(OrderEscrow.refundUndelivered, (MERCHANT, ORDER)));
         assertEq(escrow.totalHeld(), 0);
         assertEq(escrow.claimable(wallet), PRICE);
-        // While the account is blocked its money waits in the contract; a signed withdrawal goes elsewhere.
-        vm.expectRevert(bytes(BLOCKED));
-        escrow.withdrawClaimable(wallet, wallet, 0, "");
-        address home = makeAddr("home");
-        uint64 until = uint64(start + 8 days);
-        bytes memory toHome = _sign(WALLET_KEY, escrow.claimableWithdrawalDigest(wallet, home, until));
+        // While the account is blocked its money waits in the contract: no call sends it anywhere else.
         vm.prank(relay);
-        escrow.withdrawClaimable(wallet, home, until, toHome);
-        assertEq(COIN.balanceOf(home), PRICE);
+        vm.expectRevert(bytes(BLOCKED));
+        escrow.withdrawClaimable(wallet);
+        vm.prank(wallet);
+        vm.expectRevert(bytes(BLOCKED));
+        escrow.withdrawClaimable(wallet);
+        assertEq(COIN.balanceOf(address(escrow)), PRICE);
+        COIN.setBlacklisted(wallet, false); // the issuer lifts the block
+        vm.prank(relay);
+        escrow.withdrawClaimable(wallet);
+        assertEq(COIN.balanceOf(wallet), 10_000 ether);
         assertEq(COIN.balanceOf(address(escrow)), 0);
     }
 
@@ -569,7 +554,7 @@ contract OrderEscrowBlockedCoinTest is Test {
         escrow.closeOrCredit(abi.encodeCall(OrderEscrow.refundExpiredDispute, (MERCHANT, ORDER)));
         assertEq(escrow.claimable(wallet), PRICE);
         COIN.setBlacklisted(wallet, false);
-        escrow.withdrawClaimable(wallet, wallet, 0, "");
+        escrow.withdrawClaimable(wallet);
         assertEq(COIN.balanceOf(wallet), 10_000 ether);
     }
 
@@ -601,9 +586,9 @@ contract OrderEscrowBlockedCoinTest is Test {
         escrow.closeOrCredit(abi.encodeCall(OrderEscrow.cancel, (MERCHANT, ORDER, stop)));
         assertEq(escrow.claimable(wallet), PRICE);
         vm.expectRevert(bytes(BLOCKED));
-        escrow.withdrawClaimable(wallet, wallet, 0, "");
+        escrow.withdrawClaimable(wallet);
         COIN.setBlacklisted(address(escrow), false);
-        escrow.withdrawClaimable(wallet, wallet, 0, "");
+        escrow.withdrawClaimable(wallet);
         assertEq(COIN.balanceOf(wallet), 10_000 ether);
     }
 
