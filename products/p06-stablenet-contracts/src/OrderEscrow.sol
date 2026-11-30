@@ -103,8 +103,11 @@ contract OrderEscrow {
     uint256 private constant HALF_ORDER = 0x7fffffffffffffffffffffffffffffff5d576e7357a4501ddfe92f46681b20a0;
 
     bytes32 public constant LOCK_TYPEHASH = keccak256("OrderLock(bytes32 quoteDigest,address confirmer)");
-    bytes32 public constant DELIVERY_TYPEHASH = keccak256("OrderDelivered(bytes32 merchantId,bytes32 orderId)");
-    bytes32 public constant CANCEL_TYPEHASH = keccak256("OrderCancel(bytes32 merchantId,bytes32 orderId)");
+    // The store's actions name the order state they act on, so a signature made in one state (a cancel before the
+    // delivery, a cancel before the dispute) is refused once the order has moved on.
+    bytes32 public constant DELIVERY_TYPEHASH =
+        keccak256("OrderDelivered(bytes32 merchantId,bytes32 orderId,uint8 state)");
+    bytes32 public constant CANCEL_TYPEHASH = keccak256("OrderCancel(bytes32 merchantId,bytes32 orderId,uint8 state)");
     // The buyer's actions name the delivery they answer, so nothing signed before the delivered mark,
     // or for another one, can be used. Giving up a dispute is its own action.
     bytes32 public constant RECEIPT_TYPEHASH =
@@ -121,6 +124,10 @@ contract OrderEscrow {
     bytes32 public constant SET_GOVERNOR = keccak256("setGovernor");
     /// @notice What a merchant's current signer signs to stop a change of its own merchant.
     bytes32 public constant CHANGE_CANCEL_TYPEHASH = keccak256("ChangeCancel(bytes32 changeId)");
+    bytes32 public constant RECOVER_SURPLUS = keccak256("recoverSurplus");
+    /// @notice What an account signs to send its credited money to another address.
+    bytes32 public constant CLAIMABLE_WITHDRAWAL_TYPEHASH =
+        keccak256("ClaimableWithdrawal(address account,address to,uint256 nonce,uint64 validUntil)");
 
     address public immutable asset;
     address public arbiter;
@@ -135,6 +142,12 @@ contract OrderEscrow {
     DelayedChanges.Book private changes;
     /// @notice The store key an order was paid under; only it marks the order delivered or cancels it.
     mapping(bytes32 => mapping(bytes32 => address)) public orderSigner;
+    /// @notice Money of closed orders that the token refused to send to its account; the account withdraws it.
+    mapping(address => uint256) public claimable;
+    uint256 public totalClaimable;
+    mapping(address => uint256) public claimableNonce;
+    /// @dev Set only while `closeOrCredit` runs its call: a refused payout is then credited instead of reverting.
+    bool private transient crediting;
 
     event MerchantConfigured(
         bytes32 indexed merchantId,
@@ -167,6 +180,11 @@ contract OrderEscrow {
         bytes32 indexed merchantId, bytes32 indexed orderId, address payer, uint256 amount, Refund reason
     );
     event ClaimSkipped(bytes32 indexed merchantId, bytes32 indexed orderId, SkipReason reason);
+    /// @notice Follows the order's OrderReleased or OrderCancelled when the token refused the transfer: the amount
+    /// waits in `claimable[account]`.
+    event OrderCredited(bytes32 indexed merchantId, bytes32 indexed orderId, address account, uint256 amount);
+    event ClaimableWithdrawn(address indexed account, address indexed to, uint256 amount);
+    event SurplusRecovered(address indexed to, uint256 amount);
     /// @notice `subject` is the merchant the change is about, zero for the arbiter and the governor. `arguments` are
     /// the arguments of the applying function, ABI-encoded.
     event ChangeScheduled(
@@ -354,8 +372,26 @@ contract OrderEscrow {
         return keccak256(abi.encode(LOCK_TYPEHASH, quoteDigest(quote), confirmer));
     }
 
+    /// @notice What the store signs now for this order: the digest names the order's current state. An order that
+    /// does not exist yet counts as Locked, the first state the store acts on.
     function actionDigest(bytes32 typehash, bytes32 merchantId, bytes32 orderId) public view returns (bytes32) {
-        return Types.digest(domainSeparator(), keccak256(abi.encode(typehash, merchantId, orderId)));
+        State current = orders[merchantId][orderId].state;
+        return storeActionDigest(typehash, merchantId, orderId, current == State.None ? State.Locked : current);
+    }
+
+    function storeActionDigest(bytes32 typehash, bytes32 merchantId, bytes32 orderId, State state)
+        public
+        view
+        returns (bytes32)
+    {
+        return Types.digest(domainSeparator(), keccak256(abi.encode(typehash, merchantId, orderId, uint8(state))));
+    }
+
+    function claimableWithdrawalDigest(address account, address to, uint64 validUntil) public view returns (bytes32) {
+        return Types.digest(
+            domainSeparator(),
+            keccak256(abi.encode(CLAIMABLE_WITHDRAWAL_TYPEHASH, account, to, claimableNonce[account], validUntil))
+        );
     }
 
     function changeCancelDigest(bytes32 changeId) public view returns (bytes32) {
@@ -497,6 +533,9 @@ contract OrderEscrow {
         returns (uint256 total)
     {
         if (orderIds.length == 0 || orderIds.length > MAX_BATCH) revert InvalidParameters();
+        // Only a crediting run needs to say afterwards which orders a refused payment was for.
+        bytes32[] memory released = new bytes32[](crediting ? orderIds.length : 0);
+        uint256 count;
         for (uint256 i = 0; i < orderIds.length; ++i) {
             bytes32 orderId = orderIds[i];
             SkipReason reason = claimStatus(merchantId, orderId);
@@ -509,10 +548,15 @@ contract OrderEscrow {
             order.state = State.Paid; // a repeated id in the same batch is skipped as settled
             total += order.amount;
             emit OrderReleased(merchantId, orderId, beneficiary, order.amount, Payout.Claim);
+            if (crediting) released[count++] = orderId;
         }
         if (total == 0) return 0;
         totalHeld -= total;
-        _push(beneficiary, total);
+        if (!_payOut(beneficiary, total)) {
+            for (uint256 i = 0; i < count; ++i) {
+                emit OrderCredited(merchantId, released[i], beneficiary, orders[merchantId][released[i]].amount);
+            }
+        }
     }
 
     /// @notice Why an order cannot be claimed now; None means it can.
@@ -523,6 +567,81 @@ contract OrderEscrow {
         if (order.state == State.Disputed) return SkipReason.Disputed;
         if (order.state != State.Delivered) return SkipReason.Settled;
         return _now() < order.claimableAt ? SkipReason.WindowOpen : SkipReason.None;
+    }
+
+    // ---- refused payouts and surplus ----
+
+    /// @notice Runs one closing call (`release`, `withdrawDispute`, `resolve`, `refundExpiredDispute`, `cancel`,
+    /// `refundUndelivered`, `claim` or `claimBatch`) with the same checks, signatures and caller. The transfer is tried
+    /// first; if the token refuses it, the order still closes and the amount is credited to the party it was for.
+    function closeOrCredit(bytes calldata call) external returns (bytes memory result) {
+        if (entered || crediting) revert Reentered();
+        if (call.length < 4) revert InvalidParameters();
+        bytes4 selector = bytes4(call[:4]);
+        if (
+            selector != this.release.selector && selector != this.withdrawDispute.selector
+                && selector != this.resolve.selector && selector != this.refundExpiredDispute.selector
+                && selector != this.cancel.selector && selector != this.refundUndelivered.selector
+                && selector != this.claim.selector && selector != this.claimBatch.selector
+        ) revert InvalidParameters();
+        crediting = true;
+        bool ok;
+        (ok, result) = address(this).delegatecall(call);
+        crediting = false;
+        if (!ok) {
+            assembly ("memory-safe") {
+                revert(add(result, 32), mload(result))
+            }
+        }
+    }
+
+    /// @notice The contract's own exact transfer, called by itself so a refusal can be caught and undone.
+    function pushOut(address to, uint256 amount) external {
+        if (msg.sender != address(this)) revert Unauthorized();
+        _push(to, amount);
+    }
+
+    /// @notice Sends an account's credited money. To the account itself anyone may send it; to another address the
+    /// account sends it, or signs `claimableWithdrawalDigest` (once: the nonce moves). A refused transfer reverts.
+    function withdrawClaimable(address account, address to, uint64 validUntil, bytes calldata signature)
+        external
+        guarded
+    {
+        uint256 amount = claimable[account];
+        if (amount == 0 || to == address(0) || to == address(this) || to == asset) revert InvalidParameters();
+        if (to != account && msg.sender != account) {
+            if (block.timestamp >= validUntil) revert InvalidTime();
+            if (_recover(claimableWithdrawalDigest(account, to, validUntil), signature) != account) {
+                revert InvalidSignature();
+            }
+            ++claimableNonce[account];
+        }
+        claimable[account] = 0;
+        totalClaimable -= amount;
+        emit ClaimableWithdrawn(account, to, amount);
+        _push(to, amount);
+    }
+
+    /// @notice Tokens that belong to no open order and no credited account.
+    function surplus() public view returns (uint256) {
+        uint256 balance = IAuthorizedToken(asset).balanceOf(address(this));
+        uint256 owed = totalHeld + totalClaimable;
+        return balance > owed ? balance - owed : 0;
+    }
+
+    /// @notice Starts the day's wait of sending `amount` of surplus to `to`. Both are fixed now.
+    function scheduleSurplusRecovery(address to, uint256 amount) external onlyGovernor returns (bytes32 changeId) {
+        if (to == address(0) || to == address(this) || to == asset || amount == 0) revert InvalidParameters();
+        return _schedule(RECOVER_SURPLUS, 0, abi.encode(to, amount));
+    }
+
+    /// @notice Applies a surplus recovery scheduled at least `CHANGE_DELAY` earlier. Owed money is never touched.
+    function recoverSurplus(address to, uint256 amount) external onlyGovernor guarded {
+        if (to == address(0) || to == address(this) || to == asset || amount == 0) revert InvalidParameters();
+        _apply(RECOVER_SURPLUS, abi.encode(to, amount));
+        if (amount > surplus()) revert InvalidParameters();
+        emit SurplusRecovered(to, amount);
+        _push(to, amount);
     }
 
     // ---- internals ----
@@ -616,14 +735,34 @@ contract OrderEscrow {
         order.state = State.Paid;
         totalHeld -= order.amount;
         emit OrderReleased(merchantId, orderId, order.beneficiary, order.amount, reason);
-        _push(order.beneficiary, order.amount);
+        if (!_payOut(order.beneficiary, order.amount)) {
+            emit OrderCredited(merchantId, orderId, order.beneficiary, order.amount);
+        }
     }
 
     function _refund(Order storage order, bytes32 merchantId, bytes32 orderId, Refund reason) private {
         order.state = State.Refunded;
         totalHeld -= order.amount;
         emit OrderCancelled(merchantId, orderId, order.payer, order.amount, reason);
-        _push(order.payer, order.amount);
+        if (!_payOut(order.payer, order.amount)) emit OrderCredited(merchantId, orderId, order.payer, order.amount);
+    }
+
+    /// @dev Outside `closeOrCredit` this is `_push`: a refused transfer reverts the whole call, as it always has.
+    /// Inside it, a transfer the token refuses with a reason is undone and credited. An empty revert (out of gas)
+    /// still reverts, so nobody can force a credit by starving the transfer.
+    function _payOut(address to, uint256 amount) private returns (bool sent) {
+        if (!crediting) {
+            _push(to, amount);
+            return true;
+        }
+        try this.pushOut(to, amount) {
+            return true;
+        } catch (bytes memory reason) {
+            if (reason.length == 0) revert TokenTransferFailed();
+            claimable[to] += amount;
+            totalClaimable += amount;
+            return false;
+        }
     }
 
     function _pull(Types.MerchantQuote calldata quote, bytes32 nonce, bytes calldata signature) private {
