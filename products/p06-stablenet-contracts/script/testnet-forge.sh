@@ -38,6 +38,10 @@ set +a
 export NU54_OPERATOR="${NU54_OPERATOR:-$NU54_ADDR_OPERATOR}"
 export NU54_REGISTRY_ADMIN="${NU54_REGISTRY_ADMIN:-$NU54_ADDR_REGISTRY_ADMIN}"
 export NU54_TOKEN_OWNER="${NU54_TOKEN_OWNER:-$NU54_ADDR_TOKEN_OWNER}"
+# DeployTestTokens.s.sol gives each token an owner of its own (role keystores usdc-owner, usdt-owner, krwc-owner).
+export NU54_USDC_OWNER="${NU54_USDC_OWNER:-${NU54_ADDR_USDC_OWNER:-}}"
+export NU54_USDT_OWNER="${NU54_USDT_OWNER:-${NU54_ADDR_USDT_OWNER:-}}"
+export NU54_KRWC_OWNER="${NU54_KRWC_OWNER:-${NU54_ADDR_KRWC_OWNER:-}}"
 
 run_dir="$(mktemp -d "$NU54_HOME/run.XXXXXX")"
 chmod 700 "$run_dir"

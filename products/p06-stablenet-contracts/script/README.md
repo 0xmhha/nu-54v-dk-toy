@@ -66,5 +66,9 @@ keystore 파일과 Keychain 항목을 잃으면 그 계정의 WKRC와 역할을 
 - 출발 체인에서는 `NU54_RPC_URL`로 `testnet-forge.sh`에 RPC를 준다. 저장소에는 출발 체인 RPC를 적지 않았다.
 - 가맹점과 지급자 등록은 관리 다중 서명이 직접 보낸다. `DeployOrderEscrow`의 `NU54_MERCHANT_*`는 관리 자리가 이번
   실행이 서명할 수 있는 키일 때만 쓴다.
-- `DeployTestTokens.s.sol`은 아직 토큰 셋에 owner 하나(`NU54_TOKEN_OWNER`)를 쓴다. 토큰마다 owner를 나누려면 기존 시험
-  `TestToken3009.t.sol:127-147`의 입력을 바꿔야 해서 승인을 기다린다.
+- `DeployTestTokens.s.sol`은 토큰마다 owner를 따로 받는다: `NU54_USDC_OWNER`(tUSDC), `NU54_USDT_OWNER`(tUSDT),
+  `NU54_KRWC_OWNER`(tKRWC). 셋이 겹치면 배포하지 않는다. `testnet-forge.sh`는 값이 없으면 `~/.nu54/testnet-accounts.env`의
+  `NU54_ADDR_USDC_OWNER`, `NU54_ADDR_USDT_OWNER`, `NU54_ADDR_KRWC_OWNER`를 쓴다. v1의 `Deploy.s.sol`만
+  `NU54_TOKEN_OWNER`를 계속 쓴다.
+- GasSponsor의 설정 기간이 열려 있으면 서버(`opsd`)가 그 지점의 결제를 켜지 않는다. 배포 스크립트는 마지막 설정 뒤
+  `endSetup()`을 부른다.

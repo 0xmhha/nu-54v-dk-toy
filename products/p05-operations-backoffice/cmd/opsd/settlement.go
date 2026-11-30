@@ -477,10 +477,9 @@ func checkSettlementDeployments(ctx context.Context, client *ethclient.Client, t
 				target.Asset != (common.Address{}) && target.SendsPerDay >= 0 && target.SendsPerDay <= 100 && (target.Escrow() || (target.ABIHash() == settlement.ABIHash &&
 				target.RefundSigner != (common.Address{}) && target.RefundVersion > 0)) {
 				view = settlement.VerifyOperatorDeployment(ctx, client, target, gas, approvals, key, signatures, required)
-				if !settlement.SponsorReady(ctx, client, target, gas) {
+				if err := settlement.CheckSponsor(ctx, client, target, gas); err != nil {
 					view.Status = "invalid"
-				} else if settlement.SponsorSetupOpen(ctx, client, target) {
-					log.Printf("WARNING: the GasSponsor of branch %s has not ended its setup; its owner can still list actions at once", branch)
+					log.Printf("settlement of branch %s refused GasSponsor %s: %v", branch, target.Sponsor.Hex(), err)
 				}
 			}
 			lock.Lock()

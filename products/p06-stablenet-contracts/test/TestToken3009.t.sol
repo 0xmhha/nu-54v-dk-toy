@@ -126,7 +126,9 @@ contract TestToken3009Test is Test {
 
     function test_theScriptDeploysThreeTokensOnTestNetworksOnly() public {
         DeployTestTokens script = new DeployTestTokens();
-        vm.setEnv("NU54_TOKEN_OWNER", vm.toString(address(this)));
+        vm.setEnv("NU54_USDC_OWNER", vm.toString(makeAddr("tUSDC owner")));
+        vm.setEnv("NU54_USDT_OWNER", vm.toString(makeAddr("tUSDT owner")));
+        vm.setEnv("NU54_KRWC_OWNER", vm.toString(address(this)));
         uint256[4] memory chains = [uint256(8283), 11155111, 84532, 31337];
         for (uint256 i; i < chains.length; i++) {
             vm.chainId(chains[i]);
@@ -134,9 +136,15 @@ contract TestToken3009Test is Test {
             assertEq(usdc.decimals(), 6);
             assertEq(usdt.symbol(), "tUSDT");
             assertEq(krwc.decimals(), 18);
+            assertEq(usdc.owner(), makeAddr("tUSDC owner"));
+            assertEq(usdt.owner(), makeAddr("tUSDT owner"));
             assertEq(krwc.owner(), address(this));
             assertTrue(usdt.DOMAIN_SEPARATOR() != krwc.DOMAIN_SEPARATOR());
         }
+        vm.setEnv("NU54_USDT_OWNER", vm.toString(address(this)));
+        vm.expectRevert(bytes("token owners overlap"));
+        script.run();
+        vm.setEnv("NU54_USDT_OWNER", vm.toString(makeAddr("tUSDT owner")));
         vm.chainId(1);
         vm.expectRevert(bytes("not a test network"));
         script.run();

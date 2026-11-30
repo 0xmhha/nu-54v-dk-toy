@@ -97,6 +97,26 @@ func SponsorReady(ctx context.Context, client *ethclient.Client, target Target, 
 	return true
 }
 
+// ErrSponsorSetupOpen refuses a GasSponsor whose owner can still list actions at once.
+var ErrSponsorSetupOpen = errors.New("the GasSponsor has not ended its setup: its owner can still list actions without the day's wait; the owner must call endSetup() before this branch relays through it")
+
+// ErrSponsorNotReady refuses a GasSponsor that does not let this gas account relay every payment action.
+var ErrSponsorNotReady = errors.New("the GasSponsor does not list this gas account or every payment action")
+
+// CheckSponsor is the server's decision on a branch's GasSponsor: nil when it may relay through it.
+func CheckSponsor(ctx context.Context, client *ethclient.Client, target Target, gas common.Address) error {
+	if target.Sponsor == (common.Address{}) {
+		return nil
+	}
+	if SponsorSetupOpen(ctx, client, target) {
+		return ErrSponsorSetupOpen
+	}
+	if !SponsorReady(ctx, client, target, gas) {
+		return ErrSponsorNotReady
+	}
+	return nil
+}
+
 // SponsorSetupOpen reports whether the branch's GasSponsor is still in its setup, when its owner adds relays and
 // actions without the day's wait. An unreadable answer counts as open.
 func SponsorSetupOpen(ctx context.Context, client *ethclient.Client, target Target) bool {
