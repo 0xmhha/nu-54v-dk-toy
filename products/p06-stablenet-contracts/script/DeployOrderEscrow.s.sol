@@ -22,10 +22,14 @@ import {DeployChecks} from "./DeployChecks.sol";
 ///                          leave it out and send `configureMerchant` from the multisig.
 ///   NU54_SEAT_CHECK        the SeatCheck (script/DeploySeatCheck.s.sol) the governor and the arbiter multisigs
 ///                          each sent `confirm()` to
+///   NU54_SYSTEM_TOKENS, NU54_SYSTEM_SETTLEMENT
+///                          the test tokens and the SettlementV2 deployed before; NU54_SYSTEM_ESCROWS,
+///                          NU54_SYSTEM_SPONSOR and NU54_SYSTEM_RELAYS (DeployChecks) when those exist already
 ///   NU54_ALLOW_KEY_SEATS   optional, local and test runs only: accept keys as the governor and the arbiter, ask no
-///                          confirmation
+///                          confirmation, and allow the deployed contracts to be left out
 /// The dollar token must take signed receipts (`receiveWithAuthorization`), and no address holds two seats: governor,
-/// arbiter, the deployer and the two token owners are five different accounts.
+/// arbiter, the deployer and the two token owners are five different accounts, and none of them holds a seat of
+/// another contract of the system. Only the escrows of one operator share their governor and their arbiter.
 contract DeployOrderEscrow is DeployChecks {
     struct Merchant {
         bytes32 id;
@@ -45,6 +49,7 @@ contract DeployOrderEscrow is DeployChecks {
         Merchant merchant; // id zero: no merchant
         bool allowKeySeats;
         address seatCheck;
+        System system;
     }
 
     struct Deployed {
@@ -72,7 +77,8 @@ contract DeployOrderEscrow is DeployChecks {
                 krwOwner: vm.envOr("NU54_KRW_OWNER", address(0)),
                 merchant: merchant,
                 allowKeySeats: vm.envOr("NU54_ALLOW_KEY_SEATS", false),
-                seatCheck: vm.envOr("NU54_SEAT_CHECK", address(0))
+                seatCheck: vm.envOr("NU54_SEAT_CHECK", address(0)),
+                system: _systemFromEnv()
             })
         );
     }
@@ -96,10 +102,16 @@ contract DeployOrderEscrow is DeployChecks {
                 && _answers(input.usdc, abi.encodeWithSignature("DOMAIN_SEPARATOR()")),
             "the dollar token does not take signed receipts"
         );
-        address[] memory seats = new address[](5);
-        (seats[0], seats[1], seats[2], seats[3], seats[4]) =
-        (deployer, input.governor, input.arbiter, _ownerOf(input.usdc), input.krwOwner);
-        _distinct(seats);
+        // The new seats against each other and against every seat of the system deployed so far, read from the chain.
+        // The two escrows of this run, and the escrows of this operator deployed before, share governor and arbiter.
+        _requireSystem(input.system, input.allowKeySeats, true);
+        Seat[] memory fresh = new Seat[](4);
+        fresh[0] = Seat(input.governor, ESCROW_GOVERNOR, THIS_RUN);
+        fresh[1] = Seat(input.arbiter, ESCROW_ARBITER, THIS_RUN);
+        fresh[2] = Seat(input.krwOwner, TOKEN_OWNER, THIS_RUN);
+        fresh[3] = Seat(deployer, DEPLOYER, THIS_RUN);
+        input.system.tokens = _append(input.system.tokens, input.usdc);
+        _refuseShared(fresh, _systemSeats(input.system), input.allowKeySeats);
 
         vm.startBroadcast(deployer);
         out.usd = new OrderEscrow(input.usdc, input.governor, input.arbiter);

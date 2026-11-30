@@ -11,7 +11,10 @@ import {DeployChecks} from "./DeployChecks.sol";
 ///   NU54_V2_GOVERNOR       the governor seat: a multisig contract, never the deployer or the token's owner
 ///   NU54_V2_DIRECT         true to allow direct payments by owner payers
 ///   NU54_SEAT_CHECK        the SeatCheck (script/DeploySeatCheck.s.sol) the governor multisig sent `confirm()` to
-///   NU54_ALLOW_KEY_SEATS   optional, local and test runs only: accept a key as the governor, ask no confirmation
+///   NU54_SYSTEM_TOKENS     the test tokens deployed before (DeployTestTokens' log), comma-separated; the other
+///                          NU54_SYSTEM_* (DeployChecks) are optional here. The governor shares no seat with them
+///   NU54_ALLOW_KEY_SEATS   optional, local and test runs only: accept a key as the governor, ask no confirmation,
+///                          and allow the deployed contracts to be left out
 ///
 ///   NU54_V2_DEPLOYER=0x… NU54_V2_ASSET=0x… NU54_V2_GOVERNOR=0x… NU54_V2_DIRECT=false \
 ///     script/testnet-forge.sh script/DeploySettlementV2.s.sol deploy-stablenet
@@ -24,6 +27,7 @@ contract DeploySettlementV2 is DeployChecks {
         bool directEnabled;
         bool allowKeySeats;
         address seatCheck;
+        System system;
     }
 
     function run() external returns (SettlementV2) {
@@ -34,7 +38,8 @@ contract DeploySettlementV2 is DeployChecks {
                 governor: vm.envAddress("NU54_V2_GOVERNOR"),
                 directEnabled: vm.envBool("NU54_V2_DIRECT"),
                 allowKeySeats: vm.envOr("NU54_ALLOW_KEY_SEATS", false),
-                seatCheck: vm.envOr("NU54_SEAT_CHECK", address(0))
+                seatCheck: vm.envOr("NU54_SEAT_CHECK", address(0)),
+                system: _systemFromEnv()
             })
         );
     }
@@ -54,9 +59,13 @@ contract DeploySettlementV2 is DeployChecks {
             _answers(input.asset, abi.encodeWithSignature("trustedSender(address)", address(0))),
             "the asset is not tUSDC"
         );
-        address[] memory seats = new address[](3);
-        (seats[0], seats[1], seats[2]) = (input.governor, _ownerOf(input.asset), input.asset);
-        _distinct(seats);
+        // The governor against every seat of the system deployed so far, read from the chain.
+        _requireSystem(input.system, input.allowKeySeats, false);
+        Seat[] memory fresh = new Seat[](2);
+        fresh[0] = Seat(input.governor, "SettlementV2 governor", THIS_RUN);
+        fresh[1] = Seat(input.deployer, DEPLOYER, THIS_RUN);
+        input.system.tokens = _append(input.system.tokens, input.asset);
+        _refuseShared(fresh, _systemSeats(input.system), input.allowKeySeats);
         vm.startBroadcast(input.deployer);
         settlement = new SettlementV2(input.asset, input.governor, input.directEnabled);
         vm.stopBroadcast();

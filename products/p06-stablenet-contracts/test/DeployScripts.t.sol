@@ -16,7 +16,9 @@ import {TestUSDC3009} from "../src/test-token/TestUSDC3009.sol";
 import {DeployCharge} from "../script/DeployCharge.s.sol";
 import {DeployGasSponsor} from "../script/DeployGasSponsor.s.sol";
 import {DeployOrderEscrow} from "../script/DeployOrderEscrow.s.sol";
+import {DeployChecks} from "../script/DeployChecks.sol";
 import {DeploySeatCheck} from "../script/DeploySeatCheck.s.sol";
+import {DeployTestTokens} from "../script/DeployTestTokens.s.sol";
 import {DeploySettlementV2} from "../script/DeploySettlementV2.s.sol";
 import {SeatCheck} from "../src/governance/SeatCheck.sol";
 
@@ -46,12 +48,27 @@ contract DeployScriptsTest is Test {
     address internal usdcOwner = makeAddr("dollar token owner");
     address internal krwOwner = makeAddr("won token owner");
 
+    address internal settlementGovernor = makeAddr("settlement governor multisig");
+    address internal usdtOwner = makeAddr("tUSDT owner");
+
     SeatCheck internal seatCheck;
+    // Contracts of the system deployed in earlier steps.
+    TestToken3009 internal systemUsdt;
+    SettlementV2 internal settlement;
 
     function setUp() public {
         vm.chainId(8283);
         vm.warp(1_800_000_000);
         seatCheck = new SeatCheck();
+        systemUsdt = new TestToken3009(usdtOwner, "NU54 Test USDT", "tUSDT", 6);
+        settlement = new SettlementV2(address(new TestUSDC3009(usdcOwner)), settlementGovernor, false);
+    }
+
+    /// The system deployed before the escrows and the sponsor: the test tokens and SettlementV2.
+    function _system() internal view returns (DeployChecks.System memory system) {
+        system.tokens = new address[](1);
+        system.tokens[0] = address(systemUsdt);
+        system.settlement = address(settlement);
     }
 
     /// A stand-in multisig that has sent `confirm()` to the SeatCheck.
@@ -62,13 +79,18 @@ contract DeployScriptsTest is Test {
     }
 
     function _v2(address asset, address seat, bool allowKey) internal view returns (DeploySettlementV2.Inputs memory) {
+        // Only the test tokens are deployed before SettlementV2.
+        DeployChecks.System memory system;
+        system.tokens = new address[](1);
+        system.tokens[0] = address(systemUsdt);
         return DeploySettlementV2.Inputs({
             deployer: deployer,
             asset: asset,
             governor: seat,
             directEnabled: false,
             allowKeySeats: allowKey,
-            seatCheck: address(seatCheck)
+            seatCheck: address(seatCheck),
+            system: system
         });
     }
 
@@ -98,7 +120,7 @@ contract DeployScriptsTest is Test {
         script.deploy(_v2(address(usdt), governor, true));
         vm.expectRevert(bytes("the asset has no code"));
         script.deploy(_v2(makeAddr("no token"), governor, true));
-        vm.expectRevert(bytes("one address holds two seats"));
+        vm.expectRevert(bytes("one address holds two seats: SettlementV2 governor and token owner"));
         script.deploy(_v2(address(usdc), usdcOwner, true));
     }
 
@@ -143,7 +165,8 @@ contract DeployScriptsTest is Test {
                 merchant, makeAddr("store key"), makeAddr("store payout"), 2 days, 7 days
             ),
             allowKeySeats: true,
-            seatCheck: address(seatCheck)
+            seatCheck: address(seatCheck),
+            system: _system()
         });
     }
 
@@ -160,7 +183,7 @@ contract DeployScriptsTest is Test {
         script.deploy(input);
         input = _escrowInputs(address(usdc), 0);
         input.krwOwner = governor;
-        vm.expectRevert(bytes("one address holds two seats"));
+        vm.expectRevert(bytes("one address holds two seats: token owner and escrow governor"));
         script.deploy(input);
     }
 
@@ -349,7 +372,8 @@ contract DeployScriptsTest is Test {
             relays: relays,
             escrows: escrows,
             allowKeySeats: owner.code.length == 0,
-            seatCheck: address(seatCheck)
+            seatCheck: address(seatCheck),
+            system: _system()
         });
     }
 
@@ -368,11 +392,133 @@ contract DeployScriptsTest is Test {
         script.deploy(_sponsor(owner, relays, wrong));
         address[] memory escrows = new address[](1);
         escrows[0] = address(new OrderEscrow(address(usdc), owner, arbiter));
-        vm.expectRevert(bytes("one address holds two seats"));
+        vm.expectRevert(bytes("one address holds two seats: sponsor owner and escrow governor"));
         script.deploy(_sponsor(owner, relays, escrows));
         escrows[0] = address(new OrderEscrow(address(usdc), governor, relays[0]));
-        vm.expectRevert(bytes("one address holds two seats"));
+        vm.expectRevert(bytes("one address holds two seats: sponsor relay and escrow arbiter"));
         script.deploy(_sponsor(owner, relays, escrows));
+    }
+
+    // ---- seats shared with other contracts of the system (the Anvil re-test of 61bf992 passed each of these) ----
+
+    function testTheDeployingAccountOwnsNoTestToken() public {
+        DeployTestTokens script = new DeployTestTokens();
+        vm.expectRevert(bytes("a token owner is the deploying account"));
+        script.refuseDeployerAsOwner(deployer, deployer, usdtOwner, krwOwner);
+        vm.expectRevert(bytes("a token owner is the deploying account"));
+        script.refuseDeployerAsOwner(deployer, usdcOwner, usdtOwner, deployer);
+        script.refuseDeployerAsOwner(deployer, usdcOwner, usdtOwner, krwOwner);
+    }
+
+    function testSettlementV2RefusesASeatOfAnotherContract() public {
+        TestUSDC3009 usdc = new TestUSDC3009(usdcOwner);
+        DeploySettlementV2 script = new DeploySettlementV2();
+        // The owner of another test token.
+        vm.expectRevert(bytes("one address holds two seats: SettlementV2 governor and token owner"));
+        script.deploy(_v2(address(usdc), usdtOwner, true));
+        // The governor of an escrow deployed before it.
+        DeploySettlementV2.Inputs memory input = _v2(address(usdc), governor, true);
+        input.system.escrows = new address[](1);
+        input.system.escrows[0] = address(new OrderEscrow(address(usdc), governor, arbiter));
+        vm.expectRevert(bytes("one address holds two seats: SettlementV2 governor and escrow governor"));
+        script.deploy(input);
+        // Without NU54_ALLOW_KEY_SEATS the test tokens deployed before must be given.
+        input = _v2(address(usdc), _confirmedSeat(), false);
+        input.system.tokens = new address[](0);
+        vm.expectRevert(bytes("NU54_SYSTEM_TOKENS missing: give the deployed test tokens"));
+        script.deploy(input);
+    }
+
+    function testTheEscrowRefusesASeatOfAnotherContract() public {
+        TestUSDC3009 usdc = new TestUSDC3009(usdcOwner);
+        DeployOrderEscrow script = new DeployOrderEscrow();
+        // Its governor is SettlementV2's governor.
+        DeployOrderEscrow.Inputs memory input = _escrowInputs(address(usdc), 0);
+        input.governor = settlementGovernor;
+        vm.expectRevert(bytes("one address holds two seats: escrow governor and SettlementV2 governor"));
+        script.deploy(input);
+        // The new won token's owner owns another test token (tKRWC).
+        input = _escrowInputs(address(usdc), 0);
+        address krwcOwner = makeAddr("tKRWC owner");
+        input.system.tokens = new address[](2);
+        input.system.tokens[0] = address(systemUsdt);
+        input.system.tokens[1] = address(new TestToken3009(krwcOwner, "NU54 Test KRWC", "tKRWC", 18));
+        input.krwOwner = krwcOwner;
+        vm.expectRevert(bytes("one address holds two seats: token owner of two contracts"));
+        script.deploy(input);
+        // The sponsor's owner and relays, when a sponsor exists already.
+        input = _escrowInputs(address(usdc), 0);
+        address relay = makeAddr("relay one");
+        GasSponsor sponsor = new GasSponsor(address(this));
+        sponsor.setRelay(relay, true);
+        input.system.sponsor = address(sponsor);
+        input.system.relays = new address[](1);
+        input.system.relays[0] = relay;
+        input.arbiter = relay;
+        vm.expectRevert(bytes("one address holds two seats: escrow arbiter and sponsor relay"));
+        script.deploy(input);
+        // A relay the sponsor does not have is refused rather than trusted.
+        input.arbiter = arbiter;
+        input.system.relays[0] = makeAddr("not a relay");
+        vm.expectRevert(bytes("a system relay is not a relay of NU54_SYSTEM_SPONSOR"));
+        script.deploy(input);
+        // Without NU54_ALLOW_KEY_SEATS the SettlementV2 deployed before must be given.
+        input = _escrowInputs(address(usdc), 0);
+        (input.allowKeySeats, input.governor, input.arbiter) = (false, _confirmedSeat(), _confirmedSeat());
+        input.system.settlement = address(0);
+        vm.expectRevert(bytes("NU54_SYSTEM_SETTLEMENT missing: give the deployed SettlementV2"));
+        script.deploy(input);
+    }
+
+    /// The one overlap the design allows: the escrows of one operator share their governor and their arbiter.
+    function testEscrowsOfOneOperatorShareTheirGovernorAndArbiterOnly() public {
+        TestUSDC3009 usdc = new TestUSDC3009(usdcOwner);
+        DeployOrderEscrow script = new DeployOrderEscrow();
+        DeployOrderEscrow.Inputs memory input = _escrowInputs(address(usdc), 0);
+        input.system.escrows = new address[](1);
+        input.system.escrows[0] = address(new OrderEscrow(address(usdc), governor, arbiter));
+        DeployOrderEscrow.Deployed memory out = script.deploy(input);
+        assertEq(out.usd.governor(), governor);
+        assertEq(out.won.arbiter(), arbiter);
+        // But one escrow's arbiter is not another's governor.
+        input.system.escrows[0] = address(new OrderEscrow(address(usdc), arbiter, makeAddr("other arbiter")));
+        vm.expectRevert(bytes("one address holds two seats: escrow arbiter and escrow governor"));
+        script.deploy(input);
+    }
+
+    function testTheSponsorRefusesASeatOfAnotherContract() public {
+        TestUSDC3009 usdc = new TestUSDC3009(usdcOwner);
+        address[] memory escrows = new address[](1);
+        escrows[0] = address(new OrderEscrow(address(usdc), governor, arbiter));
+        address[] memory relays = new address[](1);
+        relays[0] = makeAddr("relay one");
+        DeployGasSponsor script = new DeployGasSponsor();
+        // Its owner is SettlementV2's governor.
+        DeployGasSponsor.Inputs memory input = _sponsor(_confirmedSeat(), relays, escrows);
+        input.owner = settlementGovernor;
+        input.allowKeySeats = true;
+        vm.expectRevert(bytes("one address holds two seats: sponsor owner and SettlementV2 governor"));
+        script.deploy(input);
+        // Its relay owns the dollar token of a target escrow.
+        relays[0] = usdcOwner;
+        input = _sponsor(_confirmedSeat(), relays, escrows);
+        vm.expectRevert(bytes("one address holds two seats: sponsor relay and token owner"));
+        script.deploy(input);
+        // Its relay owns another test token.
+        relays[0] = usdtOwner;
+        input = _sponsor(_confirmedSeat(), relays, escrows);
+        vm.expectRevert(bytes("one address holds two seats: sponsor relay and token owner"));
+        script.deploy(input);
+        // Without NU54_ALLOW_KEY_SEATS the contracts deployed before must be given.
+        relays[0] = makeAddr("relay one");
+        input = _sponsor(_confirmedSeat(), relays, escrows);
+        input.system.tokens = new address[](0);
+        vm.expectRevert(bytes("NU54_SYSTEM_TOKENS missing: give the deployed test tokens"));
+        script.deploy(input);
+        // The same inputs with the system given pass.
+        input.system = _system();
+        (GasSponsor sponsor,) = script.deploy(input);
+        assertEq(sponsor.owner(), input.owner);
     }
 
     // ---- the top-up pair ----

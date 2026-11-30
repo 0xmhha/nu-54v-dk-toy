@@ -17,7 +17,12 @@ import {DeployChecks} from "./DeployChecks.sol";
 ///   NU54_ORDER_ESCROW    the OrderEscrow of a store
 ///   NU54_ORDER_ESCROWS   optional, comma-separated: the OrderEscrows of more stores
 ///   NU54_SEAT_CHECK      the SeatCheck (script/DeploySeatCheck.s.sol) the owner multisig sent `confirm()` to
-///   NU54_ALLOW_KEY_SEATS optional, local and test runs only: accept a key as the owner, ask no confirmation
+///   NU54_SYSTEM_TOKENS, NU54_SYSTEM_SETTLEMENT
+///                        the test tokens and the SettlementV2 deployed before; NU54_SYSTEM_ESCROWS for other stores'
+///                        escrows, NU54_SYSTEM_SPONSOR and NU54_SYSTEM_RELAYS for an earlier sponsor (DeployChecks).
+///                        The owner and the relays hold no seat of any of them, nor of the target escrows
+///   NU54_ALLOW_KEY_SEATS optional, local and test runs only: accept a key as the owner, ask no confirmation, and
+///                        allow the deployed contracts to be left out
 /// The broadcasting account (keystore nu54-deploy-stablenet) is the run's sender. The escrow's `resolve` is left out:
 /// it asks for the arbiter itself. Once the setup has ended, a relay or an action is added only by
 /// `scheduleRelay`/`scheduleActions` and a day's wait. The server refuses a sponsor whose setup is still open.
@@ -29,6 +34,7 @@ contract DeployGasSponsor is DeployChecks {
         address[] escrows;
         bool allowKeySeats;
         address seatCheck;
+        System system;
     }
 
     /// One transaction of the setup, sent by the owner.
@@ -49,7 +55,8 @@ contract DeployGasSponsor is DeployChecks {
                 relays: relays,
                 escrows: escrows,
                 allowKeySeats: vm.envOr("NU54_ALLOW_KEY_SEATS", false),
-                seatCheck: vm.envOr("NU54_SEAT_CHECK", address(0))
+                seatCheck: vm.envOr("NU54_SEAT_CHECK", address(0)),
+                system: _systemFromEnv()
             })
         );
     }
@@ -65,29 +72,26 @@ contract DeployGasSponsor is DeployChecks {
         checkOwner(input.owner, input.allowKeySeats, input.seatCheck);
         require(input.owner != address(0) && input.deployer != address(0) && input.relays.length != 0, "role missing");
         require(input.owner != input.deployer, "the owner is not the deployer");
-        // The sponsor's seats (its owner and relays) against the escrows' seats (governor and arbiter).
-        address[] memory seats = new address[](1 + input.relays.length + 2 * input.escrows.length);
-        seats[0] = input.owner;
+        Seat[] memory fresh = new Seat[](2 + input.relays.length);
+        fresh[0] = Seat(input.owner, "sponsor owner", THIS_RUN);
+        fresh[1] = Seat(input.deployer, DEPLOYER, THIS_RUN);
         for (uint256 i; i < input.relays.length; i++) {
             require(input.relays[i] != input.owner && input.relays[i] != input.deployer, "roles overlap");
-            seats[1 + i] = input.relays[i];
+            fresh[2 + i] = Seat(input.relays[i], "sponsor relay", THIS_RUN);
         }
         for (uint256 i; i < input.escrows.length; i++) {
             OrderEscrow escrow = OrderEscrow(input.escrows[i]);
-            // Only an OrderEscrow answers this view with its order lock type.
-            require(
-                _word(address(escrow), abi.encodeWithSignature("LOCK_TYPEHASH()"))
-                    == keccak256("OrderLock(bytes32 quoteDigest,address confirmer)"),
-                "an escrow target is not an OrderEscrow"
-            );
+            require(_isOrderEscrow(address(escrow)), "an escrow target is not an OrderEscrow");
             require(
                 _answers(escrow.asset(), abi.encodeWithSignature("TRANSFER_WITH_AUTHORIZATION_TYPEHASH()")),
                 "an escrow's token takes no signed transfer"
             );
-            seats[1 + input.relays.length + 2 * i] = escrow.governor();
-            seats[2 + input.relays.length + 2 * i] = escrow.arbiter();
+            input.system.escrows = _append(input.system.escrows, address(escrow));
         }
-        _distinctFromEscrows(seats, 1 + input.relays.length);
+        // The owner and the relays against each other and against every seat of the system deployed so far (the
+        // target escrows' governor, arbiter and token owner included), read from the chain.
+        _requireSystem(input.system, input.allowKeySeats, true);
+        _refuseShared(fresh, _systemSeats(input.system), input.allowKeySeats);
 
         vm.broadcast(input.deployer);
         sponsor = new GasSponsor(input.owner);
@@ -166,16 +170,6 @@ contract DeployGasSponsor is DeployChecks {
                 sponsor.actions(input.escrows[i], OrderEscrow.resolve.selector) == GasSponsor.Kind.NONE,
                 "resolve listed"
             );
-        }
-    }
-
-    /// The owner and the relays differ from every escrow's governor and arbiter. Two escrows of one
-    /// operator share their governor and arbiter, so those are not compared with each other.
-    function _distinctFromEscrows(address[] memory seats, uint256 firstEscrowSeat) private pure {
-        for (uint256 i = firstEscrowSeat; i < seats.length; i++) {
-            for (uint256 j; j < firstEscrowSeat; j++) {
-                require(seats[i] != seats[j], "one address holds two seats");
-            }
         }
     }
 
