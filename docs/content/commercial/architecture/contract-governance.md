@@ -238,7 +238,7 @@ P05의 감시 작업은 `ChangeScheduled`를 읽는다. 관리 쪽 기록(`ledge
 | `…/internal/settlement/operator_deployment.go:188,198` | `merchants()` 튜플의 `Active`·`BeneficiaryVersion` | 튜플이 그대로이므로 변경 없음. 바인딩은 재생성한다 |
 | `…/internal/settlement/order_actions.go:637`, `cmd/opsd/settlement.go:388` | `arbiter()` == `P05_ESCROW_RESOLVER` | 변경 없음. 중재자 교체는 적용 시점에 설정과 함께 바꾼다고 운영 문서에 적는다 |
 | `…/internal/settlement/gas_sponsor.go:34,52-56,82,92` | `sponsor`, `relays`, `actions` 조회 | 예약 중인 항목은 `relays`/`actions`에 나타나지 않으므로 변경 없음. `setupOpen()`이 참이면 준비되지 않은 것으로 보는 검사를 추가한다 |
-| `…/cmd/opsd/settlement.go:328-331,350-351` | `P05_PAYOUT_GOVERNOR` | 변경 없음. 관리 주소를 교체하면 설정도 같이 바꾼다(`payout.go:186-188`이 불일치를 거절) |
+| `…/cmd/opsd/settlement.go:328-331,350-351` | `P05_PAYOUT_GOVERNOR` | 설계 당시에는 변경 없음이었다. 소유자 결정 3B로 없앴다(16장) |
 | `…/OPERATIONS-V2.md:9,50`, `settlement-v2.md:54,57,60` | 즉시 전환 설명, 예시 `abiSha256` | 문서 갱신 |
 | `…/test/order-flow/testdata/order_flow_anvil_test.go:67` | `namedTokenABI`(OrderEscrow 해시에서 파생) | 다시 계산한다 |
 | `packages/protocol/ts/src/commerce-payment.ts:57,58,64` | `settlementAbiSha256`, `orderEscrowAbiSha256`, `namedTokenAbiSha256` | 세 값을 바꾼다. 옛 값만 아는 앱은 새 배포 매장의 결제를 거절한다(`paysThroughEscrow`, `:69`) |
@@ -378,11 +378,10 @@ P05의 감시 작업은 `ChangeScheduled`를 읽는다. 관리 쪽 기록(`ledge
 | 라이브러리 | `src/governance/DelayedChanges.sol`. 각 계약이 상태 변수 맨 끝에 `Book`을 둔다. 오류는 `ChangeWaiting`, `ChangeNotScheduled`, `ChangeNotReady`, `ChangeLapsed` | 2장 |
 | 조회 | 세 계약 모두 `pendingChange(kind, arguments)`가 기다리는 변경의 id와 적용 가능 시각을 준다. `kind`는 `ROTATE_MERCHANT` 같은 공개 상수다 | P05가 예약을 확인할 때 쓴다 |
 | 취소 서명 | `changeCancelDigest(changeId)`. 폐기된 키도 그 가맹점의 현재 버전이면 취소한다(12장 결정 1) | — |
-| GasSponsor 설정 기간 | 첫 `sponsor`/`execute`가 성공하거나 `endSetup()`을 부르면 닫힌다. 설정 기간의 소유자 지명은 기다리지 않는다 | 배포 계정이 목록을 넣고 다중 서명에 자리를 넘길 수 있게 |
-| P05 전환 | 두 번째 승인 뒤 `scheduleMerchantRotation`을 보내고, 확정 블록에서 `pendingChange`의 시각을 `chain_ready_at`에 적는다. 동결은 서버의 `ready_at`과 `chain_ready_at`이 모두 지나야 한다. 예약이 실패했거나 취소·만료되면 다시 예약한다. 마이그레이션 `129_payout_onchain_schedule.sql` | 9장 |
-| P05 감시 | 같은 작업이 `ChangeScheduled`(그 가맹점과 관리 자리)를 읽어, 승인된 요청이 보내지 않은 변경을 `ledger.payout_unknown_change`에 남기고 `ALERT` 로그를 낸다. **취소 서명을 자동으로 내지는 않는다.** 견적 서명자는 다른 작업이 쓰는 실행 파일이고 제출에는 가스 계정의 nonce가 필요하다 | 8장의 자동 취소는 다음 단계 |
-| GasSponsor 설정 확인 | `opsd`는 설정 기간이 열린 GasSponsor를 경고 로그로만 알리고 지점을 끄지는 않는다 | 끄면 기존 종단 시험(`order_flow_anvil_test.go:306-315`)이 바뀌어야 한다. 승인을 기다린다 |
-| 배포 스크립트 | `DeploySettlementV2`, `DeployOrderEscrow`(TestKRW3009, 신뢰 등록, 가맹점 등록 포함), `DeployCharge`(체인 번호로 입금 계약 또는 풀), `DeployGasSponsor`(여러 매장, 소유자 지명, 설정 종료). 시험은 `test/DeployScripts.t.sol` | 13장 |
-| `DeployTestTokens` | 바꾸지 않았다 | 토큰마다 owner를 받으면 기존 시험 `TestToken3009.t.sol:127-147`이 바뀌어야 한다. 승인을 기다린다 |
+| GasSponsor 설정 기간 | 첫 `sponsor`/`execute`가 성공하거나 `endSetup()`을 부르면 닫힌다. 설정 기간의 소유자 지명은 기다리지 않는다 | 목록을 넣은 뒤 바로 닫을 수 있게 |
+| P05 전환(소유자 결정 3B) | 서버는 관리 거래에 서명하지 않는다. 두 번째 승인 뒤 `scheduleMerchantRotation`의 받는 계약·호출 데이터·금액 0·체인 번호·설명을 준비해 운영 웹과 `/v2/operations/payout`의 `onChain.schedule`에 보이고, 사람이 다중 서명에서 보낸다. 서버는 확정 블록에서 같은 인자의 `pendingChange`를 읽어 `chain_ready_at`을 적는다. 동결은 서버의 `ready_at`과 `chain_ready_at`이 모두 지나야 한다. 동결한 견적 다이제스트를 넣은 `rotateMerchant`를 `onChain.cutover`로 준비하고, 보낸 거래는 그 예약의 `ChangeApplied`로 찾는다. 다중 서명이 다른 유예 목록을 보냈으면 동결한 견적이 모두 유예됐는지 확인해 거절한다. `P05_PAYOUT_GOVERNOR`, `P05_PAYOUT_SIGNER`는 없앴고, 키 하나로 보내는 운영 모드는 두지 않았다(종단 시험대가 쓰지 않는다). 마이그레이션 `129_payout_onchain_schedule.sql` | 소유자 결정 3B |
+| P05 감시와 자동 취소(소유자 결정 4A) | `ChangeScheduled`(그 가맹점과 관리 자리)를 최신 블록까지 읽고, 서버가 준비한 것(종류와 인자가 같은 열린 요청)이 아니면 `ledger.payout_unknown_change`에 (계약, 변경 id)로 남긴다. 가맹점 변경은 서버가 가진 가맹점의 현재 견적 서명자로 `ChangeCancel`에 서명해 전용 계정 `P05_PAYOUT_CANCEL_ACCOUNT`로 바로 보낸다. 중계 경로를 쓰지 않은 것은 중계 계정의 nonce·임대와 결제 대기열에 취소가 묶이지 않게 하려는 것이다. 다섯 번까지 시도하고, 적용·만료·다른 사람의 취소는 각각 기록하며, 단계마다 `ALERT` 로그를 낸다. 적용 가능 시각 1시간 안에 보낸 취소는 `LATE`로 알린다(그 시각에는 적용 거래가 먼저 들어갈 수 있다). 관리 자리의 변경은 가맹점이 취소할 수 없어 알림만 남긴다 | 소유자 결정 4A |
+| GasSponsor 설정 확인 | `opsd`는 설정 기간이 열린 GasSponsor를 쓰는 지점을 켜지 않고, 소유자가 `endSetup()`을 불러야 한다고 기록한다(`CheckSponsor`) | 소유자 결정 2A |
+| 배포 스크립트 | `DeploySettlementV2`, `DeployOrderEscrow`(TestKRW3009, 신뢰 등록, 가맹점 등록 포함), `DeployCharge`(체인 번호로 입금 계약 또는 풀, 풀은 입금 계약의 키 목록과 같아야 한다), `DeployGasSponsor`(생성자에서 소유자 다중 서명, 설정은 소유자의 거래로 출력하거나 키 소유자가 보냄, 배포 계정은 어느 순간에도 자리가 없다), `DeployTestTokens`(토큰마다 owner). 공통 입력 검사는 `script/DeployChecks.sol`. 시험은 `test/DeployScripts.t.sol` | 13장, 독립 Anvil 검증의 지적 |
 
-남은 것: P05의 관리 서명자는 지금도 `P05_PAYOUT_GOVERNOR` 키 하나다. 관리 자리가 다중 서명이면 P05는 예약과 적용을 직접 보내지 못하고 다중 서명에 제안해야 한다. 그 연결은 만들지 않았다. 매장이 직접 가진 취소 주소도 다음 단계다(12장 결정 2).
+남은 것: `DeployGasSponsor`의 소유자 자리에는 아직 "코드가 있는 주소" 검사를 하지 않는다. 기존 시험 `GasSponsor.t.sol:263-282`가 키 소유자로 스크립트를 돌리기 때문이고, 검사를 켜려면 그 시험에 `NU54_ALLOW_KEY_SEATS`를 주는 한 줄이 필요하다. 매장이 직접 가진 취소 주소는 다음 단계다(12장 결정 2). OrderEscrow 가맹점의 예약은 아직 감시하지 않는다(P05 전환 작업이 SettlementV2 지점만 다룬다).
