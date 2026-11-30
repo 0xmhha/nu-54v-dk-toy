@@ -95,6 +95,8 @@ contract WonPool is ChargeGovernance {
     mapping(bytes32 => bool) private origins;
     mapping(bytes32 => Payout) private payouts;
     mapping(bytes32 => Bucket[25]) private windows;
+    /// @notice Signer replacements whose new key signed for the seat, by `keccak256(abi.encode(action, round))`.
+    mapping(bytes32 => bool) public seatAccepted;
 
     event Paid(
         bytes32 indexed id,
@@ -369,6 +371,14 @@ contract WonPool is ChargeGovernance {
         if (kind == RETURN_TOKEN) return (64, 1);
         if (kind == RAISE_LIMITS) return (160, 0);
         return super._shape(kind);
+    }
+
+    function _seatAccepted(bytes32 key) internal view override returns (bool) {
+        return seatAccepted[key];
+    }
+
+    function _acceptSeat(bytes32 key) internal override {
+        seatAccepted[key] = true;
     }
 
     /// @dev How the USDC arrived (`quote.method`) is the business of the deposit contract that took it; a

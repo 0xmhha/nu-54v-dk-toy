@@ -122,6 +122,8 @@ contract ChargeDeposit is ChargeGovernance {
     mapping(address => uint256) public creditOf;
     /// @notice The sum of `creditOf`: USDC that belongs to wallets, not to deposits and not stray.
     uint256 public totalCredited;
+    /// @notice Signer replacements whose new key signed for the seat, by `keccak256(abi.encode(action, round))`.
+    mapping(bytes32 => bool) public seatAccepted;
 
     event Deposited(
         bytes32 indexed id,
@@ -566,6 +568,14 @@ contract ChargeDeposit is ChargeGovernance {
         if (kind == SET_SPENDER) return (64, 1);
         if (kind == RAISE_LIMIT) return (32, 0);
         return super._shape(kind);
+    }
+
+    function _seatAccepted(bytes32 key) internal view override returns (bool) {
+        return seatAccepted[key];
+    }
+
+    function _acceptSeat(bytes32 key) internal override {
+        seatAccepted[key] = true;
     }
 
     function _checkProposed(bytes32 kind, bytes calldata arguments) internal view override {

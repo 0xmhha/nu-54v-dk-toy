@@ -492,6 +492,13 @@ contract ChargeGovernanceTest is ChargeBase {
         deposit.setSigner(3, next, "salt"); // there are three signers, so this was never proposed
         vm.expectRevert(ChargeGovernance.InvalidParameters.selector);
         deposit.setSigner(1, vm.addr(SIGNER3_KEY), "salt"); // one person cannot hold two places
+        deposit.acceptSeat(
+            0,
+            vm.addr(newKey),
+            "salt",
+            block.timestamp + 1 hours,
+            sign(newKey, deposit.acceptSeatDigest(0, vm.addr(newKey), "salt", block.timestamp + 1 hours))
+        );
         deposit.setSigner(0, vm.addr(newKey), "salt");
         assertEq(deposit.signers(0), vm.addr(newKey));
         assertEq(deposit.generation(), 1);
@@ -648,15 +655,22 @@ contract ChargeGovernanceTest is ChargeBase {
         deposit.disableKey(ChargeGovernance.Key.Witness);
 
         bytes32 action = proposeOn(deposit, "setKey", keyArgs(ChargeGovernance.Key.Witness, next), "salt");
-        proposeOn(deposit, "setSigner", signerArgs(2, address(0xE0B)), "salt");
+        proposeOn(deposit, "setSigner", signerArgs(2, vm.addr(0xE0B)), "salt");
         vm.warp(block.timestamp + 24 hours);
+        deposit.acceptSeat(
+            2,
+            vm.addr(0xE0B),
+            "salt",
+            block.timestamp + 1 hours,
+            sign(0xE0B, deposit.acceptSeatDigest(2, vm.addr(0xE0B), "salt", block.timestamp + 1 hours))
+        );
         vm.expectEmit(address(deposit));
         emit ChargeGovernance.ChangeApplied(action);
         vm.expectEmit(address(deposit));
         emit ChargeGovernance.KeyChanged(ChargeGovernance.Key.Witness, next);
         deposit.setKey(ChargeGovernance.Key.Witness, next, "salt");
         vm.expectEmit(address(deposit));
-        emit ChargeGovernance.SignerChanged(2, address(0xE0B));
-        deposit.setSigner(2, address(0xE0B), "salt");
+        emit ChargeGovernance.SignerChanged(2, vm.addr(0xE0B));
+        deposit.setSigner(2, vm.addr(0xE0B), "salt");
     }
 }

@@ -94,6 +94,7 @@ abstract contract ChargeGovernance {
     bytes32 internal constant SET_KEY = keccak256("setKey");
     bytes32 internal constant SET_SIGNER = keccak256("setSigner");
     bytes32 internal constant SET_RATES = keccak256("setRates");
+    bytes32 internal constant ACCEPT_SEAT = keccak256("acceptSeat");
 
     /// @notice The one address money goes to other than as a payout, a refund or through the spender. Fixed
     /// at deployment and never one of the seven keys.
@@ -144,6 +145,8 @@ abstract contract ChargeGovernance {
     /// @notice Money that left through the open exit. `id` is the deposit it was taken from; zero on the pool.
     event EmergencyExitTaken(bytes32 indexed id, address indexed treasury, uint256 amount);
     event RatesChanged(uint256 minRate, uint256 maxRate);
+    /// @notice The key a waiting signer replacement names signed for it: it can sign.
+    event SeatAccepted(bytes32 indexed action, address account);
 
     error Unauthorized();
     error InvalidParameters();
@@ -308,13 +311,35 @@ abstract contract ChargeGovernance {
         emit KeyChanged(which, to);
     }
 
-    /// @notice A contract cannot be a signer: signatures are checked with `ecrecover`, so it could never sign,
-    /// and two such seats would stop every action of two signers for good. A key account lent to a contract
-    /// (EIP-7702) still signs with its key and is taken. Whether the new key can sign at all is not proven.
+    /// @notice What the new key of a waiting signer replacement signs to show that it can sign:
+    /// `actionDigest(keccak256("acceptSeat"), action, round of the proposal, until)`.
+    function acceptSeatDigest(uint8 index, address to, bytes32 salt, uint256 until) public view returns (bytes32) {
+        bytes32 action = actionOf(SET_SIGNER, abi.encode(index, to), salt);
+        return actionDigest(ACCEPT_SEAT, action, proposals[action].round, until);
+    }
+
+    /// @notice The new key of a waiting signer replacement signs for its seat; anyone may send it. Only then can
+    /// the replacement be applied. It neither shortens the day of waiting nor stops anyone from cancelling.
+    function acceptSeat(uint8 index, address to, bytes32 salt, uint256 until, bytes calldata signature) external {
+        bytes32 action = actionOf(SET_SIGNER, abi.encode(index, to), salt);
+        Proposal storage proposal = proposals[action];
+        if (!_waits(proposal)) revert InvalidState();
+        _checkFresh(until);
+        bytes32 hash = actionDigest(ACCEPT_SEAT, action, proposal.round, until);
+        if (ChargeTypes.recover(hash, signature) != to) revert Unauthorized();
+        _acceptSeat(keccak256(abi.encode(action, proposal.round)));
+        emit SeatAccepted(action, to);
+    }
+
+    /// @notice A signer seat goes only to a key that signed for it (`acceptSeat`): signatures are checked with
+    /// `ecrecover`, and two seats that cannot sign would stop every action of two signers for good. A contract
+    /// can never sign and is refused outright; a key account lent to a contract (EIP-7702) signs with its key.
     function setSigner(uint8 index, address to, bytes32 salt) external {
+        bytes32 action = actionOf(SET_SIGNER, abi.encode(index, to), salt);
         _apply(SET_SIGNER, abi.encode(index, to), salt);
         _checkUnused(to);
         if (_isContract(to)) revert InvalidParameters();
+        if (!_seatAccepted(keccak256(abi.encode(action, proposals[action].round)))) revert Unauthorized();
         signers[index] = to;
         generation += 1;
         pauserRound += 1;
@@ -442,6 +467,12 @@ abstract contract ChargeGovernance {
         if (kind == SET_KEY || kind == SET_SIGNER) return (64, 2);
         if (kind == SET_RATES) return (64, 0);
     }
+
+    /// @dev Whether the new key of one signer replacement (its action and round) signed for the seat. Kept by
+    /// each contract at the end of its own storage.
+    function _seatAccepted(bytes32 key) internal view virtual returns (bool);
+
+    function _acceptSeat(bytes32 key) internal virtual;
 
     /// @dev What a contract checks of a change already when it is proposed, beyond the shape of its arguments.
     function _checkProposed(bytes32 kind, bytes calldata arguments) internal view virtual {}

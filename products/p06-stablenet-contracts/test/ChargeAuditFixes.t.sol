@@ -348,10 +348,91 @@ contract ChargeAuditFixesTest is ChargeBase {
 
     // ---- seats that cannot sign ----
 
-    function replaceSigner(ChargeGovernance target, uint8 index, address to, bytes32 salt) internal {
+    function acceptSeatAs(ChargeGovernance target, uint256 key, uint8 index, address to, bytes32 salt) internal {
+        uint256 until = block.timestamp + 1 hours;
+        target.acceptSeat(index, to, salt, until, sign(key, target.acceptSeatDigest(index, to, salt, until)));
+    }
+
+    function replaceSigner(ChargeGovernance target, uint256 key, uint8 index, bytes32 salt) internal {
+        address to = vm.addr(key);
         proposeOn(target, "setSigner", abi.encode(index, to), salt);
         vm.warp(block.timestamp + 24 hours);
+        acceptSeatAs(target, key, index, to, salt);
         target.setSigner(index, to, salt);
+    }
+
+    /// A seat goes only to a key that signed for it. An address nobody holds the key of (a typo, a lost key)
+    /// can never sign, so it never gets the seat; the day of waiting and the cancel rules are as before.
+    function testASignerSeatGoesOnlyToAKeyThatSignedForIt() public {
+        address noKey = address(0xE0B);
+        uint256 newKey = 0xA0B1;
+        address newSigner = vm.addr(newKey);
+        proposeOn(deposit, "setSigner", abi.encode(uint8(2), noKey), "dead");
+        bytes32 action = proposeOn(deposit, "setSigner", abi.encode(uint8(1), newSigner), "live");
+        uint256 until = block.timestamp + 1 hours;
+
+        // Nobody can sign for the address without a key: any other key is refused.
+        bytes memory byOther = sign(newKey, deposit.acceptSeatDigest(2, noKey, "dead", until));
+        vm.expectRevert(ChargeGovernance.Unauthorized.selector);
+        deposit.acceptSeat(2, noKey, "dead", until, byOther);
+        // A signature for one replacement is no signature for another: the dead seat's signer cannot reuse it.
+        bytes memory forLive = sign(newKey, deposit.acceptSeatDigest(1, newSigner, "live", until));
+        vm.expectRevert(ChargeGovernance.Unauthorized.selector);
+        deposit.acceptSeat(2, noKey, "dead", until, forLive);
+        vm.expectRevert(ChargeGovernance.InvalidState.selector);
+        deposit.acceptSeat(1, newSigner, "other", until, forLive); // nothing waits under that salt
+        // Accepting does not shorten the day.
+        deposit.acceptSeat(1, newSigner, "live", until, forLive);
+        assertEq(uint8(deposit.proposalStatus(action)), uint8(ChargeGovernance.Status.Waiting));
+        vm.expectRevert(ChargeGovernance.InvalidTime.selector);
+        deposit.setSigner(1, newSigner, "live");
+
+        vm.warp(block.timestamp + 24 hours);
+        vm.expectRevert(ChargeGovernance.Unauthorized.selector);
+        deposit.setSigner(2, noKey, "dead");
+        assertEq(deposit.signers(2), vm.addr(SIGNER3_KEY));
+        deposit.setSigner(1, newSigner, "live");
+        assertEq(deposit.signers(1), newSigner);
+
+        // Nothing waits: nothing to accept.
+        until = block.timestamp + 1 hours;
+        bytes memory late = sign(newKey, deposit.acceptSeatDigest(1, newSigner, "live", until));
+        vm.expectRevert(ChargeGovernance.InvalidState.selector);
+        deposit.acceptSeat(1, newSigner, "live", until, late);
+    }
+
+    /// An accepted replacement can still be cancelled; an acceptance counts only in the round it was given.
+    function testAnAcceptedReplacementIsStillCancelledAndVoided() public {
+        uint256 newKey = 0xA0B2;
+        address newSigner = vm.addr(newKey);
+        bytes32 action = proposeOn(deposit, "setSigner", abi.encode(uint8(2), newSigner), "salt");
+        acceptSeatAs(deposit, newKey, 2, newSigner, "salt");
+        uint256 until = block.timestamp + 1 hours;
+        deposit.cancelProposal(action, until, cancelSignature(deposit, SIGNER1_KEY, action, until));
+        vm.warp(block.timestamp + 24 hours);
+        vm.expectRevert(ChargeGovernance.InvalidState.selector);
+        deposit.setSigner(2, newSigner, "salt");
+
+        // Proposed again in a later round with the same salt: the old acceptance does not count.
+        vm.prank(vm.addr(PAUSER_KEY));
+        deposit.disableKey(ChargeGovernance.Key.Witness); // moves the round
+        proposeOn(deposit, "setSigner", abi.encode(uint8(2), newSigner), "salt");
+        vm.warp(block.timestamp + 24 hours);
+        vm.expectRevert(ChargeGovernance.Unauthorized.selector);
+        deposit.setSigner(2, newSigner, "salt");
+        acceptSeatAs(deposit, newKey, 2, newSigner, "salt");
+        deposit.setSigner(2, newSigner, "salt");
+        assertEq(deposit.signers(2), newSigner);
+    }
+
+    /// The pauser seat needs no proof: the pauser is judged by the caller, may be a contract, and two signers
+    /// replace it in a day without its consent.
+    function testThePauserSeatNeedsNoProof() public {
+        address contractPauser = address(usdc);
+        proposeOn(deposit, "setKey", abi.encode(ChargeGovernance.Key.Pauser, contractPauser), "salt");
+        vm.warp(block.timestamp + 24 hours);
+        deposit.setKey(ChargeGovernance.Key.Pauser, contractPauser, "salt");
+        assertEq(deposit.pauser(), contractPauser);
     }
 
     /// The audit proof: the pool itself and its asset were taken as signers. A contract can never sign, so it
@@ -370,7 +451,7 @@ contract ChargeAuditFixesTest is ChargeBase {
 
         address lent = vm.addr(0xE0A);
         vm.etch(lent, abi.encodePacked(hex"ef0100", address(pool)));
-        replaceSigner(pool, 2, lent, "three");
+        replaceSigner(pool, 0xE0A, 2, "three");
         assertEq(pool.signers(2), lent);
     }
 

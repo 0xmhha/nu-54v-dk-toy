@@ -173,6 +173,13 @@ contract ChargeLeakedKeysTest is ChargeBase {
             vm.revertToState(beforePauser);
 
             vm.warp(block.timestamp + 24 hours);
+            pool.acceptSeat(
+                i,
+                next,
+                "salt",
+                block.timestamp + 1 hours,
+                sign(NEW_KEY, pool.acceptSeatDigest(i, next, "salt", block.timestamp + 1 hours))
+            );
             pool.setSigner(i, next, "salt");
             assertEq(pool.signers(i), next);
             // The old key is no signer any more: it cancels nothing, and the new one does.
@@ -237,6 +244,13 @@ contract ChargeLeakedKeysTest is ChargeBase {
         vm.revertToState(moved);
         proposeOn(deposit, "setSigner", abi.encode(uint8(2), vm.addr(0xA009)), "salt");
         vm.warp(block.timestamp + 24 hours);
+        deposit.acceptSeat(
+            2,
+            vm.addr(0xA009),
+            "salt",
+            block.timestamp + 1 hours,
+            sign(0xA009, deposit.acceptSeatDigest(2, vm.addr(0xA009), "salt", block.timestamp + 1 hours))
+        );
         deposit.setSigner(2, vm.addr(0xA009), "salt");
         assertEq(deposit.proposalRound(SET_KEY, arguments), 1);
         vm.expectRevert(ChargeGovernance.InvalidState.selector);
@@ -262,6 +276,13 @@ contract ChargeLeakedKeysTest is ChargeBase {
         // change goes through.
         uint256 before = vm.snapshotState();
         vm.warp(block.timestamp + 24 hours);
+        pool.acceptSeat(
+            2,
+            next,
+            "salt",
+            block.timestamp + 1 hours,
+            sign(NEW_KEY, pool.acceptSeatDigest(2, next, "salt", block.timestamp + 1 hours))
+        );
         pool.setSigner(2, next, "salt");
         assertEq(pool.signers(2), next);
         vm.revertToState(before);
@@ -568,6 +589,13 @@ contract ChargeLeakedKeysTest is ChargeBase {
         pool.proposeEmergencyExit(until, alone);
 
         vm.warp(start + 24 hours);
+        pool.acceptSeat(
+            2,
+            next,
+            "salt",
+            block.timestamp + 1 hours,
+            sign(NEW_KEY, pool.acceptSeatDigest(2, next, "salt", block.timestamp + 1 hours))
+        );
         pool.setSigner(2, next, "salt");
         rest = proposeTheirOwn("salt 2");
         for (uint256 i; i < rest.length; ++i) {
@@ -688,6 +716,13 @@ contract ChargeLeakedKeysTest is ChargeBase {
         cancelBy(deposit, SIGNER3_KEY, takeThird, ChargeGovernance.Unauthorized.selector);
 
         vm.warp(start + 48 hours);
+        deposit.acceptSeat(
+            2,
+            next,
+            "salt 2",
+            block.timestamp + 1 hours,
+            sign(NEW_KEY, deposit.acceptSeatDigest(2, next, "salt 2", block.timestamp + 1 hours))
+        );
         deposit.setSigner(2, next, "salt 2");
         Spender theirs = new Spender(deposit);
         bytes32 spenderChange = proposeOn(deposit, "setSpender", spenderArgs(address(theirs)), "theirs");

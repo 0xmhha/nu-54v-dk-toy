@@ -433,6 +433,13 @@ contract ChargeHandler is ChargeBase {
                 if (applies(target, seat, vm.addr(key), salt)) cancelBroken = true;
                 continue;
             }
+            if (seat >= 4) {
+                // forge-lint: disable-next-line(unsafe-typecast)
+                uint8 index = uint8(seat - 4);
+                bytes memory proof =
+                    sign(key, target.acceptSeatDigest(index, vm.addr(key), salt, block.timestamp + 1 hours));
+                target.acceptSeat(index, vm.addr(key), salt, block.timestamp + 1 hours, proof);
+            }
             if (seat < 4) target.setKey(ChargeGovernance.Key(seat), vm.addr(key), salt);
             // The seat is 4, 5 or 6 here.
             // forge-lint: disable-next-line(unsafe-typecast)
