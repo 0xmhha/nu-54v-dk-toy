@@ -21,7 +21,7 @@ import (
 const ABIHash = "c1d469235afb4c231347d070e3c501b5d9cd5a5193477cf69d623a2f0dbe4dca"
 
 // EscrowABIHash is the OrderEscrow entry of packages/contracts-abi/abi/manifest.json.
-const EscrowABIHash = "c95220fae839dc158283eefeffc94b3da4e50c7f00b87357e7f32fbe448b93b5"
+const EscrowABIHash = "59373002ebf06dcdaa3ab586f32b818d6025cd9d026871ec476824769b2f144b"
 
 type Target struct {
 	Stream        string         `json:"streamId"`

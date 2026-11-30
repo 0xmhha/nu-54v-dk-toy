@@ -64,7 +64,7 @@ const customer, finance1, dispatcher, kitchen, terminal, finance2 = 0, 1, 2, 3, 
 const perShop = 10
 
 // namedTokenABI is namedTokenAbiSha256 of packages/protocol/ts/src/commerce-payment.ts.
-const namedTokenABI = "86151f6a1a5bb8715bf13a3a0f2de31fbc4f13c36a525191076d4949f62b0b14"
+const namedTokenABI = "a6addef8f5f881578f0f6f18646e393c4ccae7bc1db9f9ecb7ad505a731951d6"
 
 // wonToken is what opsd reads from the settings of a won branch.
 var wonToken = commerce.Token{Name: "NU54 Test KRW", Symbol: "tKRW", Label: "tKRW", Decimals: 2}
