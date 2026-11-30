@@ -399,3 +399,78 @@ P05의 감시 작업은 `ChangeScheduled`를 읽는다. 관리 쪽 기록(`ledge
 | 배포 스크립트 | `DeploySettlementV2`, `DeployOrderEscrow`(TestKRW3009, 신뢰 등록, 가맹점 등록 포함), `DeployCharge`(체인 번호로 입금 계약 또는 풀, 풀은 입금 계약의 키 목록과 같아야 한다), `DeployGasSponsor`(생성자에서 소유자 다중 서명, 설정은 소유자의 거래로 출력하거나 키 소유자가 보냄, 배포 계정은 어느 순간에도 자리가 없다), `DeployTestTokens`(토큰마다 owner). 공통 입력 검사는 `script/DeployChecks.sol`. 시험은 `test/DeployScripts.t.sol` | 13장, 독립 Anvil 검증의 지적 |
 
 남은 것: `DeployGasSponsor`의 소유자 자리도 다른 자리와 같은 검사(코드가 있고 `SeatCheck`에 확인한 지갑)를 한다. 기존 시험 `GasSponsor.t.sol:263-282`는 `NU54_ALLOW_KEY_SEATS`를 주고 키 소유자로 돌린다. 배포 전 검사는 13장 끝에 있다. 매장이 직접 가진 취소 주소는 다음 단계다(12장 결정 2). OrderEscrow 가맹점의 예약은 아직 감시하지 않는다(P05 전환 작업이 SettlementV2 지점만 다룬다).
+
+---
+
+## 17. 돈이 나갈 길이 없던 세 곳 (2026-11-30)
+
+감사가 증명한 결함 셋을 고친다. **이미 되는 경로는 그대로 두고, 새 동작은 새 함수나 지금 되돌려지는(또는 돈이 멈추는) 경로에서만 일어나게 한다.** 그래서 기존 함수를 직접 부르는 서버·앱·시험은 같은 결과를 받는다. 이 장의 줄 번호는 `origin/main` `d6e048d` 기준이다.
+
+### A. SettlementV2 환불 적립금과 직접 보낸 토큰
+
+**결함.** 적립금은 `fundRefundReserve`(`SettlementV2.sol:361`)로만 늘고 `refund`(`:408`)로만 준다. 환불은 결제액 안에서만 되므로(`:419`) 쓰이지 않은 적립금은 영영 남는다. 키가 새어 새 `merchantId`로 옮긴 가맹점(12장 결정 1)의 옛 적립금도 같다. 계약 주소로 직접 보낸 토큰은 어느 장부에도 없고 꺼낼 함수도 없다(감사 `V2RefundReserveNoExit.t.sol`).
+
+**환불을 낼 수 있는 기간의 한도.** 계약에는 없다. `refund`는 승인의 `expiresAt`만 보고(`:411`) 상한을 두지 않으며, 지난 결제도 언제든 환불할 수 있다. 이 저장소에서 환불 승인에 서명하는 곳은 P05 작업자뿐이고, 승인 하나의 수명은 90초다(`products/p05-operations-backoffice/internal/settlement/worker.go:368`). 계약에 수명 상한을 넣으면 지금 받아들이는 긴 `expiresAt` 승인을 거절하게 되므로 넣지 않는다. 대신 인출 대기를 **7일**(`RESERVE_WITHDRAWAL_DELAY`)로 둔다. 정직한 환불이 깨지지 않는 이유는 셋이다.
+
+1. 인출 요청 전에 서명된 서버 승인은 90초 뒤 만료되므로 7일 대기 안에 끝난다.
+2. 대기 중에 들어오는 환불은 그대로 지급된다. 인출은 실행 때 적립금이 요청액 이상이어야 하므로 환불이 먼저다.
+3. 실행 뒤에 서명할 환불은 서버가 서명 전에 적립금을 읽고, 모자라면 서명하지 않고 보류한다(`worker.go:375-381`). 지금 적립금이 모자랄 때와 같은 경로다. 7일은 요청 사건을 본 운영자가 승인 대기열을 비우거나 인출을 취소할 시간이다.
+
+**(a) 가맹점의 미사용 적립금 인출.** 그 가맹점의 현재 수령 주소가 `requestReserveWithdrawal(merchantId, amount)`를 직접 부른다. 받는 곳은 부른 수령 주소로 고정되고 수령 주소 버전을 함께 적는다. 7일 뒤부터 3일(`CHANGE_WINDOW`) 안에 누구나 `withdrawRefundReserve(merchantId)`를 보낼 수 있다. 실행 때 수령 주소 버전이 그대로이고 적립금이 요청액 이상이어야 한다. 요청한 수령 주소와 governor가 `cancelReserveWithdrawal(merchantId)`로 취소한다. 새 요청은 기다리는 요청을 대체한다.
+
+- **governor 혼자 가져갈 수 없다.** 요청은 수령 주소만 할 수 있다. governor가 수령 주소가 되려면 24시간 공개 예약(`scheduleMerchantRotation`)을 거쳐야 하고 가맹점 서명자가 취소한다(5장). 그 뒤에도 7일 공개 대기가 더 있다. 서명자 키를 잃어 아무도 취소하지 않는 가맹점은 지금도 24시간 뒤 서명자·환불 서명자 교체로 적립금이 위험하다(11장). 이 경로는 그보다 길고 공개적이다.
+- **기존 예약 책(`changes`)을 쓰지 않는다.** 같은 책에 넣으면 `cancelChangeBySignature`(`:304`)로 가맹점 서명자가 인출을 막을 수 있고, P05 감시 작업이 서버가 준비하지 않은 가맹점 변경을 그 서명자로 자동 취소한다(`payout.go:321`, `:460`). 별도 기록(`reserveWithdrawals`)을 둔다.
+
+**(b) 키가 새어 버려진 가맹점.** 옛 id의 수령 주소는 그대로 남는다(서명자 교체를 넘어간 키가 거부했으므로). 그 수령 주소가 (a)와 같은 함수로 꺼낸다. 넘어간 서명자 키는 요청·취소·실행 어디에도 쓰이지 않으므로 새 권한이 생기지 않는다. 수령 주소 키까지 샌 경우는 governor 취소로 멈추고, 수령 주소 교체가 적용되면 버전이 달라 실행이 거절된다.
+
+**(c) 직접 보낸 토큰.** 잉여 = 잔액 − (`totalEscrow` + `totalRefundReserve`). governor가 `scheduleSurplusRecovery(to, amount)`로 예약하고 24시간 뒤 `recoverSurplus(to, amount)`로 보낸다. 받는 주소와 금액은 예약 인자에 고정되고, 적용 때 잉여 이상이면 거절한다. 기존 책을 쓰므로 `cancelChange`로 취소하고 `pendingChange`로 조회한다. 가맹점 subject가 0이라 `cancelChangeBySignature`는 지금처럼 `Unauthorized`이고, P05 감시는 이 변경을 사람에게 알리기만 한다(`payout.go:460`의 `CanSign`이 거짓). 받는 곳을 계약에 하나로 고정하는 대신 예약 인자에 둔 것은 생성자 인자를 바꾸지 않기 위해서다(12장 다음 결정).
+
+### B. OrderEscrow 가맹점 행위 서명
+
+**결함.** `OrderDelivered`·`OrderCancel` 타입은 가맹점 id와 주문 id만 담는다(`OrderEscrow.sol:106-107`). 버려진 취소 거래의 서명을 누구나 나중에 쓸 수 있다. 배송이 끝난 주문이나 분쟁 중 주문을 구매자에게 돌려준다(감사 `ActionSignaturesNeverExpire.t.sol`, Anvil `s04_yesterday.py`).
+
+**해결: 서명이 주문의 상태를 담는다.** 타입을 `OrderDelivered(bytes32 merchantId,bytes32 orderId,uint8 state)`, `OrderCancel(bytes32 merchantId,bytes32 orderId,uint8 state)`로 바꾸고, 계약은 저장된 주문 상태로 다이제스트를 만든다. 주문 상태는 Locked → Delivered → Disputed로 한 방향으로만 가고 각 상태에 한 번만 있으므로, 앞 상태에서 만든 서명은 다음 상태에서 쓸 수 없다. 함수 인자와 이름은 그대로다. 옛 형식 서명은 다이제스트가 달라 `InvalidSignature`로 거절된다.
+
+- 주문이 아직 없을 때(`None`) 계약의 `actionDigest`는 Locked로 계산한다. 공유 벡터 시험(`OrderLockVector.t.sol:107-108`)이 주문 없이 다이제스트를 읽고, Go·TypeScript 기본값(Locked)과 같은 파일을 비교하기 때문이다. 그래서 매장 키 보유자가 주문 전에 미리 만든 서명은 그 주문이 Locked인 동안 유효하다.
+- **시간 만료는 넣지 않았다(규칙상 멈춤).** 만료 시각은 서명자가 정하는 값이라 호출 인자나 서명 바이트에 실려야 한다. 그러면 `markDelivered`·`cancel`을 부르는 기존 시험 줄이 모두 바뀐다(아래 "바꿔야 했을 시험 줄"). 상태 결속만으로 증명된 두 공격(배송 뒤 옛 취소, 분쟁 중 옛 취소)은 막힌다. 같은 상태 안에서의 늦은 사용은 남는다(남는 위험).
+- **체인 밖.** 가맹점 행위에 서명하는 곳은 P05 서버뿐이다. 보드(`nu54_order.c`)와 휴대전화는 잠금과 구매자 행위만 만든다. Go `orderescrow.ActionDigest`는 가맹점 행위를 Locked 상태로 계산하고, 새 `StoreActionDigest`가 상태를 받는다. 서버(`order_actions.go:279-327`)는 취소에 서명할 때 체인의 주문 상태를 읽어 넣고, 저장된 호출을 다시 검사할 때는 Locked·Delivered·Disputed 중 하나로 서명됐으면 받는다. TypeScript `orderMerchantDigest`는 선택 인자 `state`를 받는다(기본 Locked). 벡터 `order-actions.vectors`를 다시 만든다.
+
+### C. OrderEscrow 출구 없는 상태와 직접 보낸 토큰
+
+**결함.** 주문의 돈은 지급자나 고정된 수령 주소로 송금(push)해야만 나간다(`_push`, `:649`). 토큰이 그 주소를 막으면(코인의 차단 계정, 신뢰가 풀린 거절 모드 수신자) 그 주소로 가는 모든 경로가 되돌려지고, 어떤 상태는 다른 출구가 없다(감사 `BlockedAccountLocksMoney.t.sol`). 직접 보낸 토큰은 꺼낼 함수가 없다(`StrayTokens.t.sol`).
+
+**기존 함수는 지금처럼 되돌린다.** 기존 시험이 "막히면 기다리고 풀리면 같은 호출이 된다"를 확인한다(`OrderEscrowCoin.t.sol:43-71`, `OrderEscrow.t.sol:583-592`, `:661-673`). 기존 함수가 송금 실패 때 적립하면 이 줄들이 깨진다. 그래서 새 진입점 하나를 둔다.
+
+- `closeOrCredit(bytes call)`: 종료 함수 여덟 개(`release`, `withdrawDispute`, `resolve`, `refundExpiredDispute`, `cancel`, `refundUndelivered`, `claim`, `claimBatch`) 중 하나의 호출 데이터를 받아 같은 계약에서 `delegatecall`로 실행한다. 검사·서명·호출자(`resolve`의 중재자)는 그 함수 그대로다. 송금을 먼저 시도하고, 토큰이 거절하면 주문은 닫히고 금액을 `claimable[account]`에 적는다. 송금이 되는 경우 결과는 직접 부른 것과 같다.
+- **거절 판정.** 송금과 잔액 확인은 자기 호출 `pushOut`에서 하고, 되돌림 데이터가 있는 실패만 적립한다. 보류 이체(`TestUSDC` 거절 모드)는 `pushOut`이 되돌리므로 토큰에 묶인 돈이 없다. 빈 되돌림(가스 부족 등)은 거래 전체를 되돌리므로 가스를 줄여 적립을 강요할 수 없다.
+- **인출.** `withdrawClaimable(account, to, validUntil, signature)`. `to`가 `account`이면 누구나 보낸다(가스가 없는 보드 계정도 서버나 중계가 대신 보낸다). 다른 주소면 `account`가 직접 부르거나 EIP-712 `ClaimableWithdrawal(address account,address to,uint256 nonce,uint64 validUntil)`에 서명한다. nonce가 있어 같은 서명은 한 번만 쓰인다. 이 송금은 실패하면 되돌린다.
+- **사건.** `OrderCredited(bytes32 indexed merchantId, bytes32 indexed orderId, address account, uint256 amount)`를 `OrderReleased`/`OrderCancelled` 바로 뒤에 낸다. `ClaimableWithdrawn(account, to, amount)`. P07은 `credited` 사실을 기록하고, P05는 이를 지급 결과로 읽지 않는다(묶음 청구의 결과는 `released`로 정하고, 적립은 경보로 남긴다).
+- **직접 보낸 토큰.** A(c)와 같은 규칙이다. 잉여 = 잔액 − (`totalHeld` + `totalClaimable`).
+
+### 기존 함수 중 동작이 바뀌는 것
+
+| 함수 | 바뀌는 입력 | 그 입력이 전에 어떻게 됐나 |
+|---|---|---|
+| SettlementV2·OrderEscrow `cancelChange`, `pendingChange` | 새 종류 `RECOVER_SURPLUS`의 변경 id·인자 | `ChangeNotScheduled`로 되돌림, 0 반환 |
+| OrderEscrow `markDelivered`, `cancel` | 옛 형식 서명 | **받아들였다. 이것이 결함 B다.** 새 형식은 같은 상태에서만 받는다 |
+| OrderEscrow `actionDigest`, `DELIVERY_TYPEHASH`, `CANCEL_TYPEHASH` | 모든 입력(반환값) | 서명 타입이 바뀐 결과다(규칙 3) |
+
+그 밖의 기존 함수는 모든 입력에서 같다. 저장 변수는 각 계약 끝에만 붙인다. OrderEscrow의 적립 표시는 transient 변수라 저장 슬롯을 차지하지 않는다.
+
+### 바꿔야 했을 시험 줄(시간 만료, 구현하지 않음)
+
+가맹점 행위에 만료 시각을 넣으면 다음 줄이 바뀐다. 모두 `escrow.actionDigest(typehash, MERCHANT, order)`로 서명하고 `markDelivered`/`cancel(merchantId, orderId, signature)`로 보내는 줄이다. 바뀐 뒤는 `actionDigest(typehash, MERCHANT, order, validUntil)`로 서명하고 `markDelivered(MERCHANT, order, validUntil, signature)`처럼 만료 시각을 함께 보낸다.
+
+- `products/p06-stablenet-contracts/test/OrderEscrow.t.sol:107-108, 115-116, 226-228, 405-407, 419-420, 463, 494-500, 546-548, 586-590, 721`
+- `products/p06-stablenet-contracts/test/OrderEscrowCoin.t.sol:60-61`
+- `products/p06-stablenet-contracts/test/DelayedGovernance.t.sol:358-359, 415-423, 446-448`
+- `products/p06-stablenet-contracts/test/OrderLockVector.t.sol:107-108`
+- `packages/protocol/go/orderescrow/orderescrow_test.go:63, 71`, `packages/protocol/ts/test/order-escrow.test.ts:41`
+
+### 남는 위험
+
+- **같은 상태 안의 늦은 사용.** Locked에서 서명한 취소가 버려진 뒤, 매장이 물건을 건네고 배송 표시를 보내기 직전에 그 취소가 먼저 들어갈 수 있다. 서버는 취소 서명을 만든 주문의 배송 표시를 보내기 전에 취소 거래의 결과를 확인해야 한다. 시간 만료가 이 틈을 줄인다(소유자 결정).
+- **적립금 인출이 환불 승인 대기열보다 먼저 실행될 수 있다.** 7일 안에 처리하지 못한 승인은 적립금 부족으로 보류된다. P05는 아직 `ReserveWithdrawalRequested`를 감시하지 않는다.
+- **보드의 다른 주소 인출 서명은 아직 앱·펌웨어에 없다.** 자기 주소로의 인출은 서명 없이 된다.
+- **토큰이 계약 자신을 막으면** 적립한 돈도 인출되지 않는다. 주문은 닫힌다.
+- **잉여의 받는 주소는 governor가 정한다.** 24시간 공개 대기와 취소가 있지만 받는 곳을 고르는 것은 한 자리다.
