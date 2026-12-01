@@ -855,7 +855,7 @@ class EntranceWalk(Walk):
         self.tap("설정")
         self.tap("내 보드")
         self.tap("보드 연결·상태 확인")
-        self.tap("개인 기기 찾기")
+        self.tap("하드월렛 기기 찾기")
         self.tap("등록 상태 확인")
         self.sees("보드가 초기화되어 있어 이 휴대전화의 이전 보드 정보를 지웠습니다. 이전 주소로 보내지 말고 다시 등록하세요.", 60)
         self.shot("156-board-found-reset")

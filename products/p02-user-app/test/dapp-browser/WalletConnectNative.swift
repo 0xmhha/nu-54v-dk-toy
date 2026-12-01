@@ -117,7 +117,7 @@ final class WalletConnectNativeJourney: XCTestCase {
     checkPrefix("현재 확정 한도 42")
     tap("토큰 사용 권한 철회 검토");checkPrefix("변경 후 사용 한도 42 → 0")
     tap("거절하고 초안으로");XCTAssertEqual(try state()["boardCalls"] as? Int,0)
-    tap("토큰 사용 권한 철회 검토");tap("개인 기기 찾기");tap("기기에 토큰 권한 철회 승인 요청")
+    tap("토큰 사용 권한 철회 검토");tap("하드월렛 기기 찾기");tap("기기에 토큰 권한 철회 승인 요청")
     tap("이 네트워크에 전송")
     let hash=try XCTUnwrap(try until("receipt", attempts: 100) as? String)
     checkPrefix("철회 거래 확정 대기")

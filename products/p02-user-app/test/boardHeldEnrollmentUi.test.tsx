@@ -69,7 +69,7 @@ test('the find button starts the Bluetooth scan with nothing typed (the reported
     await Renderer.act(async () => { tree = Renderer.create(app()); });
     await tap(tree, '설치된 보드 연결');
     expect(fields(tree).filter(label => removed.includes(label))).toEqual([]);
-    await tap(tree, '개인 기기 찾기');
+    await tap(tree, '하드월렛 기기 찾기');
     expect(mockScanOwner).toHaveBeenCalledTimes(1);
     expect(screen(tree)).toContain('기기 목록에서 보드를 선택하세요');
     expect(tree.root.findAll(node => node.props.accessibilityLabel === '기기 등록 시작' && typeof node.props.onPress === 'function')).toHaveLength(2);
@@ -84,7 +84,7 @@ test('a picked board is checked by its document, kept, shown by its ID suffix an
   try {
     await Renderer.act(async () => { tree = Renderer.create(app()); });
     await tap(tree, '설치된 보드 연결');
-    await tap(tree, '개인 기기 찾기');
+    await tap(tree, '하드월렛 기기 찾기');
     await tap(tree, '기기 등록 시작', 1);
     expect(mockDiscovery).toHaveBeenCalledTimes(1);
     expect(mockDiscover.mock.calls).toEqual([['board-222222', [mockAuthority], false]]);
@@ -106,7 +106,7 @@ test('a board its document does not vouch for is neither kept nor asked anything
   try {
     await Renderer.act(async () => { tree = Renderer.create(app()); });
     await tap(tree, '설치된 보드 연결');
-    await tap(tree, '개인 기기 찾기');
+    await tap(tree, '하드월렛 기기 찾기');
     await tap(tree, '기기 등록 시작', 1);
     expect(screen(tree)).toContain('이 보드는 이 앱이 아는 운영자가 발급하지 않았습니다');
     expect(mockStored).toBe('');
@@ -125,7 +125,7 @@ test('W06 asks for nothing to type: the lost-phone and the restore routes check 
     expect(fields(tree)).toEqual([]);
     expect(tree.root.findAll(node => /^w06-board-enrollment-/.test(node.props.testID ?? ''))).toHaveLength(0);
     expect(tree.root.findAll(node => node.props.testID === 'w06-board-check-guide').length).toBeGreaterThan(0);
-    await tap(tree, '개인 기기 찾기');
+    await tap(tree, '하드월렛 기기 찾기');
     expect(mockScanOwner).toHaveBeenCalledTimes(1);
     await tap(tree, '분실한 휴대전화 교체 요청', 1);
     // The original board has the lost phone as its owner: its document is read all the same.

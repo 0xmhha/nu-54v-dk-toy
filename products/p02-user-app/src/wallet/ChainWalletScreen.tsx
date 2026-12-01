@@ -370,7 +370,7 @@ export function ChainWalletScreen({initial,pickBip48File,pendingBip48,persistBip
       </View>
     </>}
     {mode === 'receive' && <>
-      <Button text={t('개인 기기 찾기')} disabled={busy} run={scan} />
+      <Button text={t('하드월렛 기기 찾기')} disabled={busy} run={scan} />
       {found.map(item => <Button key={item.address} text={item.name || t('보드와 수신 주소 확인')}
         disabled={busy} run={() => receive(item.address)} />)}
       {matchingWatch && <Button text={t('저장된 읽기 전용 Bitcoin 계정')} disabled={busy} run={()=>{
@@ -452,7 +452,7 @@ export function ChainWalletScreen({initial,pickBip48File,pendingBip48,persistBip
         inputAccessoryViewID={Platform.OS === 'ios' ? 'wallet-chain-send-input' : undefined}
         editable={!busy} keyboardType="number-pad" accessibilityLabel={t('목적지 태그')}
         placeholder={t('목적지 태그 (선택)')} />}
-      <Button text={t('개인 기기 찾기')} disabled={busy || !networkOk} run={scan} />
+      <Button text={t('하드월렛 기기 찾기')} disabled={busy || !networkOk} run={scan} />
       {found.map(item => <Button key={item.address} text={t('거래 원문 검토') + ' · ' + item.name}
         disabled={busy || !destination.trim() || !amount.trim() || !networkOk || (selected.chain===3 && !!asset.trim() && !issuer.trim())} run={() => prepare(item.address)} />)}
     </>}
@@ -500,7 +500,7 @@ export function ChainWalletScreen({initial,pickBip48File,pendingBip48,persistBip
           <TextInput placeholderTextColor={inputPlaceholder} style={styles.field} value={replacementFee} onChangeText={setReplacementFee}
             editable={!busy} accessibilityLabel={t('새 전체 수수료 (sats)')} placeholder={t('새 전체 수수료 (sats)')}
             maxLength={6} keyboardType="number-pad" />
-          <Button text={t('개인 기기 찾기')} disabled={busy} run={scan} />
+          <Button text={t('하드월렛 기기 찾기')} disabled={busy} run={scan} />
           {found.map(item => <Button key={'replace-' + item.address} text={t('교체 원문 검토') + ' · ' + item.name}
             disabled={busy || !replacementFee} run={() => prepare(item.address,pending)} />)}
         </>}

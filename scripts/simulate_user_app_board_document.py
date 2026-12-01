@@ -22,7 +22,7 @@ from simulate_user_app_mock_board import mock, seen
 from simulate_user_app_walk import Walk
 import test_order_flow as flow
 
-FIND = "개인 기기 찾기"
+FIND = "하드월렛 기기 찾기"
 REMOVED = ("발급 등록서", "기기 식별값", "발급 문서의 서버 공개키 지문")
 
 

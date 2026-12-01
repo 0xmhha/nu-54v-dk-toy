@@ -2018,7 +2018,7 @@ export function WalletHome({rental, orders, permission, honorExistingRental, onP
         </>}
         {/* The board step comes right before the scan it prepares. */}
         {!stored?.verified && status?.state !== 'active' && !boardWait && <BoardStepPanel wait={{flow:'register',step:'window'}} t={t} />}
-        <Action title={t('개인 기기 찾기')} disabled={!native || busy} run={()=>scan()} />
+        <Action title={t('하드월렛 기기 찾기')} disabled={!native || busy} run={()=>scan()} />
         {ownerScanComplete && !found.length && <Text style={styles.body} accessibilityLiveRegion="polite">
           {t('기기 검색을 마쳤습니다. 주변에서 개인 보드를 찾지 못했습니다.')}
         </Text>}
@@ -2147,7 +2147,7 @@ export function WalletHome({rental, orders, permission, honorExistingRental, onP
       {stored && screen === 'receipts' && <>
         <TextInput placeholderTextColor={color.mute} style={styles.input} accessibilityLabel={t('발급자가 서명한 정산 결과')} value={reclaimWire}
           onChangeText={setReclaimWire} maxLength={1510} multiline autoCorrect={false} autoCapitalize="none" />
-        <Action title={t('개인 기기 찾기')} disabled={!profile || busy} run={()=>scan()} />
+        <Action title={t('하드월렛 기기 찾기')} disabled={!profile || busy} run={()=>scan()} />
         {found.map(item => <Action key={item.address} title={t('확정된 지급 기록 회수')} disabled={!reclaimWire || busy}
           run={() => reclaimReceipt(item.address)} />)}
         <Action title={t('등록 상태로 돌아가기')} disabled={busy} run={() => setScreen('owner')} />
@@ -2263,7 +2263,7 @@ export function WalletHome({rental, orders, permission, honorExistingRental, onP
           editable={!busy} onChangeText={setRegistryEndpoint} maxLength={320} autoCorrect={false} autoCapitalize="none" />
         <TextInput placeholderTextColor={color.mute} style={styles.input} accessibilityLabel={t('서비스 접근 코드')} value={registryToken}
           editable={!busy} onChangeText={setRegistryToken} maxLength={64} secureTextEntry autoCorrect={false} autoCapitalize="none" />
-        <Action title={t('개인 기기 찾기')} disabled={!profile || busy || !registryEndpoint || !registryToken} run={()=>scan()} />
+        <Action title={t('하드월렛 기기 찾기')} disabled={!profile || busy || !registryEndpoint || !registryToken} run={()=>scan()} />
         {found.map(item=><Action key={item.address} title={t('보드로 설정 검증')} disabled={busy || !registryEndpoint || !registryToken} run={()=>enrollEvmRegistry(item.address)} />)}
         {visibleEvmNetworks.map(network=><View key={network.chain} style={styles.device}>
           <Text style={styles.body}>{evmProfiles[network.chain].label} · {network.assets.map(asset=>asset.symbol).join(', ')}</Text>
@@ -2297,7 +2297,7 @@ export function WalletHome({rental, orders, permission, honorExistingRental, onP
             setReceiveChain(network.chain);
             setReceiveAddress(''); setEvmReceiveBalance(undefined);
           }} />)}
-          <Action title={t('개인 기기 찾기')} disabled={!profile || busy} run={()=>scan()} />
+          <Action title={t('하드월렛 기기 찾기')} disabled={!profile || busy} run={()=>scan()} />
           {found.map(item => <Action key={item.address} title={t('보드와 수신 주소 확인')}
             disabled={busy} run={() => confirmEvmReceive(item.address)} />)}
           {!!receiveAddress && <Text selectable style={styles.mono}>{receiveAddress}</Text>}
@@ -2396,7 +2396,7 @@ export function WalletHome({rental, orders, permission, honorExistingRental, onP
               setTransfer(undefined); setTransferWire('');
               setMessage(t('이 원문을 거절했습니다. 서명 0건 · 제출 0건'));
             }} />
-            <Action title={t('개인 기기 찾기')} disabled={!profile || busy} run={()=>scan()} />
+            <Action title={t('하드월렛 기기 찾기')} disabled={!profile || busy} run={()=>scan()} />
             {found.map(item => <Action key={item.address} title={t(transfer.revoke ? '기기에 토큰 권한 철회 승인 요청' : '기기에 전송 승인 요청')} disabled={busy}
               run={() => signTransfer(item.address)} />)}
           </>}
@@ -2495,7 +2495,7 @@ export function WalletHome({rental, orders, permission, honorExistingRental, onP
           <Action title={t('다시 확인')} disabled={busy} run={()=>setBackupBlocked(false)} />
         </>}
         {!backup && !backupBlocked && <>
-          <Action title={t('개인 기기 찾기')} disabled={busy || !native || !profile} run={()=>scan()} />
+          <Action title={t('하드월렛 기기 찾기')} disabled={busy || !native || !profile} run={()=>scan()} />
           {found.map(item => <View key={item.address} style={styles.device}>
             <Text style={styles.body}>{item.name || t('이름이 표시되지 않는 기기')}</Text>
             <Action title={t('원본 기기에 백업 요청')} disabled={busy} run={() => startBackup(item.address)} />
@@ -2513,7 +2513,7 @@ export function WalletHome({rental, orders, permission, honorExistingRental, onP
         {!lostPhone && !boardWait && <BoardStepPanel wait={{flow:'replace',step:'recovery'}} t={t} />}
         {!lostPhone && <>
           {routeEnrollmentForm}
-          <Action title={t('개인 기기 찾기')} disabled={!native || !routeReady || busy} run={()=>scan()} />
+          <Action title={t('하드월렛 기기 찾기')} disabled={!native || !routeReady || busy} run={()=>scan()} />
           {found.map(item => <View key={item.address} style={styles.device}>
             <Text style={styles.body}>{item.name || t('이름이 표시되지 않는 기기')}</Text>
             {stored.phoneReplacement

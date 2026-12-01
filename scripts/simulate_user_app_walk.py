@@ -185,7 +185,7 @@ class Walk:
         self.type("발급 등록서", json.dumps(document, separators=(",", ":")))
         self.type("기기 식별값", document["device"])
         self.type("발급 문서의 서버 공개키 지문", document["boardSPKI"])
-        self.tap("개인 기기 찾기")
+        self.tap("하드월렛 기기 찾기")
         self.register_board(register, address)
 
     def register_board(self, register, address):

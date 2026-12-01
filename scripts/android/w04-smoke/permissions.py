@@ -86,7 +86,7 @@ def scenario(ui):
         paste_fixture(ui, value)
         ui.call("shell", "input", "keyevent", "KEYCODE_BACK")
     verify_fields(ui, (encoded, device, pin), "before denial")
-    ui.tap("개인 기기 찾기")
+    ui.tap("하드월렛 기기 찾기")
     controller = "com.google.android.permissioncontroller"
     os_control(ui, suffix=":id/permission_deny_button", package=controller)
     assert not any(granted(ui).values()), "permission was granted on the denial path"
@@ -110,7 +110,7 @@ def scenario(ui):
         print(json.dumps({"stage": "scan-completion", "fieldLengths": [
             len(n.get("text", "")) for n in nodes if n.get("class") == "android.widget.EditText"],
             "appVisible": any(n.get("package") == ui.package for n in nodes),
-            "statusLabels": [name for name in ("개인 기기 찾기", "지갑 기록", "권한", "기기 검색", "키 보호")
+            "statusLabels": [name for name in ("하드월렛 기기 찾기", "지갑 기록", "권한", "기기 검색", "키 보호")
                              if any(name in (n.get("text", "") + n.get("content-desc", "")) for n in nodes)]}),
               file=sys.stderr, flush=True)
         raise RuntimeError("native scan completion was not visible")

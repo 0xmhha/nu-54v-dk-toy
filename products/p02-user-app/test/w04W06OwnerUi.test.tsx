@@ -44,7 +44,7 @@ test('W04 shows the board step and buttons while registration waits on the scree
  const shown=()=>JSON.stringify(panel().map(node=>node.findAll(child=>typeof child.props.children==='string').map(child=>child.props.children)));
  try{await Renderer.act(async()=>{tree=Renderer.create(app);});
   expect(shown()).toContain('보드의 SW4를 1초 이상 길게 누르세요.');expect(shown()).toContain('1 / 4');
-  await tap(tree!,'개인 기기 찾기');await tap(tree!,'기기 등록 시작',1);
+  await tap(tree!,'하드월렛 기기 찾기');await tap(tree!,'기기 등록 시작',1);
   expect(mockRegister).toHaveBeenCalledTimes(1);
   expect(shown()).toContain('승인하려면 SW1, 거절하려면 SW2를 짧게 누르세요.');expect(shown()).toContain('2 / 4');
   expect(shown()).toContain('이어서 할 일');expect(shown()).not.toContain('연결 창을 열면');
@@ -56,11 +56,11 @@ test('W04 shows the board step and buttons while registration waits on the scree
 test.each(['ios','android'] as const)('W04/W05 %s distinguishes scan candidates and waits for backup proof',async platform=>{
  Object.defineProperty(Platform,'OS',{value:platform,configurable:true});mockStored=JSON.stringify({...profile(),verified:undefined});mockBackupReady=false;mockConnect.mockClear();mockRegister.mockClear();
  let tree:Renderer.ReactTestRenderer;const app=<WalletHome permission={async()=>true} honorExistingRental={false} rental={()=>{}} orders={()=>{}}/>;
- try{await Renderer.act(async()=>{tree=Renderer.create(app);});await tap(tree!,'개인 기기 찾기');
+ try{await Renderer.act(async()=>{tree=Renderer.create(app);});await tap(tree!,'하드월렛 기기 찾기');
   expect(JSON.stringify(tree!.toJSON())).toContain('검색 이름과 끝자리는 지문이 아닙니다');
   await tap(tree!,'기기 등록 시작',0);expect(mockConnect).toHaveBeenCalledWith('wrong-111111');expect(mockRegister).not.toHaveBeenCalled();
   await tap(tree!,'기기 등록 시작',1);expect(mockRegister).toHaveBeenCalledTimes(1);
-  await tap(tree!,'독립 백업 시작');await tap(tree!,'개인 기기 찾기');await tap(tree!,'원본 기기에 백업 요청',1);
+  await tap(tree!,'독립 백업 시작');await tap(tree!,'하드월렛 기기 찾기');await tap(tree!,'원본 기기에 백업 요청',1);
   await tap(tree!,'원본 기기의 백업 상태 확인');expect(JSON.stringify(tree!.toJSON())).toContain('독립 복구 확인을 기다리고 있습니다');
   expect(JSON.parse(mockStored).verified).toBeUndefined();
   expect(JSON.stringify(tree!.toJSON())).toContain('입금 안내가 잠겨 있습니다');
@@ -79,7 +79,7 @@ test('W05 unsupported recovery stays locked on restart and retry uses the enroll
  const app=<WalletHome permission={async()=>true} honorExistingRental={false} rental={()=>{}} orders={()=>{}}/>;
  try{
   await Renderer.act(async()=>{tree=Renderer.create(app);});
-  await tap(tree!,'독립 백업 시작');await tap(tree!,'개인 기기 찾기');await tap(tree!,'원본 기기에 백업 요청',1);
+  await tap(tree!,'독립 백업 시작');await tap(tree!,'하드월렛 기기 찾기');await tap(tree!,'원본 기기에 백업 요청',1);
   const output=JSON.stringify(tree!.toJSON());
   expect(output).toContain('입금 안내가 잠겨 있습니다');
   expect(output).toContain('기존 활성 슬롯 — 보존');
@@ -90,7 +90,7 @@ test('W05 unsupported recovery stays locked on restart and retry uses the enroll
    const action=tree!.root.findAll(node=>node.props.accessibilityLabel===label && typeof node.props.onPress==='function');
    expect(action.some(node=>node.props.disabled===true||node.props.accessibilityState?.disabled===true)).toBe(true);
   }
-  await tap(tree!,'독립 백업 시작');await tap(tree!,'개인 기기 찾기');await tap(tree!,'원본 기기에 백업 요청',1);
+  await tap(tree!,'독립 백업 시작');await tap(tree!,'하드월렛 기기 찾기');await tap(tree!,'원본 기기에 백업 요청',1);
   await tap(tree!,'다시 확인');mockBackupUnavailable=false;
   await tap(tree!,'원본 기기에 백업 요청',1);
   expect(JSON.parse(mockStored).backupCheckpoint).toEqual({device:mockDevice,owner:mockOwner,generation:'1'});
@@ -106,7 +106,7 @@ test.each([['ios',false],['android',false],['ios',true],['android',true]] as con
  Object.defineProperty(Platform,'OS',{value:platform,configurable:true});mockBackupReady=true;mockVerify='committed';mockBondsClear=bondsClear;mockVerifyLost.mockClear();
  mockStored=JSON.stringify({...profile(),phoneReplacement:{device:mockDevice,replacement:mockOwner,generation:'1',address:mockAddress}});
  let tree:Renderer.ReactTestRenderer;const app=<WalletHome permission={async()=>true} honorExistingRental={false} rental={()=>{}} orders={()=>{}}/>;
- try{await Renderer.act(async()=>{tree=Renderer.create(app);});await tap(tree!,'개인 기기 찾기');await tap(tree!,'교체 후 보드 상태 확인',1);
+ try{await Renderer.act(async()=>{tree=Renderer.create(app);});await tap(tree!,'하드월렛 기기 찾기');await tap(tree!,'교체 후 보드 상태 확인',1);
   expect(mockVerifyLost).toHaveBeenCalledTimes(1);const saved=JSON.parse(mockStored);expect(saved.verified).toMatchObject({address:mockAddress,generation:2,boardFingerprint:mockDevice});expect(saved.phoneReplacement).toBeUndefined();
   const screen=JSON.stringify(tree!.toJSON());
   // The board reports an empty legacy bond store only after it removed every bond.
@@ -119,7 +119,7 @@ test('W06 pre-commit interruption keeps old owner and offers a fresh explicit re
  Object.defineProperty(Platform,'OS',{value:'ios',configurable:true});mockVerify='not-committed';
  mockStored=JSON.stringify({...profile(),phoneReplacement:{device:mockDevice,replacement:mockOwner,generation:'1',address:mockAddress}});
  let tree:Renderer.ReactTestRenderer;const app=<WalletHome permission={async()=>true} honorExistingRental={false} rental={()=>{}} orders={()=>{}}/>;
- try{await Renderer.act(async()=>{tree=Renderer.create(app);});await tap(tree!,'개인 기기 찾기');await tap(tree!,'교체 후 보드 상태 확인',1);
+ try{await Renderer.act(async()=>{tree=Renderer.create(app);});await tap(tree!,'하드월렛 기기 찾기');await tap(tree!,'교체 후 보드 상태 확인',1);
   const saved=JSON.parse(mockStored);expect(saved.verified).toMatchObject({address:mockAddress,generation:1});expect(saved.phoneReplacement).toBeUndefined();
   expect(JSON.stringify(tree!.toJSON())).toContain('교체를 다시 요청할 수 있습니다');
   await Renderer.act(async()=>{tree!.unmount();tree=Renderer.create(app);});expect(JSON.parse(mockStored).verified.generation).toBe(1);
@@ -204,7 +204,7 @@ test('W06 restores the checked address on a fresh phone without prior address me
   let tree:Renderer.ReactTestRenderer;
   try {
     await Renderer.act(async()=>{tree=Renderer.create(<WalletHome permission={async()=>true} honorExistingRental={false} rental={()=>{}} orders={()=>{}}/>);});
-    await tap(tree!,'개인 기기 찾기');await tap(tree!,'교체 후 보드 상태 확인',1);
+    await tap(tree!,'하드월렛 기기 찾기');await tap(tree!,'교체 후 보드 상태 확인',1);
     const saved=JSON.parse(mockStored);
     expect(saved.verified).toEqual({boardFingerprint:mockDevice,address:mockAddress,network:'8283',generation:2});
     expect(saved.phoneReplacement).toBeUndefined();
@@ -219,7 +219,7 @@ test.each([true,false])('W05 status resumes first-address storage only with a so
   let tree:Renderer.ReactTestRenderer;
   try {
     await Renderer.act(async()=>{tree=Renderer.create(<WalletHome permission={async()=>true} honorExistingRental={false} rental={()=>{}} orders={()=>{}}/>);});
-    await tap(tree!,'개인 기기 찾기');await tap(tree!,'등록 상태 확인',1);
+    await tap(tree!,'하드월렛 기기 찾기');await tap(tree!,'등록 상태 확인',1);
     expect(JSON.parse(mockStored).verified).toEqual(checkpoint ?
       {boardFingerprint:mockDevice,address:mockAddress,network:'8283',generation:1} : undefined);
   } finally {await Renderer.act(async()=>tree?.unmount());}
@@ -294,7 +294,7 @@ test('W04 Android resumes the same enrollment explicitly after permission denial
  let tree!:Renderer.ReactTestRenderer;
  try {
   await Renderer.act(async()=>{tree=Renderer.create(<WalletHome permission={permission} honorExistingRental={false} rental={()=>{}} orders={()=>{}}/>);});
-  await tap(tree,'개인 기기 찾기');
+  await tap(tree,'하드월렛 기기 찾기');
   expect(mockStored).toBe(original);
   expect(mockConnect).not.toHaveBeenCalled();
   expect(mockRegister).not.toHaveBeenCalled();

@@ -266,7 +266,7 @@ export const english: Record<string,string> = {
   '발급 등록서':'Enrollment document',
   '기기 식별값':'Board identity',
   '발급 문서의 서버 공개키 지문':'Board public key fingerprint on the issuance record',
-  '개인 기기 찾기':'Find personal boards',
+  '하드월렛 기기 찾기':'Find hardware wallets',
   '이름이 표시되지 않는 기기':'Unnamed board',
   '등록 상태 확인':'Check enrollment status',
   '기기에서 이 휴대전화 권한 철회':'Revoke this phone on the board',
