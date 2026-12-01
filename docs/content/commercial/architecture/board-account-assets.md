@@ -55,6 +55,8 @@ KRWC는 StableNet의 기본 코인이다. 토큰으로 보면 이름이 `WKRC`, 
 - 기록: `eth_getLogs`로 `0x…1000`의 `Transfer` 중 계정이 `from`(topic1)이거나 `to`(topic2)인 것.
 - 같은 코인을 토큰으로 한 번 더 세지 않는다. indexer-go도 기본 코인 계약의 `Transfer`를 토큰 송금에서 뺀다(`internal/features/token/transfers.go:49-56`). 앱도 `0x…1000`을 토큰 목록에서 빼고 코인으로 한 번 보인다(`SeedAccountAssets.tsx` `accountTokens`).
 
+관측한 수수료(2026-12-01, 시험망 시나리오 첫 실행): 가스 가격 47,600 gwei(`eth_gasPrice` `47600000000000` wei, 기본 수수료 20,000 gwei + 팁). 일반 KRWC 송금 21,000가스는 약 0.9996 KRWC다. holder의 0.01 KRWC 송금 한 번에 잔액이 약 1.0096 KRWC 줄었다. 이 가격에서는 송금 한 번의 수수료가 보통 금액보다 크다. 화면은 수수료를 따로 보이지 않고 "수수료로 나간 KRWC는 기록에 나오지 않는다"고만 쓴다. 그래서 보낸 거래마다 잔액과 기록의 합이 약 1 KRWC씩 벌어진다. 수수료를 보여 주는 일은 결정 대상으로 남기고 A에서는 앱 동작을 바꾸지 않는다(7장).
+
 확인 안 됨: 공개 시험망 노드(`https://api.test.stablenet.network/`)가 지금도 같은 규칙(go-stablenet `core/vm/evm.go` `AddTransferLog`)으로 동작하는지, `finalized` 태그를 받는지, `eth_getLogs`의 범위 제한이 얼마인지, 블록 간격(로컬 기록에서는 33번과 100번 블록 사이 67초, 블록당 1초)이 같은지. go-stablenet 소스는 직접 보지 않았다. 모두 시험망 시나리오(10장)가 처음 확인한다. `products/p06-stablenet-contracts/deployments/8283.json`에는 KRWC가 없다. KRWC는 배포한 계약이 아니라 체인 자체의 코인이기 때문이다.
 
 ---
@@ -147,7 +149,7 @@ Bitcoin Signet은 기존 `readPublicSignet`(`signetIndexer.ts`)으로 잔액만 
 
 | 위험 | 영향 | 대응 |
 |---|---|---|
-| 수수료가 기록에 없음 | 기록의 합과 잔액이 다르다 | 화면에 그 이유를 쓴다. 화면은 수수료를 대사하지 않는다. `eth_getTransactionReceipt`가 지갑 읽기 허용 목록(`readProfiles.ts:37`)에 없고, 넓히면 기존 코드를 바꾸기 때문이다. 시험망 시나리오가 영수증(`gasUsed × effectiveGasPrice`)으로 잔액 변화 = 들어옴 − 나감 − 가스를 확인하고, Anvil 시험이 차이가 수수료 범위인지 확인한다. 수수료 위임 거래(type 0x16)는 다른 지불자가 내므로 영수증의 지불자로 가려야 한다 |
+| 수수료가 기록에 없음 | 기록의 합과 잔액이 다르다 | 화면에 그 이유를 쓴다. 화면은 수수료를 대사하지 않는다. `eth_getTransactionReceipt`가 지갑 읽기 허용 목록(`readProfiles.ts:37`)에 없고, 넓히면 기존 코드를 바꾸기 때문이다. 시험망 시나리오가 영수증(`gasUsed × effectiveGasPrice`)으로 잔액 변화 = 들어옴 − 나감 − 가스를 확인하고, Anvil 시험이 차이가 수수료 범위인지 확인한다. 수수료 위임 거래(type 0x16)는 다른 지불자가 내므로 영수증의 지불자로 가려야 한다. 시험망 가격(47,600 gwei)에서는 송금 한 번에 약 1 KRWC라 차이가 눈에 띈다. 수수료 표시는 다음 결정 대상이다 |
 | 공개 노드의 조회 제한 | 오래된 기록까지 여러 번 눌러야 한다 | 범위 줄이기와 이어 읽기. B에서 서버 색인 |
 | 노드가 기록을 빠뜨림 | 기록이 적게 보인다 | 노드를 믿는다. 앱은 받은 로그가 요청과 맞는지만 확인한다. 시험망 시나리오의 `cast` 대조도 같은 노드에 묻으므로 다른 노드나 탐색기와 비교해야 노드 누락까지 잡는다 |
 | 내부 송금 | 계약 안의 KRWC 이동도 로그로 보인다(StableNet). Base의 내부 ETH 이동은 보이지 않는다 | 화면 문구 |
@@ -205,13 +207,16 @@ B는 A의 한계(공개 노드의 범위 제한, 휴대전화마다 반복 조�
 | 1. 노드 확인 | P02, 체인 | 체인 ID 8283, 0번 블록 해시가 앱에 고정한 값과 같다. 다르면 아무것도 보내지 않고 멈춘다 | 스크립트가 `cast chain-id`로 확인한 뒤 보낸다. 시험이 모듈과 `cast block 0`을 비교한다 |
 | 2. holder 잔액 읽기 | P02, 체인 | 모듈의 KRWC 잔액(확정 블록, 최신 블록)이 같은 블록의 `cast balance --block`과 같고, `0x…1000`의 `balanceOf`와도 같다 | `testnet.smoke.ts` 둘째 시험 |
 | 3. holder → peer 송금 | 체인 | 0.01 KRWC(기본값)가 간다. holder가 가스를 낸다 | 스크립트가 holder 키로 `cast send`, 영수증 `status` 1 |
-| 4. peer → holder 일부 반송 | 체인 | 0.005 KRWC가 돌아온다. peer가 가스를 낸다 | 스크립트가 peer 키로 `cast send` |
-| 5. 기록 읽기 | P02, 체인 | 모듈의 기록에 3이 "나감 0.01 KRWC, 상대 peer", 4가 "들어옴 0.005 KRWC, 상대 peer"로 있다 | 시험이 거래 해시로 두 줄을 찾는다 |
-| 6. 기록과 독립 조회 | P02, 체인 | 모듈의 첫 쪽 기록이 같은 블록 범위에서 `cast rpc eth_getLogs`로 찾은 `0x…1000` `Transfer`(보낸 것, 받은 것)와 같은 집합이다 | `testnet.smoke.ts` 셋째 시험 |
-| 7. 가스를 포함한 대사 | P02, 체인 | 송금 전 블록부터 반송 블록까지 holder 잔액 변화(`cast balance` 두 번) = 기록의 들어옴 − 나감 − holder가 보낸 거래의 가스(`cast receipt`의 `gasUsed × effectiveGasPrice`) | `testnet.smoke.ts` 넷째 시험. 수수료 위임 거래(type 0x16)가 섞이면 실패로 알린다 |
-| 8. 기본 실행에서 제외 | — | `make test`는 시험망 시험을 실행하지 않는다. 플래그 없이 실행하면 스크립트와 설정이 거절한다 | 스크립트 종료 코드 2, Jest 설정 로드 오류 |
+| 4. peer 가스 충전 | 체인 | peer 잔액이 반송액 + 가스 한도 × 최대 수수료 × 1.2보다 적으면 holder가 모자란 만큼 보낸다. 보내기 전에 holder가 1·4단계와 그 가스를 모두 낼 수 있는지 확인한다 | 스크립트가 `eth_gasPrice`, 기본 수수료, 팁, `cast estimate`로 계산 |
+| 5. peer → holder 일부 반송 | 체인 | 0.005 KRWC가 돌아온다. peer가 가스를 낸다 | 스크립트가 peer 키로 `cast send` |
+| 6. 기록 읽기 | P02, 체인 | 모듈의 기록에 3이 "나감 0.01 KRWC, 상대 peer", 4가 "나감, 상대 peer", 5가 "들어옴 0.005 KRWC, 상대 peer"로 있다. 앞선 실행에서 보낸 3도 있어야 한다 | 시험이 거래 해시로 찾는다 |
+| 7. 기록과 독립 조회 | P02, 체인 | 모듈의 첫 쪽 기록이 같은 블록 범위에서 `cast rpc eth_getLogs`로 찾은 `0x…1000` `Transfer`(보낸 것, 받은 것)와 같은 집합이다 | `testnet.smoke.ts` 셋째 시험 |
+| 8. 가스를 포함한 대사 | P02, 체인 | 이번 실행의 시작 블록부터 끝 블록까지 holder 잔액 변화(스크립트가 시작과 끝에 바로 읽은 `cast balance`. 공개 노드가 오래된 상태를 지울 수 있어서다) = 기록의 들어옴 − 나감 − holder가 보낸 거래의 가스(`cast receipt`의 `gasUsed × effectiveGasPrice`) | `testnet.smoke.ts` 넷째 시험. 수수료 위임 거래(type 0x16)가 섞이면 실패로 알린다 |
+| 9. 기본 실행에서 제외 | — | `make test`는 시험망 시험을 실행하지 않는다. 플래그 없이 실행하면 스크립트와 설정이 거절한다 | 스크립트 종료 코드 2, Jest 설정 로드 오류 |
 
-실행: 소유자가 승인한 뒤 `make -C products/p02-user-app test-account-assets-testnet`(선택: `RPC=…`, `AMOUNT=<wei>`). holder 잔액이 송금액 + 1 KRWC보다 적으면 보내지 않고 수도꼭지 안내를 낸다. 키스토어 암호는 키체인에서 이 사용자만 읽을 수 있는 임시 파일로 꺼내 `cast --password-file`에 넘기고, 끝나면 지운다(`products/p06-stablenet-contracts/script/testnet-forge.sh`와 같은 방법). 시험은 노드에 시험 순간의 상태를 묻는다. 그 사이 수도꼭지나 다른 사람이 holder에 보내면 7의 범위에 그 기록도 들어가며, 그것도 기록과 잔액이 맞아야 통과한다.
+실행: 소유자가 승인한 뒤 `make -C products/p02-user-app test-account-assets-testnet`(선택: `RPC=…`, `AMOUNT=<wei>`). holder 잔액이 이번 실행에 필요한 금액(남은 송금, 충전, 그 가스)보다 적으면 아무것도 보내지 않고 수도꼭지 안내를 낸다. cast가 실패하면 그 메시지와 함께 멈춘다.
+
+이어 하기: 이미 체인에 있는 단계는 다시 보내지 않는다. 3단계와 5단계는 `0x…1000`의 `Transfer` 로그(holder→peer 송금액, peer→holder 반송액, 최근 200,000블록)에서 찾거나 `NU54_SMOKE_SEND_TX`로 받는다. 4단계는 peer 잔액만 보고 정한다. 모든 단계가 이미 있으면 검증만 하고 잔액 대사(8)는 건너뛴다고 알린다. `NU54_SMOKE_FRESH=1`이면 새 회차를 보낸다. 2026-12-01 첫 실행은 3단계만 성공했다(holder 2,000 → 1,998.9904 KRWC, peer 0.01 KRWC). peer가 5단계 가스(약 1 KRWC)를 낼 수 없어 `gas required exceeds allowance`로 멈췄다. 다음 실행은 그 3단계를 찾아 쓰고 4·5단계만 보낸다. 키스토어 암호는 키체인에서 이 사용자만 읽을 수 있는 임시 파일로 꺼내 `cast --password-file`에 넘기고, 끝나면 지운다(`products/p06-stablenet-contracts/script/testnet-forge.sh`와 같은 방법). 시험은 노드에 시험 순간의 상태를 묻는다. 그 사이 수도꼭지나 다른 사람이 holder에 보내면 8의 범위에 그 기록도 들어가며, 그것도 기록과 잔액이 맞아야 통과한다.
 
 ### 검증 방법
 
@@ -221,6 +226,6 @@ B는 A의 한계(공개 노드의 범위 제한, 휴대전화마다 반복 조�
 | 화면 | `test/seedAccountAssetsUi.test.tsx` (기본) | 누르기 전에는 읽지 않음, KRWC 잔액과 기록, 확정 전 표시, 입금할 수 없는 계정의 돈 경고, Base 안내, 오류·꺼진 네트워크·Bitcoin 서버·네이티브 없음, 이어 읽기, 주소를 다시 보이지 않음 | 실제 기기의 네이티브 모듈과 화면 그림 |
 | Anvil 통합 | `make test` 안의 `test/account-assets/anvil.jest.config.cjs` | 체인 ID 8283의 실제 EVM에서 NativeCoinAdapter 대역(`0x…1000`: 송금 때 `Transfer` 로그, `balanceOf`는 기본 코인 잔액)과 2자리 토큰의 들어옴/나감, 8블록 넘는 범위를 거절하는 노드, 확정 전에서 확정으로, 블록 해시 대조, `balanceOf(0x…1000)` = `eth_getBalance`, 잔액과 기록의 차이가 수수료 범위 | 대역은 계약이 로그를 쓰지만 go-stablenet은 노드가 쓴다. Anvil의 일반 송금은 로그가 없다. 재편은 일으키지 않는다 |
 | 에뮬레이터 걸음 | 소유자가 실행(지금은 미룸) | 새 구역이 화면에 들어가는지, 누를 때만 읽는지 | 시뮬레이션의 네이티브 대역이 `eth_getLogs`를 받는지 확인 안 됨. 받지 않으면 연결 실패 문구가 보인다 |
-| 시험망 시나리오 | `make -C products/p02-user-app test-account-assets-testnet` (승인 뒤) | 위 시나리오 1~7. 앱의 조회 결과를 같은 노드에 대한 `cast`의 독립 조회와 비교하고, 가스까지 넣어 잔액 변화를 대사한다 | `cast`도 같은 노드에 묻으므로 노드 자체가 기록을 빠뜨리면 못 잡는다. 탐색기(`https://explorer.stablenet.network/`)나 다른 노드와 한 번 더 비교해야 한다. 보드 서명, BLE, 실제 화면은 다루지 않는다 |
+| 시험망 시나리오 | `make -C products/p02-user-app test-account-assets-testnet` (승인 뒤) | 위 시나리오 1~8. 앱의 조회 결과를 같은 노드에 대한 `cast`의 독립 조회와 비교하고, 가스까지 넣어 잔액 변화를 대사한다 | `cast`도 같은 노드에 묻으므로 노드 자체가 기록을 빠뜨리면 못 잡는다. 탐색기(`https://explorer.stablenet.network/`)나 다른 노드와 한 번 더 비교해야 한다. 보드 서명, BLE, 실제 화면은 다루지 않는다 |
 
-통과 기준: 기본 `make test`의 세 시험이 통과하고, 시험망 시나리오 1~7이 모두 통과한다.
+통과 기준: 기본 `make test`의 세 시험이 통과하고, 시험망 시나리오 1~9가 모두 통과한다.
