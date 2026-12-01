@@ -7,7 +7,7 @@ import {BoardLife, boardLifeTitles, type BoardLifeProps} from '../src/wallet/Boa
 import {seedFailure} from '../src/wallet/BoardAccounts';
 import {readSeedChains, type SeedChainCode} from '../src/wallet/ownerWire';
 import {decodeWalletStorage, type WalletStorage} from '../src/wallet/profile';
-import {checkSeedChains, seedAddress, seedPathText, type VerifiedSeedAccount} from '../src/wallet/seedAccounts';
+import {boardSignsFrom, checkSeedChains, seedAddress, seedPathText, type VerifiedSeedAccount} from '../src/wallet/seedAccounts';
 import type {BoardWait} from '../src/wallet/boardSteps';
 import {generation, now, payer} from './fixtures/order';
 
@@ -81,13 +81,13 @@ test('chains are read from the board, and an address shows only once it was prov
   expect(text()).toContain('계정 3개 · Signet BTC');
   await press('Bitcoin Signet');
   const address = seedAddress(entry(3, 0));
-  expect(text()).toContain('Signet으로 보내세요');
+  expect(text()).toContain('이 앱은 Signet만 읽습니다');
   expect(text()).not.toContain(address);
   await press('보드 연결해 주소 확인');
   expect(session.proveSeedAccount.mock.calls).toEqual([[3, 0], [3, 1], [3, 2]]);
   expect([text().includes(address), text().includes('tb1qgadxe2kacxtw44un284vskrn6w2xgsmm7h2hfg'), message]).toEqual([true, true, '보드의 서명과 주소를 이 휴대전화에서 확인했습니다.']);
   // The board does not send from these accounts yet.
-  expect(text()).toContain('꺼낼 수 없고');
+  expect(text()).toContain('아직 입금할 수 없습니다');
   await Renderer.act(async () => { jest.advanceTimersByTime(600_000); });
   expect(text()).not.toContain(address);
 });
@@ -124,4 +124,27 @@ test('a board without a seed says so and keeps the other pages', async () => {
   expect(message).toContain('받기, 결제, 반납은 그대로 쓸 수 있습니다');
   for (const reason of ['SEED_ADDRESS', 'SEED_ACCOUNT_SIGNATURE', 'SEED_BOARD_SIGNATURE']) expect(seedFailure(new Error(reason))).toContain('보내지 마세요');
   expect(seedFailure(new Error('BOARD_REFUSED'))).toBe('보드에서 거절했습니다. 바뀐 것은 없습니다.');
+});
+
+test('only an account the board signs from is offered for deposits', async () => {
+  expect([boardSignsFrom(1, 0), boardSignsFrom(1, 1), boardSignsFrom(2, 0), boardSignsFrom(3, 0)]).toEqual([true, false, false, false]);
+  const qr = () => tree!.root.findAll(node => (node.type as unknown) === 'Image' && /QR/.test(node.props.accessibilityLabel ?? '')).map(node => node.props.accessibilityLabel);
+  const shares = () => tree!.root.findAll(node => typeof node.props.run === 'function' && /공유|복사/.test(node.props.label ?? '')).map(node => node.props.label);
+  const selectable = (address: string) => tree!.root.findAll(node => (node.type as unknown) === 'Text' && node.props.children === address).map(node => !!node.props.selectable);
+  await open();
+  await press('보드 연결해 체인 읽기');
+  await press('StableNet 테스트넷');
+  await press('보드 연결해 주소 확인');
+  // StableNet 0 is the board account of the receive screen: QR and share as before. Account 1 is proven, not offered.
+  expect([qr(), shares()]).toEqual([['StableNet 테스트넷 0번 계정 주소 QR'], ['0번 주소 공유']]);
+  expect(selectable(seedAddress(entry(1, 0)))).toEqual([true]);
+  expect(selectable(seedAddress(entry(1, 1)))).toEqual([false]);
+  expect(tree!.root.findAll(node => node.props.testID === 'seed-account-not-yet-1-1')).not.toHaveLength(0);
+  await press('체인 목록');
+  for (const label of ['Base Sepolia', 'Bitcoin Signet']) {
+    await press(label);
+    await press('보드 연결해 주소 확인');
+    expect([qr(), shares(), text().includes('아직 입금할 수 없습니다'), text().includes('받기')]).toEqual([[], [], true, false]);
+    await press('체인 목록');
+  }
 });

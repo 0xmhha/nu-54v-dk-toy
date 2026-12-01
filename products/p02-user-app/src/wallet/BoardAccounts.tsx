@@ -7,7 +7,7 @@ import {boardFailure} from './boardReturn.ts';
 import type {SeedChainCode, SeedEntry} from './ownerWire.ts';
 import {testedBoard} from './profile.ts';
 import {receiveQr} from './receivePresentation.ts';
-import {seedAccountsPerChain, seedPathText, type SeedChainState, type VerifiedSeedAccount} from './seedAccounts.ts';
+import {boardSignsFrom, seedAccountsPerChain, seedPathText, type SeedChainState, type VerifiedSeedAccount} from './seedAccounts.ts';
 
 // 체인과 계정: the accounts of the BIP-39 seed the board made (spending-wallet.md, "보드 seed와 체인별 계정"). The words
 // and the seed stay in the board; the phone picks the chains and asks for more accounts. An address is shown only
@@ -35,14 +35,13 @@ export function seedFailure(error: unknown): string {
 function chainNotes(chain: SeedChainState) {
   const notes: string[] = [];
   if (chain.code === 1) notes.push('0번은 결제와 반납에 쓰는 보드 계정이고 받기 화면의 주소와 같습니다.');
-  if (chain.code === 2) notes.push('Base Sepolia의 계정은 같은 번호의 StableNet 계정과 주소가 같습니다. 두 체인은 서명에 들어가는 체인 ID로 구분합니다. 보낼 때 네트워크를 꼭 확인하세요.');
-  if (chain.code === 3) notes.push('tb1로 시작하는 주소는 Bitcoin 시험 네트워크 모두에서 같습니다. 이 앱은 Signet의 잔액만 읽으므로 Signet으로 보내세요.');
+  if (chain.code === 2) notes.push('Base Sepolia의 계정은 같은 번호의 StableNet 계정과 주소가 같습니다. 두 체인은 서명에 들어가는 체인 ID로 구분합니다.');
+  if (chain.code === 3) notes.push('tb1로 시작하는 주소는 Bitcoin 시험 네트워크 모두에서 같습니다. 이 앱은 Signet만 읽습니다.');
   return notes;
 }
 
-/** The board signs orders and returns with StableNet account 0 only (spending-wallet.md): nothing else can leave yet. */
-const stuck = (code: SeedChainCode, index: number) => code !== 1 || index > 0;
-const stuckNote = '보드는 아직 이 계정에서 보내는 서명을 하지 않습니다. 여기로 보낸 돈은 펌웨어가 지원할 때까지 꺼낼 수 없고, 그 전에 보드를 초기화하면 되찾을 수 없습니다. 시험용 소액만 보내세요.';
+/** An account the board does not sign from (seedAccounts.ts boardSignsFrom): proven, but not offered for deposits. */
+const notYetNote = '보드가 아직 이 계정에서 보내지 못합니다. 보낸 돈을 되찾을 수 없으니 이 주소로 보내지 마세요.';
 
 export function AccountsPage(props: BoardLifeProps) {
   const board = testedBoard(props.stored);
@@ -111,16 +110,20 @@ export function AccountsPage(props: BoardLifeProps) {
   }, fail);
 
   return <>
-    <Card><Row label="네트워크" value={chain.label} /><Row label="받는 것" value={chain.coinName} /><Row label="열린 계정" value={`${chain.active}개 / ${seedAccountsPerChain}개`} /></Card>
+    <Card><Row label="네트워크" value={chain.label} /><Row label="코인" value={chain.coinName} /><Row label="열린 계정" value={`${chain.active}개 / ${seedAccountsPerChain}개`} /></Card>
     {chainNotes(chain).map(note => <Notice key={note} body={note} />)}
     {accounts.map(({index, shown}) => <Card key={index}>
       <Row label={`${index}번 계정`} value={seedPathText(chain.code, index)} />
-      {shown ? <View style={styles.account}>
-        {stuck(chain.code, index) && <Text style={styles.risk}>{stuckNote}</Text>}
-        <View style={styles.qr}><Image accessibilityLabel={`${chain.label} ${index}번 계정 주소 QR`} source={{uri: receiveQr(shown.address)}} style={styles.qrImage} /></View>
-        <Text selectable style={styles.address}>{shown.address}</Text>
-        <KitButton label={`${index}번 주소 공유`} run={() => props.copy(shown.address)} variant="secondary" disabled={props.busy} />
-      </View> : <Text style={type.small}>주소를 확인하지 않았습니다. 보드를 연결해 확인하면 10분 동안 보여 줍니다.</Text>}
+      {!shown ? <Text style={type.small}>주소를 확인하지 않았습니다. 보드를 연결해 확인하면 10분 동안 보여 줍니다.</Text>
+        : boardSignsFrom(chain.code, index) ? <View style={styles.account}>
+          <View style={styles.qr}><Image accessibilityLabel={`${chain.label} ${index}번 계정 주소 QR`} source={{uri: receiveQr(shown.address)}} style={styles.qrImage} /></View>
+          <Text selectable style={styles.address}>{shown.address}</Text>
+          <KitButton label={`${index}번 주소 공유`} run={() => props.copy(shown.address)} variant="secondary" disabled={props.busy} />
+        </View> : <View style={styles.account} testID={`seed-account-not-yet-${chain.code}-${index}`}>
+          <Text style={styles.risk}>아직 입금할 수 없습니다</Text>
+          <Text style={type.small}>{notYetNote}</Text>
+          <Text selectable={false} style={styles.address}>{shown.address}</Text>
+        </View>}
     </Card>)}
     {accounts.some(account => !account.shown) && <Chooser props={props} label="보드 연결해 주소 확인" run={prove} />}
     {next < seedAccountsPerChain

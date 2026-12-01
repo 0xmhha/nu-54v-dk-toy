@@ -20,6 +20,14 @@ export const seedChains: Record<SeedChainCode, SeedChain> = {
   3: {code: 3, kind: 'bitcoin', chainId: 0n, purpose: 84, coin: 1, label: 'Bitcoin Signet', coinName: 'Signet BTC'},
 };
 export const seedAccountsPerChain = 8;
+
+/**
+ * The accounts the board signs from, by chain: the number of indices from 0. Only these are offered for deposits
+ * (owner decision 2026-12-01). Today the board signs orders and returns with StableNet account 0 alone
+ * (spending-wallet.md); widen this table when the firmware signs for more.
+ */
+const signedFrom: Record<SeedChainCode, number> = {1: 1, 2: 0, 3: 0};
+export const boardSignsFrom = (code: SeedChainCode, index: number) => index < signedFrom[code];
 export const isSeedChain = (code: number): code is SeedChainCode => code === 1 || code === 2 || code === 3;
 const hardened = 0x80000000;
 
