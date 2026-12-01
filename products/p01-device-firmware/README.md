@@ -280,7 +280,7 @@ the recovery overlay and the other wallet chains are refused.
 ```sh
 export NU54_SIGNING_KEY=/secure/release.pem
 export NU54_INSTALL_AUTHORITY_HEX=$(python3 scripts/enroll_board.py authority-pin /secure/enrollment-authority.pub)
-P01_BUILD_DIR=/tmp/p01-spending python3 scripts/fw.py build --release --spending --pristine --security-counter=1
+P01_BUILD_DIR=/tmp/p01-spending python3 scripts/fw.py build --release --spending --pristine --approtect --security-counter=1
 ```
 
 **First enrollment.** Write a policy with `payer_role` 1, `payer_generation` 1, `revision` 1, the
@@ -440,6 +440,15 @@ directory without its generated configuration, and any image that holds a secure
 lies outside the installed layout, whatever the files beside it say. Its flash layout differs from the installed boards, so it
 is never an update for them. Nobody has run it on a board.
 
+**PIN.** Waits after wrong PINs: none for four, then 60 s, 5 min, 15 min, 1 h and 1 h. The tenth wrong PIN in
+a row locks the PIN for good on a board with a return address (a board without one keeps waiting). A locked
+board refuses every PIN action; it still signs the return to the stored address on SW1 alone, and once that
+return was signed the button reset needs no PIN. The phone reads the lock as PIN wait `0x7fffffff`
+(`0x7ffffffe` after the return). Op `0x8a` changes the PIN: SW1, the old PIN, then the new one twice; all
+four digits the same or a run up or down (0000, 1234, 9876) is refused. The entry ends 20 s after the last
+press and 90 s after its start at the latest. The shipping image is built with `--approtect` and
+`--security-counter=N`.
+
 **Reset.** The owner resets in the app (SW1 and PIN) or with the buttons: SW2 and SW3 for 5 seconds, the
 PIN, then SW1 long within 10 seconds. Every reset reports success only after the key store confirmed
 that the wallet key is gone; otherwise the lamp shows a failure and the next start tries again. The
@@ -479,7 +488,8 @@ largest value and refuses a smaller one later. The wallet key is new, so the acc
 **Lamp.** The four LEDs are the board's display. The exact patterns per situation are in
 [`app/led-patterns.json`](app/led-patterns.json) (`situations`). A press shows 0.6 seconds of light before
 the PIN starts. A signed order or return blinks slowly for 30 seconds. SW2, a wrong PIN and any refusal
-after the button are three short flashes, and the PIN wait is five very short ones.
+after the button are three short flashes, and the PIN wait is five very short ones. In the PIN entry SW2
+(start again) is one short and one 0.3 s flash, unlike SW3 (one 0.5 s flash); the PIN lock is three 1 s flashes.
 
 ### Reclaim archived payment receipts
 
