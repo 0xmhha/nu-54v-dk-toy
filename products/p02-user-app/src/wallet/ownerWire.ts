@@ -140,3 +140,82 @@ export function readAccountProof(payload: Uint8Array, challenge: Uint8Array): {a
   if (recoverSigner(accountProofDigest(account, challenge), payload.subarray(21, 86)) !== account) throw new Error('ACCOUNT_PROOF');
   return {account, signature: bytesToHex(payload.subarray(21, 86), false)};
 }
+
+/**
+ * Accounts of the board's own BIP-39 seed (firmware nu54_spending.h and nu54_spend_accounts.h, spending-wallet-wire.md
+ * 13). A board of earlier firmware, or one registered before it, ends the session on any of these.
+ */
+export const seedChainsOperation = 0x82, seedAccountAddOperation = 0x83, seedAccountsOperation = 0x84, seedAccountProofOperation = 0x85;
+/** Chain codes of the firmware: 1 StableNet test network, 2 Base Sepolia, 3 Bitcoin test network. */
+export type SeedChainCode = 1 | 2 | 3;
+/** What the board says of one chain. The app checks it against its own table (seedAccounts.ts) before using it. */
+export type SeedChainInfo = {
+  code: number; kind: number; chainId: bigint; purpose: number; coin: number; account: number; active: number; most: number;
+};
+/** One account: chain code, index, compressed secp256k1 key, and the 20 bytes its address is made of. */
+export type SeedEntry = {code: number; index: number; publicKey: Uint8Array; hash: Uint8Array};
+export const seedEntrySize = 58;
+const seedChainInfoSize = 24;
+
+function readEntry(bytes: Uint8Array): SeedEntry {
+  if (bytes.length !== seedEntrySize) throw new Error('SEED_ENTRY');
+  return {code: bytes[0], index: Number(bytesToBig(bytes.subarray(1, 5))), publicKey: bytes.slice(5, 38), hash: bytes.slice(38, 58)};
+}
+
+/** 0x82: op, count, then per chain code, kind, chainId(8), purpose(4), coin(4), account(4), active(1), most(1). */
+export function readSeedChains(payload: Uint8Array): SeedChainInfo[] {
+  const count = payload[1];
+  if (payload[0] !== seedChainsOperation || !count || payload.length !== 2 + count * seedChainInfoSize) throw new Error('SEED_CHAINS');
+  const chains = Array.from({length: count}, (_, i) => {
+    const at = payload.subarray(2 + i * seedChainInfoSize, 2 + (i + 1) * seedChainInfoSize);
+    const word = (offset: number) => Number(bytesToBig(at.subarray(offset, offset + 4)));
+    return {code: at[0], kind: at[1], chainId: bytesToBig(at.subarray(2, 10)), purpose: word(10), coin: word(14), account: word(18),
+      active: at[22], most: at[23]};
+  });
+  if (chains.some((chain, i) => chain.active > chain.most || (i && chain.code <= chains[i - 1].code))) throw new Error('SEED_CHAINS');
+  return chains;
+}
+
+/** 0x83: op, chain code, index(4). The board waits for SW1 unless the account is active already. */
+export function seedAccountAdd(code: SeedChainCode, index: number): Uint8Array {
+  if (!Number.isInteger(index) || index < 0 || index > 7) throw new Error('SEED_INDEX');
+  return concat(Uint8Array.of(seedAccountAddOperation, code), bigToBytes(BigInt(index), 4));
+}
+
+/** The reply of 0x83: the new entry, or `refused` for SW2 (one zero byte). */
+export function readSeedAccountAdded(payload: Uint8Array, code: SeedChainCode, index: number): SeedEntry | 'refused' {
+  if (payload.length === 1 && payload[0] === 0) return 'refused';
+  if (payload.length !== 1 + seedEntrySize || payload[0] !== seedAccountAddOperation) throw new Error('SEED_ADD_REPLY');
+  const entry = readEntry(payload.subarray(1));
+  if (entry.code !== code || entry.index !== index) throw new Error('SEED_ADD_REPLY');
+  return entry;
+}
+
+/** 0x84: op, n, entries in chain code order and index order. Each chain's indices start at 0 and leave no gap. */
+export function readSeedAccounts(payload: Uint8Array): SeedEntry[] {
+  const count = payload[1];
+  if (payload[0] !== seedAccountsOperation || payload.length !== 2 + count * seedEntrySize) throw new Error('SEED_ACCOUNTS');
+  const entries = Array.from({length: count}, (_, i) => readEntry(payload.subarray(2 + i * seedEntrySize, 2 + (i + 1) * seedEntrySize)));
+  entries.forEach((entry, i) => {
+    const before = entries[i - 1];
+    const next = before && before.code === entry.code ? before.index + 1 : 0;
+    if ((before && entry.code < before.code) || entry.index !== next) throw new Error('SEED_ACCOUNTS');
+  });
+  return entries;
+}
+
+/** 0x85: op, chain code, index(4), challenge(32). */
+export function seedAccountProofRequest(code: SeedChainCode, index: number, challenge: Uint8Array): Uint8Array {
+  if (challenge.length !== 32 || !challenge.some(Boolean)) throw new Error('ACCOUNT_CHALLENGE');
+  const request = seedAccountAdd(code, index);
+  request[0] = seedAccountProofOperation;
+  return concat(request, challenge);
+}
+
+/** The reply of 0x85: op, entry, the account key's signature (65), the board identity's signature (64). */
+export function readSeedAccountProof(payload: Uint8Array, code: SeedChainCode, index: number) {
+  if (payload.length !== 1 + seedEntrySize + 65 + 64 || payload[0] !== seedAccountProofOperation) throw new Error('SEED_PROOF');
+  const entry = readEntry(payload.subarray(1, 1 + seedEntrySize));
+  if (entry.code !== code || entry.index !== index) throw new Error('SEED_PROOF');
+  return {entry, signature: payload.slice(1 + seedEntrySize, 1 + seedEntrySize + 65), identity: payload.slice(1 + seedEntrySize + 65)};
+}

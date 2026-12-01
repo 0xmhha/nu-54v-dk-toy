@@ -6,7 +6,7 @@
 export type BoardButton = 'SW1' | 'SW2' | 'SW3' | 'SW4' | 'SW1+SW2';
 export type BoardStepId = 'window' | 'display' | 'approve' | 'pin' | 'recovery' | 'recoveryproof' | 'hold' |
   'update' | 'confirm' | 'working' | 'locate' | 'done' | 'failed';
-export type BoardFlowId = 'register' | 'sign' | 'order' | 'address' | 'return' | 'send' | 'reset' | 'replace' | 'backup' | 'install' | 'update' | 'locate' | 'erase';
+export type BoardFlowId = 'register' | 'sign' | 'order' | 'address' | 'return' | 'send' | 'reset' | 'replace' | 'backup' | 'install' | 'update' | 'locate' | 'erase' | 'account';
 
 export type BoardStep = {label: string; do: string; buttons: [BoardButton, string][]; led?: string; app: string; pending?: string};
 export type BoardWait = {flow: BoardFlowId; step: BoardStepId; /** Replaces the step's own note. */ note?: string};
@@ -62,6 +62,8 @@ export const boardFlows: Record<BoardFlowId, {label: string; steps: BoardStepId[
   update: {label: '펌웨어 적용', steps: ['update', 'working', 'done']},
   locate: {label: '기기 찾기', steps: ['locate']},
   erase: {label: '개인 슬롯 삭제', steps: ['confirm', 'working', 'done']},
+  // Opening an account of the board's seed moves no money: SW1 alone, no PIN (owner decision 2026-12-01).
+  account: {label: '계정 추가', steps: ['approve', 'done']},
 };
 
 /** Position of the step in its flow, or undefined for an outcome outside the sequence. */

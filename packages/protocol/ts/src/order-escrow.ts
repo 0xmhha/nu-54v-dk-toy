@@ -223,13 +223,22 @@ export function orderBuyerActions(status: OrderEscrowStatus, now: number): Order
 
 /** Account address proof (board op 0x79): the app checks it before it shows a deposit address. */
 export function accountProofDigest(account: string, challenge: Uint8Array): Uint8Array {
+  return accountProofDigestOn(BigInt(q.pilotChain), account, challenge);
+}
+
+/**
+ * The same proof on any EVM chain (board op 0x85): the domain's chainId is `chainId`. For StableNet it is the value
+ * 0x79 signs (firmware nu54_account_preimage_on).
+ */
+export function accountProofDigestOn(chainId: bigint, account: string, challenge: Uint8Array): Uint8Array {
   if (challenge.length !== 32 || !challenge.some(Boolean)) throw new Error("ACCOUNT_CHALLENGE");
+  if (chainId < 1n || chainId >= 1n << 64n) throw new Error("ACCOUNT_CHAIN");
   const domain = keccak_256(
     concat(
       text("EIP712Domain(string name,string version,uint256 chainId)"),
       text("NU54 Wallet Account"),
       text("1"),
-      bigToBytes(BigInt(q.pilotChain), 32)
+      bigToBytes(chainId, 32)
     )
   );
   return keccak_256(

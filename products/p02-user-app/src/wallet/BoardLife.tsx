@@ -28,6 +28,7 @@ import {normalizeEvmAddress, readEvmReceiveBalance} from './evmTransfer.ts';
 import type {OwnerSession} from './ownerSession.ts';
 import {pinIsLocked, type SpendingStatus} from './ownerWire.ts';
 import {SendPage} from './SendPage.tsx';
+import {AccountsPage} from './BoardAccounts.tsx';
 import {testedBoard, withoutBoardAccount, type WalletStorage} from './profile.ts';
 import {readProfiles, walletReadRpc} from './readProfiles.ts';
 import {networkRows, serverFor} from './networks.ts';
@@ -38,7 +39,7 @@ import {readToken, sameStore, shownUnits, storeOf, storeToken, tokensOf, unknown
 // Setting up, filling, returning and resetting a spending board. WalletHome owns the board link,
 // the protected profile and the busy state; these pages only run one step at a time over them.
 
-export type BoardLifeScreen = 'setup' | 'return-address' | 'deposit' | 'send' | 'return' | 'reset' | 'operator-reset' | 'pin';
+export type BoardLifeScreen = 'setup' | 'return-address' | 'deposit' | 'send' | 'return' | 'reset' | 'operator-reset' | 'pin' | 'accounts';
 export type BoardLifeProps = {
   screen: BoardLifeScreen; stored: WalletStorage; native: NativeWallet | null | undefined; hasEnrollment: boolean; registered?: boolean; spending?: SpendingStatus;
   found: {address: string; name: string}[]; busy: boolean;
@@ -842,7 +843,7 @@ function PinPage(props: BoardLifeProps) {
 const remainingTime = (seconds: number) => seconds >= 60 ? `${Math.floor(seconds / 60)}분 ${seconds % 60}초` : `${seconds}초`;
 
 export const boardLifeTitles: Record<BoardLifeScreen, string> = {
-  setup: '보드 설정', 'return-address': '반납받을 주소', deposit: '받기', send: '보내기', return: '반납', reset: '공장 초기화', 'operator-reset': '운영자 초기화', pin: 'PIN 바꾸기',
+  setup: '보드 설정', 'return-address': '반납받을 주소', deposit: '받기', send: '보내기', return: '반납', reset: '공장 초기화', 'operator-reset': '운영자 초기화', pin: 'PIN 바꾸기', accounts: '체인과 계정',
 };
 
 /** Read when these pages open, and again on request. `undefined` while it is read, without one, or when it cannot be read. */
@@ -880,7 +881,7 @@ export function BoardLife(given: BoardLifeProps) {
   // Every session of these pages takes its turn with the open-order question (boardTurn.ts).
   const withBoard: BoardLifeProps['withBoard'] = (handle, run) => boardTurn(() => claimBoardSessions(sessions, () => given.withBoard(handle, run)));
   const props = {...given, ...useStore(given.store), withBoard, sessions};
-  const Page = {setup: SetupPage, 'return-address': ReturnAddressPage, deposit: DepositPage, send: SendPage, return: ReturnPage, reset: ResetPage, 'operator-reset': OperatorResetPage, pin: PinPage}[props.screen];
+  const Page = {setup: SetupPage, 'return-address': ReturnAddressPage, deposit: DepositPage, send: SendPage, return: ReturnPage, reset: ResetPage, 'operator-reset': OperatorResetPage, pin: PinPage, accounts: AccountsPage}[props.screen];
   return <View style={styles.page} testID={'board-life-' + props.screen}>
     <BoardClockNotice key={props.screen} place="wallet" host={'board-' + props.screen} />
     <Page {...props} />

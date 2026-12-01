@@ -10,6 +10,7 @@ import {
   accountProofDigest, payerEnrollChallenge, validPayerEnrollment, validWalletReturn, walletReturnDigest, orderBoardRequest, orderBuyerActions, orderBuyerDigest, orderLock, orderMerchantDigest,
   signOrderBuyerAction, validOrderEscrowStatus, verifyOrderLock, type OrderEscrowStatus,
 } from "../src/order-escrow.ts";
+import { accountProofDigestOn } from "../src/order-escrow.ts";
 
 const vectors = (name: string) => Object.fromEntries(
   readFileSync(new URL(`../../v2/testdata/${name}`, import.meta.url), "utf8").trim().split("\n").map((l) => l.split("=")),
@@ -51,6 +52,16 @@ test("account proof digest matches the board", () => {
   // Pinned against products/p01-device-firmware/test/test_order.c.
   assert.equal(bytesToHex(accountProofDigest(payer, hexToBytes("11".repeat(32))), false), "6ac8be6e20f7c3971e894cfd18e30676ef1032d039b624d7a244cf7742b490c8");
   assert.throws(() => accountProofDigest(payer, new Uint8Array(32)), /ACCOUNT_CHALLENGE/);
+});
+
+test("account proof digest on another EVM chain matches the board", () => {
+  // Pinned against products/p01-device-firmware/test/test_spending_hd.c --vectors (Base Sepolia index 0).
+  const account = "0xf278cf59f82edcf871d630f28ecc8056f25c1cdb";
+  const challenge = hexToBytes("4142434445464748494a4b4c4d4e4f505152535455565758595a5b5c5d5e5f60");
+  assert.equal(bytesToHex(accountProofDigestOn(84532n, account, challenge), false), "677c86fd74139e44c5c8f25e8ed1522143ff1a19dbf5f75c2611227573446ac8");
+  const once = hexToBytes("11".repeat(32));
+  assert.deepEqual(accountProofDigestOn(8283n, payer, once), accountProofDigest(payer, once));
+  assert.throws(() => accountProofDigestOn(0n, account, challenge), /ACCOUNT_CHAIN/);
 });
 
 const locked: OrderEscrowStatus = {

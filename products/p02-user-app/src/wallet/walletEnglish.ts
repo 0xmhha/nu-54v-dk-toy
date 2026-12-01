@@ -11,6 +11,8 @@ export const english: Record<string,string> = {
   "보드 설정 이어서 하기":"Continue board setup",
   "입금":"Deposit",
   "보드 계정의 주소와 QR을 봅니다":"Shows the board account's address and QR",
+  "체인과 계정":"Chains and accounts",
+  "보드가 만든 체인별 계정을 열고 주소를 확인합니다":"Opens the board's accounts per chain and checks their addresses",
   "반납":"Return",
   "남은 돈을 원래 지갑으로 보내고 초기화합니다":"Sends the rest to your original wallet and resets",
   "공장 초기화":"Factory reset",
