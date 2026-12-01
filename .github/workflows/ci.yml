@@ -325,23 +325,51 @@ jobs:
             --output "$RUNNER_TEMP/bundletool.jar"
           python3 scripts/verify_ci_inputs.py --file bundletool "$RUNNER_TEMP/bundletool.jar"
           echo "BUNDLETOOL_JAR=$RUNNER_TEMP/bundletool.jar" >> "$GITHUB_ENV"
+      - name: Wait longer before Gradle gives up on a repository
+        # Gradle 9.4.1 retries a request that got 408, 429 or a 5xx, but by default only 3 times with 1 s and
+        # 2 s between them, and then disables the repository for the rest of the build. Maven Central answered
+        # 429 for longer than that (runs 46388101702 and 46573840612). Six tries, 4 s doubling, wait up to
+        # about 2 minutes per request. The release test copies this file into the Gradle home it owns.
+        run: |
+          mkdir -p "$HOME/.gradle"
+          {
+            echo "systemProp.org.gradle.internal.repository.max.tentatives=6"
+            echo "systemProp.org.gradle.internal.repository.initial.backoff=4000"
+          } >> "$HOME/.gradle/gradle.properties"
       - name: Fetch Gradle plugins ahead of the build
         # The plugin portal now and then fails to serve a settings plugin, which ended the job in its first minute.
-        # This only fills Gradle's cache: the build below still decides whether the job passes.
+        # This only fills Gradle's cache: the build below still decides whether the job passes. Since the cache
+        # was kept between runs (PR #71) no first try failed in 30 jobs, so one more try is enough.
         run: |
           cd "products/${{ matrix.product == 'p02' && 'p02-user-app' || 'p04-merchant-kiosk' }}/android"
           refresh=""
-          for attempt in 1 2 3 4; do
+          for attempt in 1 2; do
             if ./gradlew --no-daemon $refresh help > "$RUNNER_TEMP/gradle-plugins.log" 2>&1; then break; fi
             # Say why, and make the next try ask the repositories again: on 2026-11-28 a first try failed
-            # after 21 s and the three plain tries after it ended within 4 s each, too fast to have asked.
+            # after 21 s and the plain tries after it ended within 4 s each, too fast to have asked.
             grep -A 8 -m 1 "What went wrong" "$RUNNER_TEMP/gradle-plugins.log" || tail -n 20 "$RUNNER_TEMP/gradle-plugins.log"
             refresh="--refresh-dependencies"
             sleep 30
           done
-      - run: bash scripts/android/test_release.sh ${{ matrix.product }}
+      - name: Test release signing (once more after a repository refused requests)
+        # The test builds in a Gradle home of its own that reads the cached downloads but asks Maven Central
+        # for the rest, so a rate limit there can still end it. Only such a failure is tried again, once,
+        # after a pause; any other failure ends the job at once.
         env:
+          PRODUCT: ${{ matrix.product }}
           NU54_ANDROID_EVIDENCE_DIR: ${{ runner.temp }}/android-evidence
+        run: |
+          set -o pipefail
+          log="$RUNNER_TEMP/android-release-test.log"
+          transient="Received status code (408|429|5[0-9][0-9]) from server|Could not (GET|HEAD) '[^']+'\.$"
+          for attempt in 1 2; do
+            status=0
+            bash scripts/android/test_release.sh "$PRODUCT" 2>&1 | tee "$log" || status=$?
+            if [ "$status" -eq 0 ]; then exit 0; fi
+            if [ "$attempt" -eq 2 ] || ! grep -qE "$transient" "$log"; then exit "$status"; fi
+            echo "::warning::A repository refused or dropped a request; testing $PRODUCT once more in 2 minutes"
+            sleep 120
+          done
       - name: Upload Android graph and signature evidence
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
