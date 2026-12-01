@@ -1,0 +1,55 @@
+{
+ "source": "indexer-go (github.com/0xmhha/stable-platform, Apache-2.0) x/stablenet/testdata/live_vectors.json: a local go-stablenet network (Gstable v1.1.0, commit 740526d, chain id 8283). Blocks 0, 33 and 100 as recorded (four fields kept); logs are the receipt logs of block 33 (a type-2 value transfer and a type-0x16 fee-delegated one), unchanged.",
+ "blocks": {
+  "0": {
+   "number": "0x0",
+   "hash": "0x868514d7eb0b84b4721ae987bdb140df3daf0fc214dbdb23afbe6e162c9f6cf3",
+   "parentHash": "0x0000000000000000000000000000000000000000000000000000000000000000",
+   "timestamp": "0x0"
+  },
+  "33": {
+   "number": "0x21",
+   "hash": "0x8895f3b6da67c4130d75d01f5ae0b42e57983cd08b8b13d078c4536ac4f650fe",
+   "parentHash": "0xa37593d0a2a97caf8074ae732f4101338fb18e2ad0ca7c91f0df82effb1622d3",
+   "timestamp": "0x6ac0fe3c"
+  },
+  "100": {
+   "number": "0x64",
+   "hash": "0xbbc51af5cd925afea62df1c00992c7434fcfae9ea4ad3aed46bc1d1a09d57383",
+   "parentHash": "0x5077ccecdba60d411f57291e3e3d5373f78fe44c9deecf78442a221fba2592cc",
+   "timestamp": "0x6ac0fe7f"
+  }
+ },
+ "logs": [
+  {
+   "address": "0x0000000000000000000000000000000000001000",
+   "topics": [
+    "0xddf252ad1be2c89b69c2b068fc378daa952ba7f163c4a11628f55a4df523b3ef",
+    "0x000000000000000000000000a3f8a358ce1bd6109aafb1045db035170e8b1581",
+    "0x00000000000000000000000000000000000000000000000000000000000abcde"
+   ],
+   "data": "0x00000000000000000000000000000000000000000000000000000000000003ed",
+   "blockNumber": "0x21",
+   "blockHash": "0x8895f3b6da67c4130d75d01f5ae0b42e57983cd08b8b13d078c4536ac4f650fe",
+   "transactionHash": "0x5dfc721e8445d200584c9a60e4e9ced6807868b2c733ce3d448cca0aafde3411",
+   "transactionIndex": "0x0",
+   "logIndex": "0x0",
+   "removed": false
+  },
+  {
+   "address": "0x0000000000000000000000000000000000001000",
+   "topics": [
+    "0xddf252ad1be2c89b69c2b068fc378daa952ba7f163c4a11628f55a4df523b3ef",
+    "0x000000000000000000000000a3f8a358ce1bd6109aafb1045db035170e8b1581",
+    "0x00000000000000000000000000000000000000000000000000000000000abcde"
+   ],
+   "data": "0x00000000000000000000000000000000000000000000000000000000000007d5",
+   "blockNumber": "0x21",
+   "blockHash": "0x8895f3b6da67c4130d75d01f5ae0b42e57983cd08b8b13d078c4536ac4f650fe",
+   "transactionHash": "0xd63d9119486f35bc30dbd02dd3439aae3c8d9bf4ae60511e02ba47660005d638",
+   "transactionIndex": "0x1",
+   "logIndex": "0x1",
+   "removed": false
+  }
+ ]
+}
