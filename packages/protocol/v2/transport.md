@@ -33,7 +33,9 @@ Share the journal's trusted-time watermark across live links and reconnects. A b
 
 The owner sends `clock` to a board whose clock stood still without power, so the board accepts it however far its expiry lies ahead of the board's time. The lower bound holds as for every request: the expiry must be later than the board's latest possible time. A phone whose clock is more than 90 seconds behind that time is therefore cut off without an answer, like any sender of an expired request. Only the board's spending profile takes the command; every other receiver closes the link.
 
-The request body is `0x81` and the sender's time in whole seconds since the epoch as eight big-endian bytes, nine bytes in all. With `time` for that value and `expires` for the request's expiry, the board requires `time < expires ≤ time + 95`, and a nonzero `time`. Any other length, operation byte or expiry closes the link without an answer. The owner sets `expires = time + 90`. Because a request can only carry a time shortly before its own end, a captured request can never set a later time than it was made for.
+In this section the board *ends the session* when it drops the TLS state of the link and keeps the Bluetooth connection; the last part of the section says what the owner's side sees of it.
+
+The request body is `0x81` and the sender's time in whole seconds since the epoch as eight big-endian bytes, nine bytes in all. With `time` for that value and `expires` for the request's expiry, the board requires `time < expires ≤ time + 95`, and a nonzero `time`. On any other length, operation byte or expiry the board ends the session without an answer. The owner sets `expires = time + 90`. Because a request can only carry a time shortly before its own end, a captured request can never set a later time than it was made for.
 
 The answer is a `reply` with the request's ID and expiry and a body of 30 bytes: `0x81`, a result (1), the board's earliest possible time (8), its latest possible time (8), the end of the operator's grant (8), and the number of times the owner's time opened a later day under this grant (4, stops at its maximum). The times are the board's at the moment it answers.
 
@@ -45,7 +47,7 @@ The answer is a `reply` with the request's ID and expiry and a body of 30 bytes:
 | 4 | The request came later in its session than the board's build allows (`CONFIG_NU54_CLOCK_SESSION_SECONDS`, 15 s by default, counted from the first byte of the TLS session). | unchanged |
 | 5 | Press the button: the move is more than the owner's phone may make by itself since the board's last start (`CONFIG_NU54_CLOCK_FREE_SECONDS`, one day by default, all `clock` requests together). The board now waits for SW1. | unchanged until SW1 |
 
-Results 2 to 5 are answers, not errors: the link stays open, and after 1 to 4 the next request is taken as usual. After 5 the board waits for SW1 for as long as the request runs by its own word (`expires - time` seconds from its arrival) and closes the link on any message that arrives meanwhile, on SW2, and at the end of the wait. SW1 makes the board take the request as of its arrival: it adds the seconds it has run since to `time`. Nothing is sent to the owner at that moment. Sending the same body again in a new session answers 2 while the request has not ended, because the board is then at that time or past it; in the same session, later than the limit, it answers 4.
+Results 2 to 5 are answers, not errors: the link stays open, and after 1 to 4 the next request is taken as usual. After 5 the board waits for SW1 for as long as the request runs by its own word (`expires - time` seconds from its arrival) and ends the session on any message that arrives meanwhile, on SW2, and at the end of the wait. SW1 makes the board take the request as of its arrival: it adds the seconds it has run since to `time`. Nothing is sent to the owner at that moment. Sending the same body again in a new session answers 2 while the request has not ended, because the board is then at that time or past it; in the same session, later than the limit, it answers 4.
 
 After result 1 the board's latest possible time may be earlier than before. The board then starts its journal anew at that time, as its spending profile does with every session, so the next frame is not taken for a clock that ran backwards.
 
@@ -62,10 +64,10 @@ The owner's side must not:
 
 - send a time it read before the session opened;
 - send `clock` again later in the session, after another request, or while the board waits for any button (an order, a return, a reset, a registration, or the wait of result 5);
-- send it during a registration or the recovery window, or to a board without an owner: the link closes without an answer;
+- send it during a registration or the recovery window, or to a board without an owner: the board ends the session without an answer;
 - take the board's times or the day count of the answer for a clock of its own, or decide anything by them beyond the check of result 2 above.
 
-What the owner's side can observe. The board's firmware ends a session by dropping its TLS state. It keeps the Bluetooth connection, sends no TLS alert and no other byte, and a connection without a session stays up. Where this section says that the board closes the link, the owner's side therefore sees nothing at that moment. It sees it later, in one of two ways: its next Bluetooth write is answered with an error, because the bytes of a TLS record start no session; or no reply comes. So the owner's side:
+What the owner's side can observe. The board's firmware ends a session by dropping its TLS state. It keeps the Bluetooth connection, sends no TLS alert and no other byte, and a connection without a session stays up. Where this section says that the board ends the session, the owner's side therefore sees nothing at that moment. It sees it later, in one of two ways: its next Bluetooth write is answered with an error, because the bytes of a TLS record start no session; or no reply comes. So the owner's side:
 
 - gives a `clock` request a few seconds to be answered and takes silence for no answer; it then opens a new session and goes on without the command;
 - waits out the whole request after result 5 before it asks again, because SW1, SW2 and the end of the wait look the same from outside, and a write to find out would end the wait;
