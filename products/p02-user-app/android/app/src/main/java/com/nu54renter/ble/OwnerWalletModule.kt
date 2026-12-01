@@ -223,7 +223,7 @@ class OwnerWalletModule(context: ReactApplicationContext) : NativeOwnerWalletSpe
                 require(uri.scheme == "https" && uri.host != null && uri.userInfo == null && uri.fragment == null)
                 val request = JSONObject(packet)
                 val method = request.getString("method")
-                val evm = setOf("eth_chainId", "eth_getBalance", "eth_getBlockByNumber", "eth_getTransactionReceipt", "eth_sendRawTransaction", "nu54_walletRegistry", "nu54_walletQuote", "nu54_marketBoardGrant", "nu54_walletLogin","eth_call", "nu54_walletRevokeAllowance","nu54_walletExternalSpend","nu54_walletDappAllowance","nu54_walletConnectPeer")
+                val evm = setOf("eth_chainId", "eth_getBalance", "eth_getBlockByNumber", "eth_getLogs", "eth_getTransactionReceipt", "eth_sendRawTransaction", "nu54_walletRegistry", "nu54_walletQuote", "nu54_marketBoardGrant", "nu54_walletLogin","eth_call", "nu54_walletRevokeAllowance","nu54_walletExternalSpend","nu54_walletDappAllowance","nu54_walletConnectPeer")
                 val localChains = setOf("nu54_bip48Policy", "nu54_bip48Prepare", "nu54_bitcoinReplacementStatus", "nu54_submitBitcoinReplacement", "nu54_walletTime", "nu54_prepareWalletTransfer", "getblockhash", "getblockchaininfo", "getrawtransaction", "testmempoolaccept", "listunspent", "getaddressinfo", "sendrawtransaction",
                     "getGenesisHash", "getSignatureStatuses", "isBlockhashValid", "getBalance", "getBlockHeight", "sendTransaction",
                     "server_info", "tx", "ledger_current", "account_info", "ledger", "submit")

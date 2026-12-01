@@ -1,6 +1,7 @@
 import React, {useEffect, useState} from 'react';
 import {Image, StyleSheet, Text, View} from 'react-native';
 import {Card, KitButton, Row} from '../ui/kit.tsx';
+import {AccountAssets} from './SeedAccountAssets.tsx';
 import {color, font, type} from '../ui/theme.ts';
 import {Chooser, Notice, type BoardLifeProps} from './BoardLife.tsx';
 import {boardFailure} from './boardReturn.ts';
@@ -124,6 +125,7 @@ export function AccountsPage(props: BoardLifeProps) {
           <Text style={type.small}>{notYetNote}</Text>
           <Text selectable={false} style={styles.address}>{shown.address}</Text>
         </View>}
+      {shown && <AccountAssets props={props} account={shown} />}
     </Card>)}
     {accounts.some(account => !account.shown) && <Chooser props={props} label="보드 연결해 주소 확인" run={prove} />}
     {next < seedAccountsPerChain

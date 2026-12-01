@@ -264,7 +264,7 @@ static const NSUInteger walletProfileLimit = 32768;
   NSURLComponents *url=[NSURLComponents componentsWithString:endpoint];
   NSData *body=[packet dataUsingEncoding:NSUTF8StringEncoding];
   NSDictionary *command=body.length && body.length<=6144 ? [NSJSONSerialization JSONObjectWithData:body options:0 error:nullptr] : nil;
-  NSSet *allowed=[NSSet setWithArray:@[@"eth_chainId", @"eth_getBalance",@"eth_getBlockByNumber",@"eth_getTransactionReceipt",@"eth_sendRawTransaction",@"nu54_walletRegistry",@"nu54_walletQuote",@"nu54_marketBoardGrant",@"nu54_walletLogin",@"eth_call",@"nu54_walletRevokeAllowance",@"nu54_walletExternalSpend",@"nu54_walletDappAllowance",@"nu54_walletConnectPeer"]];
+  NSSet *allowed=[NSSet setWithArray:@[@"eth_chainId", @"eth_getBalance",@"eth_getBlockByNumber",@"eth_getLogs",@"eth_getTransactionReceipt",@"eth_sendRawTransaction",@"nu54_walletRegistry",@"nu54_walletQuote",@"nu54_marketBoardGrant",@"nu54_walletLogin",@"eth_call",@"nu54_walletRevokeAllowance",@"nu54_walletExternalSpend",@"nu54_walletDappAllowance",@"nu54_walletConnectPeer"]];
   NSSet *laboratory=[NSSet setWithArray:@[@"nu54_bip48Policy", @"nu54_bip48Prepare", @"nu54_bitcoinReplacementStatus", @"nu54_submitBitcoinReplacement", @"nu54_walletTime", @"nu54_prepareWalletTransfer", @"getblockhash",@"getblockchaininfo",@"getrawtransaction",@"testmempoolaccept", @"listunspent", @"getaddressinfo",@"sendrawtransaction",
     @"getGenesisHash",@"getSignatureStatuses",@"isBlockhashValid", @"getBalance",@"getBlockHeight",@"sendTransaction",
     @"server_info",@"tx",@"ledger_current", @"account_info", @"ledger",@"submit"]];
