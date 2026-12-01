@@ -19,6 +19,8 @@ import type {PhoneReplacementCheckpoint, SigningReservation} from './profile.ts'
 import {validateRecovery, type RecoveryContext, type RecoveryTrust} from './recoveryProof.ts';
 import {readOwnerIdleLock, ownerIdleLockOperation, readOwnerLimits, ownerLimitChange, ownerLimitChangeApplied, ownerLimitInitialize, ownerFinalityReconcile, ownerFinalityReplacement, ownerFinalityEnrollment, ownerSetActivate, ownerSetCaps, ownerSetChange, ownerSetOps, readOwnerLimitSet, type OwnerLimits} from './ownerLimitsWire.ts';
 import {accountProofOperation, operatorResetOperation, OWNER_GATT, pinChangeOperation, pinIsLocked, resetNonceOperation, resetOperation, returnOperation, sendOperation, setReturnOperation, ownerBegin, ownerProof, readAccountProof, readOwnerAddress, readSpendingStatus, readStatus, spendingStatusOperation, validateChallenge, type Enrollment, type OwnerStatus, type SpendingStatus} from './ownerWire.ts';
+import {readSeedAccountAdded, readSeedAccountProof, readSeedAccounts, readSeedChains, seedAccountAdd, seedAccountProofRequest, seedAccountsOperation, seedChainsOperation, type SeedChainCode, type SeedEntry} from './ownerWire.ts';
+import {checkSeedChains, isSeedChain, verifySeedProof, type SeedChainState, type VerifiedSeedAccount} from './seedAccounts.ts';
 
 import {checkLoginSignature,readIssuedLogin} from './dapp/loginWire.ts';
 import type {DappScope} from './dapp/gate.ts';
@@ -568,6 +570,56 @@ export class OwnerSession {
     const proof=readAccountProof(reply.payload,challenge);
     if(proof.account!==account) throw new Error('ACCOUNT_PROOF');
     return proof;
+  }
+
+  /** Every seed request is this phone's, as the registered owner, at the generation the phone knows. */
+  private async seedOwner(generation:bigint) {
+    const current=await this.status();
+    const own=await this.identity();
+    if(current.state!=='active'||current.owner!==own.fingerprint||current.generation!==generation) throw new Error('PAYMENT_BOARD_BINDING');
+  }
+
+  /**
+   * The chains of the board's seed (0x82) and its accounts (0x84). A board that ends the session at once on 0x82 has no
+   * seed: its firmware is earlier, or it was registered before that firmware. BOARD_NO_SEED says so; the other board
+   * pages work as before.
+   */
+  async seedWallet(generation:bigint):Promise<{chains:SeedChainState[]; entries:SeedEntry[]}> {
+    await this.seedOwner(generation);
+    const asked=Date.now();
+    const {reply}=await this.invoke(Uint8Array.of(seedChainsOperation),ownerTtl,8).catch(error=>{
+      if(error instanceof Error&&error.message==='OWNER_DISCONNECTED'&&Date.now()-asked<3000) throw new Error('BOARD_NO_SEED');
+      throw error;
+    });
+    const chains=checkSeedChains(readSeedChains(reply.payload));
+    const entries=readSeedAccounts((await this.invoke(Uint8Array.of(seedAccountsOperation),ownerTtl,8)).reply.payload);
+    // The list and the counts are two answers of one board; they must tell the same.
+    for(const entry of entries) if(!isSeedChain(entry.code)) throw new Error('SEED_ACCOUNTS');
+    for(const chain of chains) if(entries.filter(entry=>entry.code===chain.code).length!==chain.active) throw new Error('SEED_ACCOUNTS');
+    return {chains,entries};
+  }
+
+  /**
+   * Opens the next account of a chain (0x83). SW1 alone approves it; the board asks for no PIN. An account that is
+   * active already comes back without a button. The address is proven before it is returned (proveSeedAccount).
+   */
+  async addSeedAccount(generation:bigint,code:SeedChainCode,index:number,onBoard:()=>void):Promise<VerifiedSeedAccount> {
+    await this.seedOwner(generation);
+    const added=readSeedAccountAdded(await this.spendingAction(seedAccountAdd(code,index),onBoard),code,index);
+    if(added==='refused') throw new Error('BOARD_REFUSED');
+    const proven=await this.proveSeedAccount(code,index);
+    if(proven.publicKey!==bytesToHex(added.publicKey,false)) throw new Error('SEED_ADDRESS');
+    return proven;
+  }
+
+  /**
+   * The account key and the board identity key both sign a fresh challenge (0x85). Nothing is returned that the app did
+   * not check on its own: the address from the key, both signatures, and the board key's pin from registration.
+   */
+  async proveSeedAccount(code:SeedChainCode,index:number):Promise<VerifiedSeedAccount> {
+    const challenge=concat(fromBase64(await this.native.randomBytes(16)),fromBase64(await this.native.randomBytes(16)));
+    const {reply}=await this.invoke(seedAccountProofRequest(code,index,challenge),ownerTtl,8);
+    return verifySeedProof(readSeedAccountProof(reply.payload,code,index),challenge,this.profile.boardSPKI);
   }
 
   /** Seconds the board keeps this session: device_pilot.c ends it 120 seconds after the first byte. */
