@@ -294,6 +294,13 @@ int device_recovery_pin_guarded(bool virgin, device_pin_guard guard, void *conte
 }
 int32_t device_recovery_pin_wait(void) { return 0; }
 int device_recovery_pin_erase(void) { return 0; }
+/* The lock never comes here: the PIN is right or wrong as the flow says. A PIN change takes the new PIN as it
+ * takes the old one. */
+int device_recovery_pin_mark_returned(void) { return 0; }
+int device_recovery_pin_replace(device_pin_guard guard, void *context)
+{
+	return guard && !guard(context, false, 0) ? -1 : device_recovery_pin(false);
+}
 /* The buttons of the owner's own factory reset (device_pilot_button_reset). SW2 with SW3 and the PIN are the
  * `factory` command; the long press of SW1 that confirms the reset is given once, when that command asks for it. */
 static bool long_press_waits;

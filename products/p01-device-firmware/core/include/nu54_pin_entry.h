@@ -20,6 +20,11 @@
 #define NU54_PIN_LEN 4
 /* Leaves the kiosk's 60 s limit-change wait room for the approve button after the PIN. */
 #define NU54_PIN_ENTRY_MS 45000u
+/* The spending wallet (decision 2026-12-01) measures the time from the last press: a slow hand
+ * keeps going as long as it keeps pressing, and a board left alone gives up soon. The whole entry
+ * still ends at a cap. Its session ends the entry earlier when the request expires. */
+#define NU54_PIN_PRESS_MS 20000u
+#define NU54_PIN_PACED_MS 90000u
 
 typedef enum {
 	NU54_PIN_TAP,
@@ -39,14 +44,21 @@ typedef struct {
 	int current; /* taps on the digit being entered */
 	uint32_t started_ms;
 	int active;
+	uint32_t last_ms;  /* the last press, or the start */
+	uint32_t press_ms; /* 0: no limit between presses */
+	uint32_t total_ms;
 } nu54_pin_entry_t;
 
+/* An entry that ends NU54_PIN_ENTRY_MS after its start. */
 void nu54_pin_entry_start(nu54_pin_entry_t *e, uint32_t now_ms);
+/* An entry that ends press_ms after the last press (or the start), and total_ms after the start
+ * at the latest. */
+void nu54_pin_entry_start_paced(nu54_pin_entry_t *e, uint32_t now_ms, uint32_t press_ms, uint32_t total_ms);
 
 /* One button event. On DONE `out` gets the PIN and the entry ends (and is wiped). */
 nu54_pin_result_t nu54_pin_entry_event(nu54_pin_entry_t *e, nu54_pin_event_t ev, uint32_t now_ms, char out[NU54_PIN_LEN + 1]);
 
-/* TIMEOUT once the entry has run longer than NU54_PIN_ENTRY_MS (the entry ends), else ENTERING. */
+/* TIMEOUT once the entry has run past its limits (the entry ends), else ENTERING. */
 nu54_pin_result_t nu54_pin_entry_poll(nu54_pin_entry_t *e, uint32_t now_ms);
 
 /* The entry as the phone app shows it (pin.entry, N28): the kept digits, the digit being entered,

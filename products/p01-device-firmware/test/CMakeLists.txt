@@ -347,6 +347,18 @@ target_include_directories(test_recovery_pin_guard PRIVATE fakes-owner-idle ../a
 target_compile_options(test_recovery_pin_guard PRIVATE -Wall -Wextra -Werror)
 add_test(NAME recovery_pin_guard COMMAND test_recovery_pin_guard)
 
+# The spending wallet's PIN rules (decision 2026-12-01): the lock after ten, weak PINs, the time per press.
+add_executable(test_pin_lock test_pin_lock.c ../core/src/nu54_pin_attempt.c ../core/src/nu54_pin_entry.c)
+target_include_directories(test_pin_lock PRIVATE ../core/include)
+target_compile_options(test_pin_lock PRIVATE -Wall -Wextra -Werror)
+add_test(NAME pin_lock COMMAND test_pin_lock)
+
+add_executable(test_pin_buttons test_pin_buttons.c ../app/src/device_recovery_pin.c
+    ../core/src/nu54_pin_entry.c ../core/src/nu54_pin_attempt.c)
+target_include_directories(test_pin_buttons PRIVATE fakes-owner-idle ../app/src ../core/include ../../../packages/protocol/c/include)
+target_compile_options(test_pin_buttons PRIVATE -Wall -Wextra -Werror)
+add_test(NAME pin_buttons COMMAND test_pin_buttons)
+
 add_executable(test_owner_idle test_owner_idle.c)
 target_include_directories(test_owner_idle PRIVATE ../core/include)
 target_compile_options(test_owner_idle PRIVATE -Wall -Wextra -Werror)

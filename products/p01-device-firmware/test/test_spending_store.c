@@ -216,6 +216,8 @@ int64_t k_uptime_get(void) { return uptime; }
 void status_led_pin(status_pin_t what) { if (what == STATUS_PIN_START) ++started; }
 void status_led_pin_end(void) {}
 void status_led_locked(void) { ++locked_shown; }
+static unsigned lock_shown;
+void status_led_pin_locked(void) { ++lock_shown; }
 int board_button_wait(board_button_event_t *out, int32_t timeout_ms)
 {
 	(void)timeout_ms;
@@ -717,6 +719,226 @@ static void test_orders_of_an_earlier_start(void)
 	device_order_start();
 }
 
+
+/* ---- the PIN lock of the spending wallet (decision 2026-12-01) ---- */
+
+/* Lets a PIN wait run out; a lock does not run out. */
+static void wait_out(void)
+{
+	int32_t wait = device_recovery_pin_wait();
+	assert(wait >= 0);
+	if (!DEVICE_PIN_IS_LOCKED(wait)) uptime += (int64_t)wait * 1000;
+}
+
+static uint8_t stored_failures(void)
+{
+	struct item *record = item(0x5472);
+	assert(record && record->size == 33);
+	return record->data[32];
+}
+
+/* The waits before the tenth wrong PIN stay as they were; the tenth locks for good. */
+static void test_ten_wrong_pins_lock(void)
+{
+	uint8_t before[20];
+	const int32_t waits[9] = {0, 0, 0, 0, 60, 300, 900, 3600, 3600};
+	memset(&flash, 0, sizeof(flash));
+	use_wallet(before);
+	for (int i = 0; i < 9; ++i) {
+		wait_out();
+		assert(enter("0000", false) && stored_failures() == i + 1);
+		const int32_t wait = device_recovery_pin_wait();
+		assert(!DEVICE_PIN_IS_LOCKED(wait) && wait >= waits[i] && wait <= waits[i] + 1);
+	}
+	wait_out();
+	unsigned shown = lock_shown;
+	assert(enter("0000", false) && stored_failures() == NU54_PIN_LOCK_FAILURES);
+	assert(device_recovery_pin_wait() == DEVICE_PIN_LOCKED && lock_shown == shown + 1);
+
+	/* Even the right PIN is not entered any more: no entry starts, the count stays. */
+	unsigned begun = started;
+	uptime += INT64_C(86400000) * 400;
+	assert(enter("1234", false) && started == begun && lock_shown == shown + 2);
+	assert(stored_failures() == NU54_PIN_LOCK_FAILURES && device_recovery_pin_wait() == DEVICE_PIN_LOCKED);
+	assert(device_recovery_pin_replace(NULL, NULL)); /* no PIN change either */
+
+	/* A restart does not open it. The wallet and its return address stay. */
+	uint8_t home[20];
+	assert(!boot() && device_recovery_pin_wait() == DEVICE_PIN_LOCKED);
+	assert(enter("1234", false) && started == begun);
+	assert(!memcmp(device_spending_address(), before, 20) && device_spending_return_address(home) && home[0] == 9);
+
+	/* A reset ends the lock with the rest. */
+	assert(!device_spending_erase() && !boot());
+	assert(!item(0x5472) && !item(0x5473) && device_recovery_pin_wait() == 0);
+}
+
+/* A right PIN after nine wrong ones starts the count over. */
+static void test_right_pin_before_the_lock_starts_over(void)
+{
+	uint8_t before[20];
+	memset(&flash, 0, sizeof(flash));
+	use_wallet(before);
+	for (int i = 0; i < 9; ++i) {
+		wait_out();
+		assert(enter("0000", false));
+	}
+	wait_out();
+	assert(!enter("1234", false) && stored_failures() == 0 && device_recovery_pin_wait() == 0);
+	for (int i = 0; i < 9; ++i) {
+		wait_out();
+		assert(enter("0000", false));
+	}
+	assert(!DEVICE_PIN_IS_LOCKED(device_recovery_pin_wait()));
+}
+
+/* The tenth attempt through a power cut at its write: the count is written before the comparison,
+ * so the cut leaves nine failures and no comparison, or ten and the lock. A right PIN cut after the
+ * count landed counts as a failure too; it locks, as any attempt the power cut short would. */
+static void test_lock_survives_power_loss(void)
+{
+	unsigned locked = 0, unlocked = 0;
+	for (int right = 0; right < 2; ++right) {
+		for (int after = 0; after < 2; ++after) {
+			for (int step = 0;; ++step) {
+				uint8_t before[20];
+				memset(&flash, 0, sizeof(flash));
+				use_wallet(before);
+				for (int i = 0; i < 9; ++i) {
+					wait_out();
+					assert(enter("0000", false));
+				}
+				wait_out();
+				power_after = after;
+				writes_left = step;
+				volatile bool finished = false;
+				volatile int result = 0;
+				if (!setjmp(power)) {
+					result = enter(right ? "1234" : "0000", false);
+					finished = true;
+				}
+				writes_left = -1;
+				assert(!boot());
+				const int32_t wait = device_recovery_pin_wait();
+				if (finished) {
+					assert(right ? !result && wait == 0 : result && wait == DEVICE_PIN_LOCKED);
+					break;
+				}
+				if (stored_failures() == 0) {
+					assert(right && after && wait == 0); /* the match was written before the power went */
+				} else if (stored_failures() == 9) {
+					assert(!after && !DEVICE_PIN_IS_LOCKED(wait)); /* the count did not land: nothing was compared */
+					++unlocked;
+				} else {
+					assert(stored_failures() == NU54_PIN_LOCK_FAILURES && wait == DEVICE_PIN_LOCKED);
+					++locked;
+				}
+				assert(step < 4);
+			}
+		}
+	}
+	assert(locked && unlocked);
+	printf("tenth PIN cut: %u locked, %u not counted\n", locked, unlocked);
+}
+
+/* Without a return address a lock would leave the balance nowhere to go: such a board keeps the
+ * hour-long waits, also past ten. */
+static void test_no_lock_without_a_return_address(void)
+{
+	const uint8_t owner[32] = {4};
+	uint8_t address[20];
+	memset(&flash, 0, sizeof(flash));
+	assert(!boot());
+	register_owner(owner, address);
+	assert(!enter("1357", true));
+	for (int i = 0; i < 12; ++i) {
+		wait_out();
+		assert(enter("0000", false));
+	}
+	const int32_t wait = device_recovery_pin_wait();
+	assert(stored_failures() == 12 && wait >= 3600 && wait <= 3601);
+	assert(device_recovery_pin_mark_returned()); /* not locked */
+	wait_out();
+	assert(!enter("1357", false) && stored_failures() == 0);
+}
+
+/* After the locked board signed the return, the button reset may go without the PIN. */
+static void test_return_of_a_locked_board(void)
+{
+	uint8_t before[20];
+	memset(&flash, 0, sizeof(flash));
+	use_wallet(before);
+	assert(device_recovery_pin_mark_returned() && !item(0x5473)); /* not locked yet */
+	for (int i = 0; i < 10; ++i) {
+		wait_out();
+		assert(enter("0000", false));
+	}
+	assert(device_recovery_pin_wait() == DEVICE_PIN_LOCKED);
+	for (int after = 0; after < 2; ++after) {
+		power_after = after;
+		writes_left = 0;
+		if (!setjmp(power)) (void)device_recovery_pin_mark_returned();
+		writes_left = -1;
+		assert(!boot());
+		assert(device_recovery_pin_wait() == (after ? DEVICE_PIN_LOCKED_RETURNED : DEVICE_PIN_LOCKED));
+	}
+	assert(!device_recovery_pin_mark_returned() && !device_recovery_pin_mark_returned());
+	assert(!boot() && device_recovery_pin_wait() == DEVICE_PIN_LOCKED_RETURNED);
+	assert(enter("1234", false)); /* still no PIN */
+	assert(!device_spending_erase() && !boot() && !item(0x5473) && device_recovery_pin_wait() == 0);
+}
+
+static int replace(const char *pin)
+{
+	taps = pin;
+	digit = tapped = 0;
+	return device_recovery_pin_replace(NULL, NULL);
+}
+
+/* The PIN change: the old PIN in the same action, then a new one that is not weak, twice. */
+static void test_pin_change(void)
+{
+	uint8_t before[20];
+	memset(&flash, 0, sizeof(flash));
+	use_wallet(before);
+	assert(!enter("1234", false) && !replace("2580"));
+	assert(enter("1234", false) && !enter("2580", false));
+	static const char *const weak[] = {"0000", "7777", "0123", "6789", "9876", "3210"};
+	for (size_t i = 0; i < sizeof(weak) / sizeof(weak[0]); ++i) {
+		assert(!enter("2580", false) && replace(weak[i]));
+		assert(!enter("2580", false)); /* the old one stays */
+	}
+	/* Only right after the old PIN matched: a wrong one leaves the count above 0. */
+	assert(enter("1111", false) && replace("1470"));
+	assert(!enter("2580", false));
+
+	/* A power cut at the write leaves the old PIN or the new one. */
+	unsigned olds = 0, news = 0;
+	for (int after = 0; after < 2; ++after) {
+		for (int step = 0;; ++step) {
+			assert(!enter("2580", false));
+			power_after = after;
+			writes_left = step;
+			volatile bool finished = false;
+			if (!setjmp(power)) {
+				assert(!replace("1470"));
+				finished = true;
+			}
+			writes_left = -1;
+			assert(!boot());
+			if (!enter("1470", false)) {
+				++news;
+				assert(!enter("1470", false) && !replace("2580")); /* back to the old one for the next round */
+			} else {
+				++olds;
+			}
+			if (finished) break;
+			assert(step < 4);
+		}
+	}
+	assert(olds && news);
+}
+
 int main(void)
 {
 	assert(device_spending_enroll() && !device_spending_address()); /* nothing before the stored state was read */
@@ -733,6 +955,12 @@ int main(void)
 	test_open_orders_hold_a_reset_back();
 	test_orders_of_an_earlier_start();
 	test_reset_survives_power_loss_everywhere();
+	test_ten_wrong_pins_lock();
+	test_right_pin_before_the_lock_starts_over();
+	test_lock_survives_power_loss();
+	test_no_lock_without_a_return_address();
+	test_return_of_a_locked_board();
+	test_pin_change();
 	puts("spending store ok");
 	return 0;
 }

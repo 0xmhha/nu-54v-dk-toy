@@ -548,7 +548,8 @@ static int spending_request(const nu54_v2_request *request, uint64_t now, const 
 	    (!operator_reset && (recovering ||
 	      memcmp(vault->record.owner, link.peer_identity, sizeof(vault->record.owner)))) ||
 	    next_prompt == (NU54_PILOT_PROMPT_MASK >> 1) - 1) return -1;
-	if (op != NU54_SPEND_SET_RETURN_OP && device_order_open(device_install_earliest(), k_uptime_get())) return -1;
+	if (op != NU54_SPEND_SET_RETURN_OP && op != NU54_SPEND_PIN_CHANGE_OP &&
+	    device_order_open(device_install_earliest(), k_uptime_get())) return -1;
 	if (op == NU54_SPEND_RETURN_OP && !device_spending_return_address(known)) return -1;
 	if (op == NU54_SPEND_SET_RETURN_OP && device_spending_return_address(known)) return -1;
 	if (operator_reset) {
@@ -604,8 +605,12 @@ static int spending_button(uint32_t prompt, bool approved)
 		nu54_v2_link_send(&link, &reply, send_frame, NULL);
 		return -1;
 	}
-	/* The operator resets a board whose PIN is forgotten, so only that action skips the PIN. */
-	int pin = spend_action.op == NU54_SPEND_OPERATOR_RESET_OP ? 0 : pilot_pin(false, prompt);
+	/* The operator resets a board whose PIN is forgotten, so that action skips the PIN. A locked
+	 * board sends what it holds to its fixed return address on SW1 alone: nobody can enter its PIN
+	 * any more, and that address was fixed with the PIN at registration. */
+	const bool locked = DEVICE_PIN_IS_LOCKED(device_recovery_pin_wait());
+	int pin = spend_action.op == NU54_SPEND_OPERATOR_RESET_OP || (locked && spend_action.op == NU54_SPEND_RETURN_OP) ?
+		  0 : pilot_pin(false, prompt);
 	if (pin || prompt != (uint32_t)atomic_get(&pending_prompt) || !connection || pay_link_waiting() ||
 	    !device_install_policy() || !vault->enabled ||
 	    ((vault->record.flags & NU54_VAULT_REVOKED) && !reset_of_released(spend_action.op, vault)) ||
@@ -615,6 +620,16 @@ static int spending_button(uint32_t prompt, bool approved)
 		if (device_spending_set_return(action.address)) return -1;
 		memcpy(answer + 1, action.address, 20);
 		reply.payload_length = 21;
+		return nu54_v2_link_send(&link, &reply, send_frame, NULL);
+	}
+	if (action.op == NU54_SPEND_PIN_CHANGE_OP) {
+		/* The old PIN matched above. The new one is entered twice, under the same guard. */
+		const bool guarded = owner_idle.generation != 0;
+		k_mutex_unlock(&pilot_lock);
+		int changed = device_recovery_pin_replace(guarded ? owner_pin_live : NULL, &prompt);
+		k_mutex_lock(&pilot_lock, K_FOREVER);
+		if (changed || (guarded && !session_live(k_uptime_get()))) return -1;
+		reply.payload_length = 1;
 		return nu54_v2_link_send(&link, &reply, send_frame, NULL);
 	}
 	if (device_order_open(device_install_earliest(), k_uptime_get())) return -1;
@@ -629,6 +644,8 @@ static int spending_button(uint32_t prompt, bool approved)
 		nu54_keccak256(preimage, sizeof(preimage), digest);
 		if (device_spending_sign(digest, raw) ||
 		    nu54_sig_finish(digest, raw, account, answer + 21) != NU54_SIG_OK) return -1;
+		/* Before the phone has it: from here a locked board may be reset by its buttons alone. */
+		if (locked && device_recovery_pin_mark_returned()) return -1;
 		reply.payload_length = sizeof(answer);
 		if (nu54_v2_link_send(&link, &reply, send_frame, NULL)) return -1;
 		status_led_event(NU54_EVENT_SIGNED);
@@ -651,7 +668,9 @@ void device_pilot_button_reset(void)
 		       !pay_link_waiting() && !device_order_open(device_install_earliest(), k_uptime_get());
 	if (allowed) reset_link();
 	k_mutex_unlock(&pilot_lock);
-	if (!allowed || device_recovery_pin(false)) {
+	/* A locked board that sent its balance to the return address is reset without the PIN. Before
+	 * that return the PIN is asked for, which a locked board refuses with its lock light. */
+	if (!allowed || (device_recovery_pin_wait() != DEVICE_PIN_LOCKED_RETURNED && device_recovery_pin(false))) {
 		status_led_event(NU54_EVENT_REFUSED);
 		return;
 	}
@@ -982,6 +1001,7 @@ static int manage(nu54_v2_request *request, uint64_t now, const nu54_install_pol
 	case NU54_SPEND_RETURN_OP:
 	case NU54_SPEND_RESET_OP:
 	case NU54_SPEND_OPERATOR_RESET_OP:
+	case NU54_SPEND_PIN_CHANGE_OP:
 		return spending_request(request, now, vault);
 	case NU54_ACCOUNT_PROOF_OP: {
 		uint8_t proof[NU54_ACCOUNT_PROOF_REPLY_SIZE] = {NU54_ACCOUNT_PROOF_OP};
