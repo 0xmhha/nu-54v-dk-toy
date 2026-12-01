@@ -274,7 +274,7 @@ static int sha256(const uint8_t *data, size_t length, uint8_t *out)
 
 /* The fixed test wallet: 32 zero bytes of entropy, "abandon" x 23 "art", empty passphrase. */
 static const uint8_t test_entropy[32] = {0};
-/* StableNet and Base Sepolia index 0 and 1, Bitcoin testnet index 0 and 1, of that wallet; the
+/* StableNet and Ethereum Sepolia index 0 and 1, Bitcoin testnet index 0 and 1, of that wallet; the
  * oracle (spend_accounts_vectors.go) derives the same from the sentence on its own. */
 static const char *const evm0 = "f278cf59f82edcf871d630f28ecc8056f25c1cdb";
 static const char *const evm1 = "f785bd075874b8423d3583728a981399f31e95aa";
@@ -384,19 +384,19 @@ static void test_accounts(void)
 	assert(list[0] == 0x84 && list[1] == 1 && list[2] == NU54_SPEND_CHAIN_STABLENET);
 	assert(!memcmp(list + 2 + 38, address, 20));
 	assert(!device_spending_hd_chains(chains, 0x82) && chains[0] == 0x82 && chains[1] == 3);
-	static const uint8_t base_info[NU54_SPEND_CHAIN_INFO_SIZE] = {2, 1, 0, 0, 0, 0, 0, 1, 0x4a, 0x34, 0, 0, 0, 44,
+	static const uint8_t base_info[NU54_SPEND_CHAIN_INFO_SIZE] = {2, 1, 0, 0, 0, 0, 0, 0xaa, 0x36, 0xa7, 0, 0, 0, 44,
 								      0, 0, 0, 60, 0, 0, 0, 0, 0, 8};
 	static const uint8_t btc_info[NU54_SPEND_CHAIN_INFO_SIZE] = {3, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 84,
 								     0, 0, 0, 1, 0, 0, 0, 0, 0, 8};
 	assert(chains[2 + 22] == 1 && !memcmp(chains + 2 + 24, base_info, 24) && !memcmp(chains + 2 + 48, btc_info, 24));
 	/* Indices come in order, on known chains, up to eight. */
-	assert(device_spending_hd_check(NU54_SPEND_CHAIN_BASE_SEPOLIA, 1) == -1);
+	assert(device_spending_hd_check(NU54_SPEND_CHAIN_ETHEREUM_SEPOLIA, 1) == -1);
 	assert(device_spending_hd_check(4, 0) == -1 && device_spending_hd_check(0, 0) == -1);
 	assert(device_spending_hd_check(NU54_SPEND_CHAIN_STABLENET, 0) == 1);
-	assert(device_spending_hd_check(NU54_SPEND_CHAIN_BASE_SEPOLIA, 0) == 0);
-	assert(device_spending_hd_add(NU54_SPEND_CHAIN_BASE_SEPOLIA, 1, entry));
-	assert(!device_spending_hd_add(NU54_SPEND_CHAIN_BASE_SEPOLIA, 0, entry));
-	assert(!device_spending_hd_add(NU54_SPEND_CHAIN_BASE_SEPOLIA, 1, entry));
+	assert(device_spending_hd_check(NU54_SPEND_CHAIN_ETHEREUM_SEPOLIA, 0) == 0);
+	assert(device_spending_hd_add(NU54_SPEND_CHAIN_ETHEREUM_SEPOLIA, 1, entry));
+	assert(!device_spending_hd_add(NU54_SPEND_CHAIN_ETHEREUM_SEPOLIA, 0, entry));
+	assert(!device_spending_hd_add(NU54_SPEND_CHAIN_ETHEREUM_SEPOLIA, 1, entry));
 	assert(!device_spending_hd_add(NU54_SPEND_CHAIN_BITCOIN_TESTNET, 0, entry));
 	uint8_t raw[NU54_SPEND_ACCOUNTS_RECORD_SIZE];
 	memcpy(raw, item(ACCOUNTS_UID)->data, sizeof(raw));
@@ -413,7 +413,7 @@ static void test_accounts(void)
 	entry_of(list, 2, 1, &base1);
 	entry_of(list, 3, 0, &btc);
 	assert(stable0 && base0 && base1 && btc);
-	/* One key per index on both EVM chains: the same address on StableNet and Base Sepolia. */
+	/* One key per index on both EVM chains: the same address on StableNet and Ethereum Sepolia. */
 	assert(!memcmp(stable0 + 5, base0 + 5, 33 + 20));
 	from_hex(evm1, expected, 20);
 	assert(!memcmp(base1 + 38, expected, 20));
@@ -451,7 +451,7 @@ static void test_proofs(void)
 	memset(challenge, 0x3c, sizeof(challenge));
 	fresh_board();
 	register_owner(test_entropy, address);
-	assert(!device_spending_hd_add(NU54_SPEND_CHAIN_BASE_SEPOLIA, 0, entry));
+	assert(!device_spending_hd_add(NU54_SPEND_CHAIN_ETHEREUM_SEPOLIA, 0, entry));
 	assert(!device_spending_hd_add(NU54_SPEND_CHAIN_BITCOIN_TESTNET, 0, entry));
 	/* Only active accounts are proven. */
 	assert(device_spending_hd_prove(NU54_SPEND_CHAIN_BITCOIN_TESTNET, 1, challenge, entry, signature));
@@ -463,11 +463,11 @@ static void test_proofs(void)
 	nu54_keccak256(preimage, sizeof(preimage), digest);
 	uint8_t signer[20];
 	assert(nu54_sig_recover(digest, signature, 65, signer) == NU54_SIG_OK && !memcmp(signer, address, 20));
-	/* Base Sepolia: the same key, a proof that names chain 84532 and so differs. */
+	/* Ethereum Sepolia: the same key, a proof that names chain 11155111 and so differs. */
 	uint8_t stable_signature[65];
 	memcpy(stable_signature, signature, 65);
-	assert(!device_spending_hd_prove(NU54_SPEND_CHAIN_BASE_SEPOLIA, 0, challenge, entry, signature));
-	verify_proof(NU54_SPEND_CHAIN_BASE_SEPOLIA, 0, entry, signature, challenge);
+	assert(!device_spending_hd_prove(NU54_SPEND_CHAIN_ETHEREUM_SEPOLIA, 0, challenge, entry, signature));
+	verify_proof(NU54_SPEND_CHAIN_ETHEREUM_SEPOLIA, 0, entry, signature, challenge);
 	assert(memcmp(signature, stable_signature, 65));
 	assert(nu54_sig_recover(digest, signature, 65, signer) != NU54_SIG_OK || memcmp(signer, address, 20));
 	/* Bitcoin testnet: a signed-message proof of the P2WPKH key. */
@@ -483,7 +483,7 @@ static void test_proofs(void)
 	assert(memcmp(v1, statement, 24));
 	assert(nu54_spend_proof_statement(4, 0, challenge, entry + 5, entry + 38, signature, statement));
 	assert(!live_handles());
-	puts("ok address proofs: StableNet as 0x79, Base Sepolia, Bitcoin testnet, identity statement");
+	puts("ok address proofs: StableNet as 0x79, Ethereum Sepolia, Bitcoin testnet, identity statement");
 }
 
 static void test_reset_removes_wallet(void)

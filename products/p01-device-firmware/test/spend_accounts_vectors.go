@@ -38,7 +38,7 @@ type chain struct {
 
 var chains = map[int]chain{
 	1: {1, true, 8283, 44, 60},
-	2: {2, true, 84532, 44, 60},
+	2: {2, true, 11155111, 44, 60},
 	3: {3, false, 0, 84, 1},
 }
 
