@@ -424,7 +424,9 @@ is open.
 driver (`app/standby.conf`). The board default keeps that driver, and it leaves its receiver running, which
 keeps the high-frequency clock on between advertising events. MCUboot keeps its UART for serial recovery.
 The option cannot be combined with `--security-counter`, whose update path uses the application's UART.
-Whether the board then sleeps, and at what current, has to be measured on a board.
+Whether the board then sleeps, and at what current, has to be measured on a board. It is a measurement build: it
+needs no `--approtect`, takes no `--security-counter`, gets no release manifest (so `verify_board_release.py`
+and the install refuse it) and must never hold a real balance.
 
 **TrustZone build (not for a board yet).** `--secure-key` builds the same profile for
 `nu54v_dk/nrf54l15/cpuapp/ns`, where TF-M generates, uses and stores the wallet key in the secure side:

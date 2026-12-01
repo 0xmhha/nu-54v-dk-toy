@@ -27,6 +27,10 @@ host only. It gets no release manifest, and `flash` refuses it until the profile
 --standby builds the spending wallet without the UART driver in the application (app/standby.conf), so
 that the driver's always-on receiver does not keep the board awake while it waits. MCUboot keeps its UART
 for serial recovery. The effect on the current is not measured yet.
+The shipping spending wallet is `build --release --spending --approtect --security-counter=N`: without both
+the spending build is refused. --standby and --secure-key builds are never shipped and take neither.
+A --standby build is a measurement image: it gets no release manifest, so verify_board_release.py has
+nothing to accept. Keep no real balance on a standby board.
 Signed builds record the verified bootloader and application outputs in release-manifest.json.
 --official requires --approtect, a monotonic security counter, a pinned signing key, and a clean source tree.
 
@@ -298,6 +302,12 @@ def build(pristine: bool, rental: bool, release: bool, approtect: bool, official
     if standby and (not spending or counter is not None):
         sys.exit("--standby turns the application's UART driver off: it requires --release --spending "
                  "without --security-counter, whose update path uses that UART")
+    # The shipping spending wallet is debug-locked and rollback-protected (decision 2026-12-01). Builds that
+    # are never shipped keep their own rules: development builds without --release stay open, --standby
+    # (no counter, for current measurements) and --secure-key (not qualified on a board yet).
+    if spending and not secure_key and not standby and (not approtect or counter is None):
+        sys.exit("--release --spending is the shipping image: it requires --approtect and --security-counter=N "
+                 "(debug lock and rollback protection, dual-slot swap). --standby and --secure-key are not shipped")
     args = ["west", "build", "-b", SECURE_BOARD if secure_key else BOARD, str(APP), "-d", str(BUILD_DIR)]
     if pristine:
         args += ["-p", "always"]
@@ -392,6 +402,8 @@ def build(pristine: bool, rental: bool, release: bool, approtect: bool, official
             standby_evidence()
         if rc == 0 and secure_key:
             return secure_key_evidence(public)
+        if rc == 0 and standby:
+            return standby_measurement_image(public)
         if rc == 0:
             release_manifest(official, approtect, public, fingerprint, counter, enrollment_pin, mbedtls, mcuboot)
         return rc
@@ -407,6 +419,18 @@ def standby_evidence() -> None:
                    "CONFIG_LOG=y"} & config)
     if left:
         sys.exit("Built configuration keeps what --standby turns off: " + ", ".join(left))
+
+
+def standby_measurement_image(public: Path) -> int:
+    """A --standby build is for measuring the current, never shipped (decision 2026-12-01): it has no rollback
+    counter and may be built without the debug lock. It gets no release manifest, so verify_board_release.py
+    and the install have nothing to accept. Its signature is still checked. No real balance on such a board."""
+    app = BUILD_DIR / "app/zephyr"
+    if in_toolchain("python3", str(HERE / "verify_release_image.py"), imgtool(), str(public),
+                    str(app / "zephyr.signed.bin"), str(app / "zephyr.signed.hex")):
+        sys.exit("Built firmware signature verification failed")
+    print(f"Standby measurement image (no release manifest, no real balance): {app / 'zephyr.signed.bin'}")
+    return 0
 
 
 def memory_map(link_map: Path) -> str:
