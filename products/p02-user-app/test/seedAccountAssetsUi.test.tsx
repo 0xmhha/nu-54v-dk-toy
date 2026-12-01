@@ -38,7 +38,7 @@ let stored: WalletStorage, tree: Renderer.ReactTestRenderer | undefined, native:
 const stable = fakeNode({chainId: 8283, blocks: {0: {hash: readProfiles.stable.anchor}}, latest: 900, finalized: 897,
   logs: [transferLog(coin, faucet, first, krwc(2000n), 100, 0), transferLog(coin, first, shop, krwc(3n), 899, 1)],
   balance: key => key === first ? krwc(1997n) : key === second ? 5n : 0n});
-const baseNode = fakeNode({chainId: 84532, blocks: {0: {hash: readProfiles.base.anchor}}, latest: 50, finalized: 40, logs: [],
+const baseNode = fakeNode({chainId: 11155111, blocks: {0: {hash: readProfiles.eth.anchor}}, latest: 50, finalized: 40, logs: [],
   balance: key => key === first ? 10n ** 15n : 0n});
 const text = () => JSON.stringify(tree?.toJSON() ?? '');
 const flush = () => Renderer.act(async () => { for (let i = 0; i < 1000; i++) await Promise.resolve(); });
@@ -71,7 +71,7 @@ beforeEach(() => {
   stored = base;
   stable.calls.length = 0; baseNode.calls.length = 0;
   native = {evmRpc: jest.fn((url: string, packet: string) => url === builtInServers.stable ? stable.serve(url, packet)
-    : url === builtInServers.base ? baseNode.serve(url, packet) : Promise.reject(new Error('offline')))};
+    : url === builtInServers.eth ? baseNode.serve(url, packet) : Promise.reject(new Error('offline')))};
 });
 afterEach(async () => { await Renderer.act(async () => { tree?.unmount(); }); tree = undefined; jest.useRealTimers(); });
 
@@ -103,13 +103,13 @@ test('an account the board does not send from warns when it holds money', async 
   expect(text()).toContain('이 범위에 들어오고 나간 기록이 없습니다.');
 });
 
-test('Base Sepolia shows its ETH balance and says why ETH sends are not listed', async () => {
-  await open(2, 'Base Sepolia');
+test('Ethereum Sepolia shows its ETH balance and says why ETH sends are not listed', async () => {
+  await open(2, 'Ethereum Sepolia');
   await press('0번 잔액과 전송 기록 읽기');
-  expect(native!.evmRpc.mock.calls.every(([url]) => url === builtInServers.base)).toBe(true);
+  expect(native!.evmRpc.mock.calls.every(([url]) => url === builtInServers.eth)).toBe(true);
   expect(text()).toContain('"ETH"');
   expect(text()).toContain('0.001');
-  expect(text()).toContain('Base Sepolia의 ETH 송금은 체인에 기록이 남지 않아 여기에 나오지 않습니다');
+  expect(text()).toContain('Ethereum Sepolia의 ETH 송금은 체인에 기록이 남지 않아 여기에 나오지 않습니다');
   expect(text()).toContain('이 네트워크에 등록한 토큰이 없어 읽을 기록이 없습니다.');
   // Not a deposit page: no wording that offers it, and the money of an account the board cannot send from is called out.
   expect(text().includes('받기')).toBe(false);
@@ -124,8 +124,8 @@ test('a server that fails, a network turned off, Bitcoin through an own server a
   await Renderer.act(async () => { tree!.unmount(); });
   tree = undefined;
 
-  stored = {...base, walletRead: {selection: {id: 'stable', account: 0, hidden: false}, endpoints: {btc: 'https://bitcoin.example/'}, contacts: [], observations: [], disabled: ['base']}};
-  await open(2, 'Base Sepolia');
+  stored = {...base, walletRead: {selection: {id: 'stable', account: 0, hidden: false}, endpoints: {btc: 'https://bitcoin.example/'}, contacts: [], observations: [], disabled: ['eth']}};
+  await open(2, 'Ethereum Sepolia');
   await press('0번 잔액과 전송 기록 읽기');
   expect(text()).toContain('네트워크 설정에서 꺼 둔 네트워크입니다');
   await press('체인 목록');

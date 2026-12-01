@@ -16,7 +16,7 @@ export type SeedChain = {
 };
 export const seedChains: Record<SeedChainCode, SeedChain> = {
   1: {code: 1, kind: 'evm', chainId: 8283n, purpose: 44, coin: 60, label: 'StableNet 테스트넷', coinName: 'StableNet 시험 토큰'},
-  2: {code: 2, kind: 'evm', chainId: 84532n, purpose: 44, coin: 60, label: 'Base Sepolia', coinName: 'Sepolia ETH'},
+  2: {code: 2, kind: 'evm', chainId: 11155111n, purpose: 44, coin: 60, label: 'Ethereum Sepolia', coinName: 'Sepolia ETH'},
   3: {code: 3, kind: 'bitcoin', chainId: 0n, purpose: 84, coin: 1, label: 'Bitcoin Signet', coinName: 'Signet BTC'},
 };
 export const seedAccountsPerChain = 8;

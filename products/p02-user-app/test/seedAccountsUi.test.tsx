@@ -92,10 +92,10 @@ test('chains are read from the board, and an address shows only once it was prov
   expect(text()).not.toContain(address);
 });
 
-test('Base Sepolia says its addresses are the StableNet ones', async () => {
+test('Ethereum Sepolia says its addresses are the StableNet ones', async () => {
   await open();
   await press('보드 연결해 체인 읽기');
-  await press('Base Sepolia');
+  await press('Ethereum Sepolia');
   expect(text()).toContain('같은 번호의 StableNet 계정과 주소가 같습니다');
   await press('보드 연결해 주소 확인');
   expect(text()).toContain('0xf278cf59f82edcf871d630f28ecc8056f25c1cdb');
@@ -141,7 +141,7 @@ test('only an account the board signs from is offered for deposits', async () =>
   expect(selectable(seedAddress(entry(1, 1)))).toEqual([false]);
   expect(tree!.root.findAll(node => node.props.testID === 'seed-account-not-yet-1-1')).not.toHaveLength(0);
   await press('체인 목록');
-  for (const label of ['Base Sepolia', 'Bitcoin Signet']) {
+  for (const label of ['Ethereum Sepolia', 'Bitcoin Signet']) {
     await press(label);
     await press('보드 연결해 주소 확인');
     expect([qr(), shares(), text().includes('아직 입금할 수 없습니다'), text().includes('받기')]).toEqual([[], [], true, false]);

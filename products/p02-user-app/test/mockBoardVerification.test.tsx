@@ -41,7 +41,7 @@ const proofOf = (code: number, index: number) => vectors.proofs.find(row => row.
 const entryOf = (row: Row): SeedEntry => ({code: row.code, index: row.index, publicKey: hexToBytes(row.publicKey), hash: hexToBytes(row.hash)});
 const entryBytes = (entry: SeedEntry) => concat(Uint8Array.of(entry.code), bigToBytes(BigInt(entry.index), 4), entry.publicKey, entry.hash);
 const chainsReply = () => hexToBytes(vectors.chainsReply);
-/** 0x82 with other counts of active accounts: StableNet, Base Sepolia, Bitcoin. */
+/** 0x82 with other counts of active accounts: StableNet, Ethereum Sepolia, Bitcoin. */
 const chainsWith = (active: [number, number, number]) => {
   const reply = chainsReply();
   active.forEach((count, i) => { reply[2 + i * 24 + 22] = count; });
@@ -147,7 +147,7 @@ describe('체인과 계정 with the board seed (#84, #85)', () => {
     stableProofs();
     await open('accounts', boardSession({...correct, 0x85: [proofReply(1, 0), proofReply(1, 1)]}));
     await press('보드 연결해 체인 읽기');
-    for (const shown of ['StableNet 테스트넷', 'Base Sepolia', 'Bitcoin Signet', '계정 2개 · StableNet 시험 토큰', '계정 3개 · Signet BTC']) expect(text()).toContain(shown);
+    for (const shown of ['StableNet 테스트넷', 'Ethereum Sepolia', 'Bitcoin Signet', '계정 2개 · StableNet 시험 토큰', '계정 3개 · Signet BTC']) expect(text()).toContain(shown);
     await press('StableNet 테스트넷');
     await press('보드 연결해 주소 확인');
     expect(message).toBe('보드의 서명과 주소를 이 휴대전화에서 확인했습니다.');
@@ -160,11 +160,11 @@ describe('체인과 계정 with the board seed (#84, #85)', () => {
     expect(bytesToHex(asked[2], false)).toBe('850100000000' + proofOf(1, 0).challenge);
   });
 
-  test('S02 correct: Base Sepolia and Bitcoin accounts are proven but never offered for deposits', async () => {
+  test('S02 correct: Ethereum Sepolia and Bitcoin accounts are proven but never offered for deposits', async () => {
     challenges = [challengeOf(2, 0), challengeOf(2, 1), challengeOf(3, 0), challengeOf(3, 1), challengeOf(3, 2)];
     await open('accounts', boardSession({...correct, 0x85: [proofReply(2, 0), proofReply(2, 1), proofReply(3, 0), proofReply(3, 1), proofReply(3, 2)]}));
     await press('보드 연결해 체인 읽기');
-    await press('Base Sepolia');
+    await press('Ethereum Sepolia');
     await press('보드 연결해 주소 확인');
     expect([qrs(), shares(), text().includes('아직 입금할 수 없습니다'), text().includes(seedAddress(entryOf(rowOf(2, 0))))]).toEqual([[], [], true, true]);
     await press('체인 목록');
@@ -193,7 +193,7 @@ describe('체인과 계정 with the board seed (#84, #85)', () => {
     const entry = entryBytes(entryOf(rowOf(1, 0)));
     return failsWith({0x85: proofReply(1, 0, {entry: flip(entry, entry.length - 1)})}, 'SEED_ADDRESS');
   });
-  test('E05 0x85 with the Base Sepolia signature (other chain id) for StableNet 0: refused', () =>
+  test('E05 0x85 with the Ethereum Sepolia signature (other chain id) for StableNet 0: refused', () =>
     failsWith({0x85: proofReply(1, 0, {signature: hexToBytes(proofOf(2, 0).signature)})}, 'SEED_ACCOUNT_SIGNATURE'));
   test('E06 0x85 replayed from another challenge: refused', () =>
     failsWith({0x85: proofReply(1, 1, {entry: entryBytes(entryOf(rowOf(1, 0))), signature: hexToBytes(proofOf(1, 1).signature)})}, 'SEED_ACCOUNT_SIGNATURE'));
@@ -202,7 +202,7 @@ describe('체인과 계정 with the board seed (#84, #85)', () => {
   test('E08 0x85 one byte short: refused as an unknown reply', () =>
     failsWith({0x85: proofReply(1, 0).subarray(0, 187)}, 'SEED_PROOF'));
 
-  test('E09 0x82 with a wrong chain id for Base Sepolia: the chain table is refused', () => {
+  test('E09 0x82 with a wrong chain id for Ethereum Sepolia: the chain table is refused', () => {
     const reply = chainsReply(); reply[2 + 24 + 9] = other(reply[2 + 24 + 9]);
     return failsWith({0x82: reply}, 'SEED_CHAIN_TABLE');
   });
@@ -256,7 +256,7 @@ describe('체인과 계정 with the board seed (#84, #85)', () => {
     expect(text()).toContain('Bitcoin Signet');
     expect(message).toBe('');
     expect(tree!.root.findAll(node => node.props.variant === 'row' && typeof node.props.run === 'function').map(node => node.props.label))
-      .toEqual(['StableNet 테스트넷', 'Base Sepolia', 'Bitcoin Signet']);
+      .toEqual(['StableNet 테스트넷', 'Ethereum Sepolia', 'Bitcoin Signet']);
   });
 
   describe('0x83 add an account with SW1', () => {

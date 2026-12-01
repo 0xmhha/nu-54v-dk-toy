@@ -6,7 +6,7 @@
  * the board keeps only the count per chain and derives the keys from the seed when it needs them.
  *
  *   StableNet test network (EVM 8283)   m/44'/60'/0'/0/i   the order and return wallet is i = 0
- *   Base Sepolia (EVM 84532)            m/44'/60'/0'/0/i   same keys and addresses as StableNet
+ *   Ethereum Sepolia (EVM 11155111)     m/44'/60'/0'/0/i   same keys and addresses as StableNet
  *   Bitcoin testnet (P2WPKH, tb1...)    m/84'/1'/0'/0/i
  *
  * EVM chains share SLIP-44 coin type 60 the way common wallets do, so index i has one address on
@@ -18,7 +18,7 @@
 
 enum {
 	NU54_SPEND_CHAIN_STABLENET = 1,
-	NU54_SPEND_CHAIN_BASE_SEPOLIA = 2,
+	NU54_SPEND_CHAIN_ETHEREUM_SEPOLIA = 2,
 	NU54_SPEND_CHAIN_BITCOIN_TESTNET = 3,
 };
 enum { NU54_SPEND_KIND_EVM = 1, NU54_SPEND_KIND_BITCOIN = 2 };
