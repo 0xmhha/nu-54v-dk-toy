@@ -199,6 +199,13 @@
         "working",
         "done"
       ]
+    },
+    "account": {
+      "label": "계정 추가",
+      "steps": [
+        "approve",
+        "done"
+      ]
     }
   },
   "states": {
