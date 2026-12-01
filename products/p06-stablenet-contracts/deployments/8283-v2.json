@@ -36,6 +36,22 @@
     "test-peer-stablenet": "0xdd6ff7bef8e96896f7a64e7ec4375b4aae9bdcd4"
   },
   "contracts": {
+    "WonPool": {
+      "address": "0xfee0cc1e688f06707810915fc7f946375f5bb0f9",
+      "deployTx": "0x372e96902240a87b7b04bc59f954a96b00c3de36ec8ab16712f3ea9c7f048353",
+      "block": 26468631,
+      "gasUsed": 4790761,
+      "deployer": "deploy-stablenet",
+      "step": "DeployCharge.s.sol"
+    },
+    "FixedRateProvider": {
+      "address": "0x6930b628b2dff1181c74b8378038627a9c44d866",
+      "deployTx": "0x45c753c14f8ccd6a80b152bc9fb36fa6fd27052166d3a2046e7e5662f5294370",
+      "block": 26468632,
+      "gasUsed": 342436,
+      "deployer": "deploy-stablenet",
+      "step": "DeployCharge.s.sol"
+    },
     "GasSponsor": {
       "address": "0x5e099a8ab344630237309b17f06bc20accf580e2",
       "deployTx": "0x86055de651b190e06abc63702406925b44e61ba85d4d43a7945a88a9d056dcb9",
@@ -103,24 +119,57 @@
   },
   "sourceChain": {
     "chainId": 11155111,
-    "contracts": {},
-    "status": "not deployed: 5a failed twice on Ethereum Sepolia (see runbook notes)"
-  },
-  "notDeployed": [
-    "WonPool",
-    "FixedRateProvider",
-    "ChargeDeposit (Ethereum Sepolia)"
-  ],
-  "gasByAccount": {
-    "deploy-stablenet": {
-      "transactions": 8,
-      "gasUsed": 19532734
+    "network": "Ethereum Sepolia",
+    "contracts": {
+      "ChargeDeposit": {
+        "address": "0x5987011531b99084b1ff099be55fc53833bf704b",
+        "deployTx": "0xd827b7d65365d274d25ced7698e464d64726b2868d38345f39556cbc23e92b49",
+        "block": 12251274,
+        "gasUsed": 39012508,
+        "deployer": "deploy-base",
+        "step": "DeployCharge.s.sol"
+      },
+      "TestUSDC3009": {
+        "address": "0x406c5df7d2470ff148e457fabeb083bc401ec7c0",
+        "deployTx": "0x0250b73fa4d852c0cfb667961306a9ab3c5a8d567bf8e2ac6ac879fb2c409d8d",
+        "block": 12251264,
+        "gasUsed": 9122145,
+        "deployer": "deploy-base",
+        "step": "DeployTestTokens.s.sol"
+      },
+      "TestToken3009 tUSDT": {
+        "address": "0x5b03ae0c763a81a52e68a56f55e63edd563488c0",
+        "deployTx": "0x66744052f5d3cab2a1ea7bf318736a5ea57cb05b35ee3d0eceb7c448023d134f",
+        "block": 12251266,
+        "gasUsed": 5427314,
+        "deployer": "deploy-base",
+        "step": "DeployTestTokens.s.sol"
+      },
+      "TestToken3009 tKRWC": {
+        "address": "0x3d2b120a05d65384797ab628fce3913ca8d6057a",
+        "deployTx": "0xd282373a920427db1daa13548ba7e19e5fbee8c08a69c67e6852e5b8eb31f6d6",
+        "block": 12251267,
+        "gasUsed": 5427314,
+        "deployer": "deploy-base",
+        "step": "DeployTestTokens.s.sol"
+      }
     },
-    "sponsor-owner-stablenet": {
+    "note": "Sepolia charges about 1,530 gas per stored code byte (EIP-8037), which Forge 1.5.1 does not model; steps 5a and 5b ran with --gas-estimate-multiplier 800 after two failed 5a attempts"
+  },
+  "gasByAccount": {
+    "deploy-base@11155111": {
+      "transactions": 4,
+      "gasUsed": 58989281
+    },
+    "deploy-stablenet@8283": {
+      "transactions": 10,
+      "gasUsed": 24665931
+    },
+    "sponsor-owner-stablenet@8283": {
       "transactions": 6,
       "gasUsed": 691865
     },
-    "usdc-owner-stablenet": {
+    "usdc-owner-stablenet@8283": {
       "transactions": 1,
       "gasUsed": 45817
     }
