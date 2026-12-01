@@ -95,6 +95,15 @@ add_test(NAME session_vectors COMMAND test_session
   ${CMAKE_CURRENT_SOURCE_DIR}/../../../packages/protocol/v2/testdata/rfr1.vectors
   ${CMAKE_CURRENT_SOURCE_DIR}/../../../packages/protocol/v2/testdata/rfq2.vectors)
 
+# The legacy session refuses what needs a random value when the generator fails.
+add_executable(test_session_random test_session_random.c ../core/src/nu54_session.c ../core/src/nu54_session_util.c
+  ../core/src/nu54_session_channel.c ../core/src/nu54_session_setup.c ../core/src/nu54_session_pay.c
+  ../core/src/nu54_session_limit.c ../core/src/nu54_cbor.c ../core/src/nu54_rental_journal.c ../core/src/nu54_rental_freeze.c
+  ../core/src/nu54_rental_credential.c ../core/src/nu54_rental_retirement.c)
+target_link_libraries(test_session_random PRIVATE nu54_crypto OpenSSL::Crypto)
+target_compile_options(test_session_random PRIVATE -Wall -Wextra -Werror)
+add_test(NAME session_random COMMAND test_session_random)
+
 add_executable(test_rental_journal test_rental_journal.c ../core/src/nu54_rental_journal.c
   ../core/src/nu54_rental_retirement.c)
 target_link_libraries(test_rental_journal PRIVATE nu54_crypto)

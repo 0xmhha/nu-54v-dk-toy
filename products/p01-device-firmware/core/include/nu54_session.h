@@ -63,6 +63,10 @@ typedef struct {
 	int (*sign)(void *ctx, const uint8_t digest[32], uint8_t rs[64]);
 	/* Fills `out` with random bytes (TRNG on the device). */
 	void (*random)(void *ctx, uint8_t *out, size_t n);
+	/* The same, for a generator that can fail: returns 0 only when `out` was filled. Used in place
+	 * of `random` when set, and the session refuses what it was about to start when it fails. The
+	 * board sets this one; `random` stays for sources that cannot fail, such as the test vectors. */
+	int (*random_checked)(void *ctx, uint8_t *out, size_t n);
 	/* Returns zero only when the full collector nonce was generated. */
 	int (*rental_challenge_random)(void *ctx, uint8_t out[32]);
 	/* Stores the next nonce before a signature is made (payment-protocol.md 2), so a reset can

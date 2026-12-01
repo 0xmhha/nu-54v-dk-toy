@@ -178,7 +178,13 @@ static void session_open(nu54_device_t *d, const nu54_msg_t *m, nu54_out_t *out)
 		return;
 	}
 	ss_abort_pending(d);
-	d->cfg.platform.random(d->cfg.platform.ctx, d->device_nonce, 32);
+	/* No session on a nonce the generator did not make. */
+	if (ss_random(d, d->device_nonce, 32)) {
+		memset(d->device_nonce, 0, sizeof(d->device_nonce));
+		d->session_open = 0;
+		ss_error(out, sid->ptr, "NOT_PERMITTED");
+		return;
+	}
 	if (secure && ss_start_channel(d, eph->ptr, ss_field(m, 0, "kioskNonce")->ptr, device_x) != 0) {
 		ss_drop_channel(d);
 		d->session_open = 0;

@@ -182,6 +182,14 @@ int ss_rental_sign(nu54_device_t *d, nu54_rental_journal_kind_t kind, const nu54
 	return signed_ok && (!journal || rental_credential_permits(d, expiry)) ? 0 : -1;
 }
 
+int ss_random(const nu54_device_t *d, uint8_t *out, size_t n)
+{
+	if (d->cfg.platform.random_checked) return d->cfg.platform.random_checked(d->cfg.platform.ctx, out, n) ? -1 : 0;
+	if (!d->cfg.platform.random) return -1;
+	d->cfg.platform.random(d->cfg.platform.ctx, out, n);
+	return 0;
+}
+
 /* A setup that did not reach the PIN leaves nothing behind: drop the key it made. */
 void ss_abort_pending(nu54_device_t *d)
 {

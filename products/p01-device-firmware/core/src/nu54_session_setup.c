@@ -104,7 +104,12 @@ void ss_setup_confirmed(nu54_device_t *d, int approve, nu54_out_t *out)
 		return;
 	}
 	/* 31 random bytes and a zero low byte: a multiple of 256 (payment-protocol.md 2). */
-	d->cfg.platform.random(d->cfg.platform.ctx, d->pending_setup.nonce_start, 31);
+	if (ss_random(d, d->pending_setup.nonce_start, 31)) {
+		d->pending = NU54_PENDING_PIN; /* so that the key just made is dropped */
+		ss_abort_pending(d);
+		ss_setup_ack(d, out, "keygen", 0, "NOT_PERMITTED", NULL);
+		return;
+	}
 	d->pending_setup.nonce_start[31] = 0;
 	d->pending = NU54_PENDING_PIN;
 }
