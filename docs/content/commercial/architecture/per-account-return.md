@@ -4,6 +4,8 @@
 
 이 문서는 [화면 없는 결제용 하드월렛](spending-wallet.md)의 "보드 seed와 체인별 계정"과 [공통 규격 8장·13장](spending-wallet-wire.md#8-보드-설정-반납-초기화)을 잇는다. 코드에서 가져온 사실에는 `파일:줄`을 붙였다. 줄 번호는 이 문서를 쓴 시점의 `origin/main`(`f3ccdb8a`) 기준이다. 코드로 확인하지 못한 것은 "확인 안 됨"으로 적었다. 빌드와 시험은 실행하지 않았고, 크기 추정 하나(6장)만 컴파일러로 쟀다.
 
+2026-12-02 소유자 결정으로 seed의 체인 코드 2는 Base Sepolia(84532)에서 Ethereum Sepolia(11155111)로 바뀌었다. 이 문서의 체인 코드 2 설명은 그에 맞춰 고쳤다. Ethereum Sepolia에는 L1 수수료가 없으므로 그 체인의 거래는 `l1_fee_bound`가 0이어야 한다(`nu54_evm_tx.c:83`).
+
 ## 1. 배경, 목표, 하지 않는 것
 
 ### 배경
@@ -24,7 +26,7 @@
 
 ### 목표
 
-1. **모든 활성 계정에서 반납한다.** StableNet 0~7번, Base Sepolia(84532) 0~7번, Bitcoin 시험망(`m/84'/1'/0'/0/i`) 0~7번 모두. 받는 곳은 사용자가 등록 때 고정한 주소뿐이다.
+1. **모든 활성 계정에서 반납한다.** StableNet 0~7번, Ethereum Sepolia(11155111) 0~7번, Bitcoin 시험망(`m/84'/1'/0'/0/i`) 0~7번 모두. 받는 곳은 사용자가 등록 때 고정한 주소뿐이다.
 2. **초기화 전 확인이 모든 활성 계정과 그 자산을 덮는다.** 읽지 못한 것은 "확인 안 됨"으로 드러내고, 사용자가 이름을 보고 포기해야만 지나간다.
 3. **보드가 서명할 수 있음을 알린 계정만 입금용으로 연다.** 앱의 고정 표(`signedFrom`)를 보드가 알리는 능력으로 바꾼다.
 4. **보드는 내용을 알지 못하는 값에 서명하지 않는다.** 서명할 digest는 언제나 보드가 파싱한 필드로 직접 만든다.
@@ -45,8 +47,8 @@
 | 체인 | 서명 대상 | 가스·수수료 | 제출 | 확정 판단 |
 |---|---|---|---|---|
 | StableNet 8283, 모든 번호 | EIP-3009 `transferWithAuthorization`(토큰별) | 매장 가스 계정(P05 대납) | P05 | P05가 nonce 사용을 확인(기존) |
-| Base Sepolia 84532, 가스 코인(ETH) | EIP-1559 type-2 거래, 값 전송 | 그 계정의 ETH | 앱이 공개 RPC로 | 앱이 finalized 블록의 영수증을 읽음 |
-| Base Sepolia 84532, ERC-20 | EIP-1559 type-2 거래, `transfer(반납 주소, 금액)` | 그 계정의 ETH | 앱 | 앱 |
+| Ethereum Sepolia 11155111, 가스 코인(ETH) | EIP-1559 type-2 거래, 값 전송 | 그 계정의 ETH | 앱이 공개 RPC로 | 앱이 finalized 블록의 영수증을 읽음 |
+| Ethereum Sepolia 11155111, ERC-20 | EIP-1559 type-2 거래, `transfer(반납 주소, 금액)` | 그 계정의 ETH | 앱 | 앱 |
 | Bitcoin 시험망 | PSBT(BIP-174 v0) 하나: 그 계정의 UTXO 전부 → 반납 주소 출력 하나 | 입력 합에서 뺀다 | 앱이 공개 indexer로 | 앱이 N블록 확인 |
 
 ### StableNet: EIP-3009을 모든 번호로 넓힌다
@@ -63,18 +65,18 @@ StableNet에서는 지금 경로를 그대로 넓힌다. 사용자가 StableNet 
 
 TestUSDC3009와 OrderEscrow가 8283에 실제로 배포됐는지는 이 저장소의 배포 기록으로 확인되지 않는다. `products/p06-stablenet-contracts/deployments/8283.json`의 `contracts`에는 `TestUSDC`, `MerchantRegistry`, `PaymentSettlement`만 있다. 확인 안 됨.
 
-### Base Sepolia: 계정이 자기 ETH로 가스를 내는 거래
+### Ethereum Sepolia: 계정이 자기 ETH로 가스를 내는 거래
 
-Base Sepolia에는 이 저장소가 배포한 계약도, 서버 대납 경로도 없다. 배포 기록은 8283 하나다(`products/p06-stablenet-contracts/deployments/`). 서버의 반납 대납은 체인을 8283으로 적어 가스 약정을 확인한다(`wallet_return.go:179`). 충전 계약도 "어느 체인에도 배포하지 않았다"([traveller-exchange-contracts.md](../traveller-exchange-contracts.md) 머리말). Base Sepolia에는 Circle의 USDC가 있고 서명 이동 타입해시가 있다는 기록은 있다([traveller-services.md](../traveller-services.md)의 USDC 행). 하지만 그것을 대신 제출해 줄 우리 쪽 계정은 없다.
+Ethereum Sepolia에는 이 저장소가 배포한 계약도, 서버 대납 경로도 없다. 배포 기록은 8283 하나다(`products/p06-stablenet-contracts/deployments/`). 서버의 반납 대납은 체인을 8283으로 적어 가스 약정을 확인한다(`wallet_return.go:179`). 충전 계약도 "어느 체인에도 배포하지 않았다"([traveller-exchange-contracts.md](../traveller-exchange-contracts.md) 머리말). Ethereum Sepolia의 USDC와 그 서명 이동은 이 저장소에 기록이 없다(확인 안 됨). 있더라도 그것을 대신 제출해 줄 우리 쪽 계정은 없다.
 
-그래서 Base Sepolia의 반납은 그 계정이 서명한 보통 거래로 한다(결정 1). 이 형식은 펌웨어에 이미 있다.
+그래서 Ethereum Sepolia의 반납은 그 계정이 서명한 보통 거래로 한다(결정 1). 이 형식은 펌웨어에 이미 있다.
 
 - `nu54_evm_decode`는 EIP-1559 type-2 거래를 파싱하고 chainId를 8283, 84532, 11155111로만 받는다(`core/src/nu54_evm_tx.c:78-85`).
-- 84532이면 L1 수수료 상한(`l1_fee_bound`)이 반드시 있어야 하고, `gas_limit × max_fee + l1_fee_bound`가 총 수수료 상한을 넘지 못한다(`nu54_evm_tx.c:83-87`).
+- L1 수수료 상한(`l1_fee_bound`)은 84532에서만 있어야 하고 다른 체인에서는 0이어야 한다. `gas_limit × max_fee + l1_fee_bound`가 총 수수료 상한을 넘지 못한다(`nu54_evm_tx.c:83-87`). Ethereum Sepolia에서는 `gas_limit × max_fee`가 상한 안이어야 한다.
 - 가스 코인 전송은 data가 비고 가스가 정확히 21,000이어야 한다(`:88-91`). ERC-20은 `transfer` selector, 68바이트 data, 가스 150,000 이하여야 한다(`:92-104`).
 - 이 파일은 모든 빌드에 들어간다(`products/p01-device-firmware/app/CMakeLists.txt:77`). 결제용 이미지에 이미 링크돼 있다.
 
-가스 코인을 쓸어 보낼 때는 수수료를 남겨야 한다. 앱이 `금액 = 잔액 − gas_limit × max_fee − l1_fee_bound`로 정한다. 실제 수수료는 상한보다 작으므로 쓰지 않은 만큼 ETH가 조금 남는다. 0으로 만들 방법은 없다. 이 나머지는 7장의 확인에서 "잃어도 되는 자산"으로 이름을 보여 주고 사용자가 포기한다. ERC-20이 있으면 토큰을 먼저 보내고 ETH를 마지막에 쓸어 보낸다. ETH가 없는 계정의 ERC-20은 보낼 수 없다. 이 경우도 7장에서 이름으로 드러낸다.
+가스 코인을 쓸어 보낼 때는 수수료를 남겨야 한다. 앱이 `금액 = 잔액 − gas_limit × max_fee`로 정한다. 실제 수수료는 상한보다 작으므로 쓰지 않은 만큼 ETH가 조금 남는다. 0으로 만들 방법은 없다. 이 나머지는 7장의 확인에서 "잃어도 되는 자산"으로 이름을 보여 주고 사용자가 포기한다. ERC-20이 있으면 토큰을 먼저 보내고 ETH를 마지막에 쓸어 보낸다. ETH가 없는 계정의 ERC-20은 보낼 수 없다. 이 경우도 7장에서 이름으로 드러낸다.
 
 ### Bitcoin: 그 계정의 UTXO 전부를 반납 주소로 보내는 PSBT
 
@@ -109,14 +111,14 @@ Bitcoin 반납은 거래 하나다. 입력은 그 계정(`m/84'/1'/0'/0/i`)의 U
 
 | 체인 | 주소 | 저장 | 근거·제안 |
 |---|---|---|---|
-| StableNet, Base Sepolia | 지금의 EVM 반납 주소 하나를 두 체인에 함께 쓴다(결정 2) | 기존 `0x7a`, 보호 저장소 `0x5572` | `device_spending.c:17`, `:243-248`. 같은 번호의 EVM 계정은 두 체인에서 같은 키다([spending-wallet.md](spending-wallet.md)) |
+| StableNet, Ethereum Sepolia | 지금의 EVM 반납 주소 하나를 두 체인에 함께 쓴다(결정 2) | 기존 `0x7a`, 보호 저장소 `0x5572` | `device_spending.c:17`, `:243-248`. 같은 번호의 EVM 계정은 두 체인에서 같은 키다([spending-wallet.md](spending-wallet.md)) |
 | Bitcoin | 새로 저장하는 script 하나(P2WPKH 또는 P2WSH, 결정 3) | 새 명령 `0x86`, 새 보호 저장소 항목 | 제안 |
 
 Bitcoin 반납 주소는 EVM 반납 주소와 같은 규칙으로 정한다.
 
 - **한 번만 저장한다.** SW1과 PIN이 필요하다. 바꾸려면 초기화한다. 저장한 뒤 휴대전화가 오염돼도 반납금을 다른 곳으로 돌릴 수 없다.
 - **앱이 입금 전에 묻는다.** 앱은 주소를 두 번 입력받아 비교하고(지금 EVM 화면과 같다), bech32 검사 뒤 witness program을 보드에 보낸다. 보드는 주소 글자를 모르고 script만 저장한다.
-- **Bitcoin 계정을 열기 전에 저장돼 있어야 한다.** 보드가 계정 추가(`0x83`)에서 Bitcoin 계정을 Bitcoin 반납 주소 없이 열지 않는다. Base Sepolia 계정과 StableNet 1번 이상은 EVM 반납 주소 없이 열지 않는다. 지금 `0x83`은 이 조건을 보지 않는다(`device_pilot.c:740-749`). 새 지갑은 StableNet 0번만 갖고 시작하므로(`spending-wallet-wire.md` 13장) 새 보드에서는 반납 주소 없는 다른 계정이 생기지 않는다.
+- **Bitcoin 계정을 열기 전에 저장돼 있어야 한다.** 보드가 계정 추가(`0x83`)에서 Bitcoin 계정을 Bitcoin 반납 주소 없이 열지 않는다. Ethereum Sepolia 계정과 StableNet 1번 이상은 EVM 반납 주소 없이 열지 않는다. 지금 `0x83`은 이 조건을 보지 않는다(`device_pilot.c:740-749`). 새 지갑은 StableNet 0번만 갖고 시작하므로(`spending-wallet-wire.md` 13장) 새 보드에서는 반납 주소 없는 다른 계정이 생기지 않는다.
 - **PIN이 잠긴 보드.** 잠긴 보드는 PIN이 필요한 일을 모두 거절한다. 그래서 잠긴 뒤에는 Bitcoin 반납 주소를 새로 저장할 수 없다. 대신 잠긴 보드도 저장된 주소로 보내는 반납은 SW1만으로 서명한다. 지금 `0x7b`의 규칙(`device_pilot.c:611-617`)을 새 반납 명령에 그대로 적용한다.
 - **잠그지 않는 조건을 넓힌다.** 지금은 반납 주소가 없는 보드를 잠그지 않는다([spending-wallet.md](spending-wallet.md) 3장 7번). 잔액이 나갈 곳이 없기 때문이다. 같은 이유로 "활성 Bitcoin 계정이 있는데 Bitcoin 반납 주소가 없는 보드"도 잠그지 않고 1시간 대기를 이어 간다. PR #84 펌웨어로 Bitcoin 계정을 이미 연 보드가 이 경우다. 그 보드는 PR #85 이후 앱이 Bitcoin 입금 주소를 보여 주지 않았으므로 잔액이 없을 것으로 본다. 확인 안 됨: 그 사이에 다른 경로로 주소가 공유됐는지.
 
@@ -126,7 +128,7 @@ Bitcoin 반납 주소는 EVM 반납 주소와 같은 규칙으로 정한다.
 
 1. 등록된 소유자의 휴대전화 세션이고, 복구 창 밖이며, 철회되지 않았다(지금 `spending_request`의 조건, `device_pilot.c:541-553`).
 2. 요청한 (체인 코드, 번호)가 활성 계정이다(`nu54_spend_accounts_has`, `device_spending_hd.c:286`에서 증명이 쓰는 것과 같은 확인).
-3. chainId는 보드의 체인 표에서 가져온다. 요청의 chainId를 믿지 않는다(코드 1 → 8283, 2 → 84532, `core/include/nu54_spend_accounts.h:20-22`).
+3. chainId는 보드의 체인 표에서 가져온다. 요청의 chainId를 믿지 않는다(코드 1 → 8283, 2 → 11155111, `core/include/nu54_spend_accounts.h:20-22`).
 4. 받는 곳은 보드가 저장한 반납 주소다. 요청의 주소는 저장된 값과 같아야 하고, 서명할 digest에는 보드가 저장소에서 읽은 값을 넣는다(지금 `0x7b`가 이렇게 한다, `device_pilot.c:655-658`).
 5. 서명할 digest는 보드가 만든다. 앱이 digest를 보내는 명령은 만들지 않는다.
 6. 실행될 수 있는 주문 승인이 남아 있으면 거절한다(`device_order_open`, `device_pilot.c:554-555`, `:650`). 주문은 StableNet 0번에서만 나가지만 판정을 단순하게 두려고 모든 반납에 적용한다.
@@ -137,7 +139,7 @@ Bitcoin 반납 주소는 EVM 반납 주소와 같은 규칙으로 정한다.
 | 형식 | 확인 |
 |---|---|
 | EIP-3009(StableNet) | `validBefore`가 신뢰 시각 기준 600초 이내(`nu54_spending.h:23`, `nu54_spending.c:70-71`). 금액 0 거절. nonce 0 거절. `from`은 그 번호의 키에서 보드가 계산한 주소. domain의 chainId는 표의 값, `verifyingContract`는 요청의 토큰 주소, 이름·버전은 요청의 해시. 받는 곳이 고정이므로 토큰 주소와 이름은 앱이 정해도 돈이 다른 곳으로 가지 않는다(결정 9) |
-| EVM 거래(Base Sepolia) | `nu54_evm_decode`를 통과할 것(위 2장). 정책의 총 수수료 상한은 빌드 설정 값이고 요청이 정하지 못한다(결정 5). L1 수수료 상한은 요청 값이되 총 상한 안이어야 한다. 해석한 받는 주소(가스 코인이면 거래의 `to`, ERC-20이면 `transfer`의 첫 인자)가 반납 주소와 같을 것. ERC-20이면 거래의 `to`가 토큰 계약이다. allowance 정책은 비워 `approve`를 받지 않는다(`nu54_evm_tx.c:66-75`, `:96`). 거래 nonce는 보지 않는다. 같은 서명을 다시 내도 체인이 한 번만 받는다 |
+| EVM 거래(Ethereum Sepolia) | `nu54_evm_decode`를 통과할 것(위 2장). 정책의 총 수수료 상한은 빌드 설정 값이고 요청이 정하지 못한다(결정 5). L1 수수료 상한은 0이어야 한다. 해석한 받는 주소(가스 코인이면 거래의 `to`, ERC-20이면 `transfer`의 첫 인자)가 반납 주소와 같을 것. ERC-20이면 거래의 `to`가 토큰 계약이다. allowance 정책은 비워 `approve`를 받지 않는다(`nu54_evm_tx.c:66-75`, `:96`). 거래 nonce는 보지 않는다. 같은 서명을 다시 내도 체인이 한 번만 받는다 |
 | Bitcoin PSBT | `nu54_btc_review`(정책: seed master fingerprint, coin 1, account 0, 수수료 상한)를 통과할 것. 출력이 하나이고 change가 아니며 script가 저장된 반납 script와 같을 것. 모든 입력이 branch 0, 번호가 요청한 번호일 것. 수수료율 = 수수료 ÷ 추정 vsize(입력 68 vB, 출력 31 vB, 고정 11 vB로 보드가 계산)가 상한 이하일 것. RBF 표시는 허용한다. 받는 곳이 같으므로 수수료를 올린 재서명은 위험이 수수료뿐이다 |
 
 **seed의 master fingerprint.** `nu54_btc_review`는 입력 경로의 첫 4바이트를 정책의 fingerprint와 비교한다(`nu54_btc.c:108`). 결제용 seed 빌드에는 이 값을 계산하는 함수가 없다. HD 빌드는 master 공개키의 HASH160 앞 4바이트를 쓴다(`app/src/device_chains.c:228-234`). 같은 계산을 `device_spending_hd.c`에 더한다.
@@ -149,7 +151,7 @@ Bitcoin 반납 주소는 EVM 반납 주소와 같은 규칙으로 정한다.
 | 체인 | 누가 내는가 | 서버 변경 |
 |---|---|---|
 | StableNet | 매장 가스 계정. 지금 `wallet.return`과 같다 | 필요(아래) |
-| Base Sepolia | 그 계정의 ETH | 없음. 앱이 공개 RPC로 직접 보낸다 |
+| Ethereum Sepolia | 그 계정의 ETH | 없음. 앱이 공개 RPC로 직접 보낸다 |
 | Bitcoin | 입력 합에서 뺀다 | 없음. 앱이 공개 indexer로 직접 보낸다 |
 
 StableNet 대납을 1번 이상과 다른 토큰으로 넓히려면 서버(P05)가 세 가지를 바꿔야 한다.
@@ -158,7 +160,7 @@ StableNet 대납을 1번 이상과 다른 토큰으로 넓히려면 서버(P05)�
 2. **토큰.** 서버는 매장 토큰 하나의 이름으로 digest를 만든다(`wallet_return.go:165`의 `target.Token.OrDollar().Name`). 반납은 그 체인의 서명 이동 토큰이면 받도록 넓힌다. 토큰 목록은 운영자 서명 네트워크 목록의 `tokens`(EVM 네트워크마다 8개 이하, [공통 규격 10장](spending-wallet-wire.md#10-운영자가-서명한-네트워크-목록))로 제한한다.
 3. **횟수 제한.** 지금은 하루 세 번, 동시에 한 건이다(공통 규격 8장). 계정 8개와 토큰 여럿이면 모자란다. 제한을 (보드, 계정) 단위로 바꾸거나 한 번의 반납에 여러 서명을 묶는 요청을 둔다. 매장 가스를 쓰므로 상한은 남긴다.
 
-P07(인덱서)은 바꾸지 않는다. StableNet 반납의 확정은 지금처럼 P05가 nonce 사용으로 판정한다(`wallet_return.go:212-288`). Base와 Bitcoin은 서버를 거치지 않으므로 확정도 앱이 읽는다.
+P07(인덱서)은 바꾸지 않는다. StableNet 반납의 확정은 지금처럼 P05가 nonce 사용으로 판정한다(`wallet_return.go:212-288`). Ethereum Sepolia와 Bitcoin은 서버를 거치지 않으므로 확정도 앱이 읽는다.
 
 ## 5. 초기화 전 확인을 모든 계정으로
 
@@ -169,7 +171,7 @@ P07(인덱서)은 바꾸지 않는다. StableNet 반납의 확정은 지금처�
 | 체인 | 자산 | 읽는 곳 | 0으로 보는 조건 |
 |---|---|---|---|
 | StableNet | 가스 코인, 네트워크 목록의 토큰, 매장 토큰 | 앱의 StableNet RPC(사용자 지정 또는 매장 등록서의 `payment.rpc`, [공통 규격 5장](spending-wallet-wire.md#5-배포-설정)) | finalized와 latest 모두 0(지금 `BoardLife.tsx:151`과 같다) |
-| Base Sepolia | ETH, 네트워크 목록의 Base 토큰 | 앱의 Base 읽기 서버(`readProfiles.ts`의 `base`, 첫 블록 해시 확인) | finalized와 latest 모두 0. ETH는 사용자가 포기한 먼지 이하 |
+| Ethereum Sepolia | ETH, 네트워크 목록의 Ethereum Sepolia 토큰 | 앱의 Ethereum Sepolia 읽기 서버(`readProfiles.ts`의 `eth`, 첫 블록 해시 확인) | finalized와 latest 모두 0. ETH는 사용자가 포기한 먼지 이하 |
 | Bitcoin | 그 계정 주소의 코인 | 공개 Signet indexer | 확인된 UTXO가 없고, mempool에 들어오는 거래도 없다 |
 
 Bitcoin은 지금의 잔액 함수로 판정하면 안 된다. 그 함수는 확인되지 않은 것과 5블록 미만인 UTXO를 건너뛰므로(`signetIndexer.ts:112`, `:117`) 들어오는 중인 돈을 0으로 읽는다. 초기화 확인에는 주소의 확인·미확인 받음 합계를 함께 읽는 함수를 새로 둔다. 반납할 UTXO 목록은 지금 함수처럼 증명을 확인한 것만 쓴다.
@@ -237,16 +239,16 @@ RAM은 따로 본다. PSBT 한 건은 연결 한 요청의 상한 2,048 B 안이
 | `src/wallet/BoardLife.tsx` | 반납 화면을 "계정·자산별 반납 목록"으로. 초기화 확인(`useResetGate`, `useLossGate`)을 모든 활성 계정으로. Bitcoin 반납 주소 등록 화면 |
 | `src/wallet/boardReturn.ts` | 반납 기록을 계정·자산 단위 목록으로. 일부만 끝난 반납의 재개 |
 | `src/wallet/ownerSession.ts`, `ownerWire.ts` | `0x86`~`0x89`와 상태 확장 |
-| 새 모듈(제안 `bitcoinReturn.ts`, `evmReturn.ts`) | PSBT 만들기, Base type-2 거래 만들기(nonce·수수료 읽기), 서명 결과 검증, 제출 |
+| 새 모듈(제안 `bitcoinReturn.ts`, `evmReturn.ts`) | PSBT 만들기, Ethereum Sepolia type-2 거래 만들기(nonce·수수료 읽기), 서명 결과 검증, 제출 |
 | `src/wallet/signetIndexer.ts` | 미확인 받음까지 보는 확인 함수, 거래 보내기 |
 
 ### 서버(P05)
 
-4장의 세 가지: 1번 이상 계정 등록, 토큰 확장, 횟수 제한. `wallet_return.go`, 원장 함수(`ledger.store_wallet_return`), 요청 규격(`packages/protocol/v2/service-contracts.json`). Base와 Bitcoin은 서버 변경이 없다.
+4장의 세 가지: 1번 이상 계정 등록, 토큰 확장, 횟수 제한. `wallet_return.go`, 원장 함수(`ledger.store_wallet_return`), 요청 규격(`packages/protocol/v2/service-contracts.json`). Ethereum Sepolia와 Bitcoin은 서버 변경이 없다.
 
 ### 계약(P06)
 
-변경 없음. StableNet의 토큰들은 이미 서명 이동을 지원한다(`src/test-token/TestUSDC3009.sol:42`, `TestToken3009.sol:81`). Base에 대납을 두기로 하면(결정 1의 B) `GasSponsor`를 Base에 배포해야 한다.
+변경 없음. StableNet의 토큰들은 이미 서명 이동을 지원한다(`src/test-token/TestUSDC3009.sol:42`, `TestToken3009.sol:81`). Ethereum Sepolia에 대납을 두기로 하면(결정 1의 B) `GasSponsor`를 Ethereum Sepolia에 배포해야 한다.
 
 ## 8. 시험 계획
 
@@ -254,10 +256,10 @@ RAM은 따로 본다. PSBT 한 건은 연결 한 요청의 상한 2,048 B 안이
 |---|---|---|---|
 | 호스트 벡터 | `0x87` preimage(체인 2개, 토큰 3종, 32바이트 금액), `0x88` 거래(가스 코인, ERC-20), `0x89` PSBT | `test/test_spending_hd.c`와 같은 방식의 C 호스트 시험, 시험용 entropy(공통 규격 13장의 기준값) | 받는 곳이 다른 것, change 출력, 남의 입력, 다른 번호의 입력, 수수료 상한 초과, P2TR 출력, 부모 출력 5개, 본문 2,048 B 초과, 잠긴 보드의 PIN 요구 명령이 모두 거절된다 |
 | 독립 검증 | 보드 코드가 만든 서명을 다른 구현이 확인 | Go(`test/spend_accounts_vectors.go` 방식, go-ethereum의 서명 복원), TypeScript(`@noble/curves`, `packages/protocol`), Python OpenSSL BIP-143 검증(`test/test_btc_vectors.py` 방식) | 세 구현이 같은 주소를 복원하고, Bitcoin 서명이 witness 검증을 통과한다 |
-| Anvil | StableNet 대납 반납, Base 거래 반납 | `scripts/test_order_flow.py`의 로컬 체인과 서버. `anvil --chain-id 84532`로 Base 거래 | 1번 계정의 원화 토큰과 가스 코인 반납이 확정되고, 거래 반납의 받는 주소 잔액이 금액만큼 는다. Anvil은 Base의 L1 수수료를 흉내 내지 않는다(확인 안 됨: `--optimism` 옵션의 동작) |
+| Anvil | StableNet 대납 반납, Ethereum Sepolia 거래 반납 | `scripts/test_order_flow.py`의 로컬 체인과 서버. `anvil --chain-id 11155111`로 Ethereum Sepolia 거래 | 1번 계정의 원화 토큰과 가스 코인 반납이 확정되고, 거래 반납의 받는 주소 잔액이 금액만큼 는다 |
 | Bitcoin regtest | 실제 노드가 서명 거래를 받는지 | Bitcoin Core `regtest`, `testmempoolaccept` | 이 기기에는 `bitcoind`가 없다(`which bitcoind` 결과 없음). 설치 전에는 위 Python 검증으로 대신하고, 그 차이(정책 규칙·표준성 검사 없음)를 기록한다 |
 | 앱 시험 | 반납 목록, 초기화 확인, 읽기 실패 | 앱 단위 시험과 대역(fakes). 에뮬레이터와 e2e는 묶음마다 한 번 | 한 계정이라도 0이 아니거나 확인 안 됨이면 이름을 보이고 막는다 |
-| 실물 | 보드 1대와 Galaxy 1대 | Signet 소액, Base Sepolia 소액 | 계정 1번 이상에서 세 체인 반납이 확정되고, 초기화 확인이 모두 0을 읽은 뒤에만 초기화가 열린다 |
+| 실물 | 보드 1대와 Galaxy 1대 | Signet 소액, Ethereum Sepolia 소액 | 계정 1번 이상에서 세 체인 반납이 확정되고, 초기화 확인이 모두 0을 읽은 뒤에만 초기화가 열린다 |
 
 ## 9. 위험과 소유자 결정
 
@@ -265,30 +267,30 @@ RAM은 따로 본다. PSBT 한 건은 연결 한 요청의 상한 2,048 B 안이
 
 - **[중요] 수수료를 태우는 악성 앱.** 받는 곳은 못 바꿔도 서명마다 수수료 상한까지 태울 수 있다. 서명마다 SW1이 필요하므로 손실은 상한 × 누른 횟수다. 상한 값이 이 위험의 크기다(결정 5).
 - **[중요] 일부만 보낸 반납.** 보드는 잔액을 모른다. 앱이 일부만 보내면 남는다. 7장의 초기화 확인이 막는 유일한 장치다. 확인을 건너뛰는 경로는 버튼 초기화와 운영자 초기화다(둘 다 지금도 같다).
-- **[중요] Base의 반납 주소가 그 체인에서 사용자 것이 아닐 수 있다.** EVM 반납 주소가 한 체인에만 배포된 계약 지갑이면 Base로 보낸 돈은 되찾지 못할 수 있다(결정 2).
+- **[중요] Ethereum Sepolia의 반납 주소가 그 체인에서 사용자 것이 아닐 수 있다.** EVM 반납 주소가 한 체인에만 배포된 계약 지갑이면 Ethereum Sepolia로 보낸 돈은 되찾지 못할 수 있다(결정 2).
 - **Bitcoin 부모 거래 제한.** 출력 다섯 개 이상인 거래로 받은 입금은 보드가 반납하지 못한다. 입금 화면이 알려야 한다(결정 4).
 - **공개 indexer 하나에 기대는 Bitcoin.** 잔액 확인과 반납 제출이 모두 mempool.space에 기댄다. 그 서버가 없으면 "확인 안 됨"이다. 그 서버가 거짓 UTXO를 주는 것은 Merkle 증명과 원문 해시로 막지만(`signetIndexer.ts:123-134`), UTXO를 숨기는 것은 막지 못한다. 숨긴 UTXO는 반납되지 않고 남는다.
-- **reorg.** 확정 판단 전에 초기화하면 되돌려진 반납의 돈을 잃는다. Base는 finalized, Bitcoin은 6블록 이상을 기준으로 둔다(6은 앱의 기존 `listunspent` 기준 `chainTransfer.ts:769`에 맞춘 제안).
+- **reorg.** 확정 판단 전에 초기화하면 되돌려진 반납의 돈을 잃는다. Ethereum Sepolia는 finalized, Bitcoin은 6블록 이상을 기준으로 둔다(6은 앱의 기존 `listunspent` 기준 `chainTransfer.ts:769`에 맞춘 제안).
 - **명령 수.** 계정 8개 × 체인 3개 × 자산 여럿이면 SW1과 PIN을 여러 번 눌러야 한다(결정 10).
 - **이미 Bitcoin 계정을 연 보드.** PR #84 펌웨어 보드에는 Bitcoin 반납 주소 없이 열린 Bitcoin 계정이 있을 수 있다. 3장의 잠금 예외가 그 보드를 잠그지 않게 한다. 업그레이드 뒤 앱이 Bitcoin 반납 주소 등록을 먼저 요구한다.
 
-### 결정 1. Base Sepolia의 가스를 누가 내는가 (결정 필요)
+### 결정 1. Ethereum Sepolia의 가스를 누가 내는가 (결정 필요)
 
-상황: Base Sepolia에는 우리 대납 경로가 없다. 영향: 반납 형식, 서버 작업, 계정에 ETH가 필요한지가 갈린다.
+상황: Ethereum Sepolia에는 우리 대납 경로가 없다. 영향: 반납 형식, 서버 작업, 계정에 ETH가 필요한지가 갈린다.
 
 | 후보 | 고르면 달라지는 것 | 단점 |
 |---|---|---|
 | A. 계정이 자기 ETH로 낸다 | 보드가 type-2 거래에 서명한다(`nu54_evm_decode` 재사용). 서버·계약 작업이 없다. 가스 코인과 모든 ERC-20을 같은 방식으로 보낸다 | 계정에 ETH가 있어야 한다. ETH 없이 토큰만 있으면 반납하지 못한다. 쓰지 않은 가스만큼 ETH 먼지가 남는다 |
-| B. Base에 대납을 둔다 | `GasSponsor`를 Base에 배포하고 P05가 Base에서도 서명 이동을 대신 제출한다. 계정에 ETH가 없어도 USDC를 돌려받는다 | 배포 승인, 대납 계정 운영, 서버의 새 체인 지원이 필요하다. 서명 이동이 없는 토큰과 가스 코인은 여전히 A가 필요하다 |
+| B. Ethereum Sepolia에 대납을 둔다 | `GasSponsor`를 Ethereum Sepolia에 배포하고 P05가 Ethereum Sepolia에서도 서명 이동을 대신 제출한다. 계정에 ETH가 없어도 USDC를 돌려받는다 | 배포 승인, 대납 계정 운영, 서버의 새 체인 지원이 필요하다. 서명 이동이 없는 토큰과 가스 코인은 여전히 A가 필요하다 |
 
-추천: A. 근거: (1) 사실: Base에 배포 기록이 없다(`deployments/`에 8283만). (2) 사실 기반 의견: A는 기존 펌웨어 코드(`nu54_evm_tx.c`, 이미 링크됨)로 모든 자산을 덮지만 B는 서명 이동 토큰만 덮어 A를 대체하지 못한다. 계정에 ETH를 넣기 어려운 사용자가 많다면 B를 나중에 더하는 것이 낫다.
+추천: A. 근거: (1) 사실: Ethereum Sepolia에 배포 기록이 없다(`deployments/`에 8283만). (2) 사실 기반 의견: A는 기존 펌웨어 코드(`nu54_evm_tx.c`, 이미 링크됨)로 모든 자산을 덮지만 B는 서명 이동 토큰만 덮어 A를 대체하지 못한다. 계정에 ETH를 넣기 어려운 사용자가 많다면 B를 나중에 더하는 것이 낫다.
 
 ### 결정 2. EVM 반납 주소를 두 체인에 함께 쓰는가 (결정 필요)
 
 | 후보 | 고르면 달라지는 것 | 단점 |
 |---|---|---|
-| A. 지금 주소 하나를 StableNet과 Base에 함께 | 새 명령이 없다. 이미 저장한 보드가 그대로 쓴다. 앱이 "두 체인 모두에서 쓰는 일반 계정 주소"인지 묻는다 | 계약 지갑 주소면 Base 반납금을 잃을 수 있다. 보드는 이를 확인하지 못한다 |
-| B. 체인별 반납 주소 | Base 반납 주소를 따로 저장한다(`0x7a`에 체인 코드) | 명령과 저장 항목이 는다. 이미 등록한 보드는 Base 주소를 다시 저장해야 하고, 잠긴 보드는 저장하지 못한다 |
+| A. 지금 주소 하나를 StableNet과 Ethereum Sepolia에 함께 | 새 명령이 없다. 이미 저장한 보드가 그대로 쓴다. 앱이 "두 체인 모두에서 쓰는 일반 계정 주소"인지 묻는다 | 계약 지갑 주소면 Ethereum Sepolia 반납금을 잃을 수 있다. 보드는 이를 확인하지 못한다 |
+| B. 체인별 반납 주소 | Ethereum Sepolia 반납 주소를 따로 저장한다(`0x7a`에 체인 코드) | 명령과 저장 항목이 는다. 이미 등록한 보드는 Ethereum Sepolia 주소를 다시 저장해야 하고, 잠긴 보드는 저장하지 못한다 |
 
 추천: A. 근거: (1) 사실: 같은 번호의 EVM 계정은 두 체인에서 같은 키라는 설계를 이미 정했다([spending-wallet.md](spending-wallet.md) "두 EVM 체인은 주소가 같다"). (2) 의견: 원래 지갑이 일반 계정(EOA)인 경우가 대부분이다. 계약 지갑 사용자가 많다면 B가 낫다.
 
@@ -317,8 +319,8 @@ RAM은 따로 본다. PSBT 한 건은 연결 한 요청의 상한 2,048 B 안이
 
 | 후보 | 고르면 달라지는 것 | 단점 |
 |---|---|---|
-| A. 낮은 고정 상한(예: Bitcoin 20,000 sat와 50 sat/vB, Base 총 0.0005 ETH) | 서명 한 번의 손실이 작다 | 수수료가 오르면 반납이 거절된다. 펌웨어를 다시 빌드해야 바꾼다 |
-| B. 높은 고정 상한(예: Bitcoin 200,000 sat와 500 sat/vB, Base 0.005 ETH) | 혼잡 때도 반납된다 | 서명 한 번의 손실이 열 배다 |
+| A. 낮은 고정 상한(예: Bitcoin 20,000 sat와 50 sat/vB, Ethereum Sepolia 총 0.0005 ETH) | 서명 한 번의 손실이 작다 | 수수료가 오르면 반납이 거절된다. 펌웨어를 다시 빌드해야 바꾼다 |
+| B. 높은 고정 상한(예: Bitcoin 200,000 sat와 500 sat/vB, Ethereum Sepolia 0.005 ETH) | 혼잡 때도 반납된다 | 서명 한 번의 손실이 열 배다 |
 
 추천: A. 근거: 의견: 시험망 자산이고 반납은 서두를 필요가 없다. 예시 숫자는 이 문서가 고른 값이 아니라 크기를 보이기 위한 것이다. 소유자가 값을 정한다.
 
@@ -375,7 +377,7 @@ RAM은 따로 본다. PSBT 한 건은 연결 한 요청의 상한 2,048 B 안이
 |---|---|---|
 | 프로토콜·벡터 | 명령 4개 형식, 벡터 3종, 세 언어의 벡터 시험 | 2~3일 |
 | 펌웨어 | 번호별 서명, fingerprint, `0x86`~`0x89`, 잠금 예외, `0x83` 선행 조건, 상태 확장, 호스트 시험 | 6~9일 |
-| 앱 | 반납 목록과 재개, Base 거래·PSBT 만들기와 제출, 초기화 확인 확장, Bitcoin 반납 주소 화면, 능력 비트 | 7~10일 |
+| 앱 | 반납 목록과 재개, Ethereum Sepolia 거래·PSBT 만들기와 제출, 초기화 확인 확장, Bitcoin 반납 주소 화면, 능력 비트 | 7~10일 |
 | 서버(P05) | 1번 이상 계정 등록, 토큰 확장, 횟수 제한, 원장 함수 | 3~4일 |
 | 통합 시험 | Anvil 두 체인, Bitcoin 검증(regtest 설치 시 그것까지), e2e, 실물 1회 | 3~5일 |
 | 합계 | | 21~31일 |
