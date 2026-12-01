@@ -416,7 +416,8 @@ The board takes two centrals. While it has no owner it goes on advertising as lo
 and it disconnects a central that starts neither the installation ticket nor a TLS session within 30
 seconds (`CONFIG_NU54_OWNER_WAIT_IDLE_SECONDS`, counted again from the end of each attempt; a ticket that
 was started counts for 15 seconds). A tool that connects and waits longer than that has to connect again.
-This drops idle centrals. It does not stop a central that means to block the board by reconnecting, by
+A board with an owner drops a central that begins nothing within 30 seconds of connecting
+(`CONFIG_NU54_OWNED_LINK_START_SECONDS`); one that began stays. This drops idle centrals. It does not stop a central that means to block the board by reconnecting, by
 stalling a TLS start for its 120 seconds, or by rewriting the first ticket fragment while the SW4 window
 is open.
 
@@ -449,7 +450,7 @@ return was signed the button reset needs no PIN. The phone reads the lock as PIN
 (`0x7ffffffe` after the return). Op `0x8a` changes the PIN: SW1, the old PIN, then the new one twice; all
 four digits the same or a run up or down (0000, 1234, 9876) is refused. The entry ends 20 s after the last
 press and 90 s after its start at the latest. The shipping image is built with `--approtect` and
-`--security-counter=N`.
+`--security-counter=N`. The board signs no payment before the return address is stored.
 
 **Reset.** The owner resets in the app (SW1 and PIN) or with the buttons: SW2 and SW3 for 5 seconds, the
 PIN, then SW1 long within 10 seconds. Every reset reports success only after the key store confirmed
