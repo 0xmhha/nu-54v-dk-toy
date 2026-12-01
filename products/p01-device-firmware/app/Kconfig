@@ -89,6 +89,18 @@ config NU54_SPENDING_PROFILE
 	  the independent display. The board still requires a testnet grant, the enrolled store's
 	  signature, the per-payment and daily caps, SW1 and the PIN. Never enable it for real funds.
 
+config NU54_SPENDING_HD
+	bool
+	default y
+	depends on NU54_SPENDING_PROFILE && !NU54_SECURE_KEY
+	select PSA_WANT_ALG_SHA_512
+	help
+	  The spending wallet is a BIP-39 seed the board makes from its own random generator (24
+	  words, empty passphrase), with BIP-32/44 accounts per chain that the owner's phone
+	  activates (core/include/nu54_spend_accounts.h). Neither the words nor the seed leave the
+	  board, and nothing is backed up. Not settable: every spending build has it, except the
+	  TrustZone variant, whose point is a wallet key that the application never holds.
+
 config NU54_SPENDING_DAILY_CAP
 	int "Daily total the board signs, in asset base units"
 	depends on NU54_SPENDING_PROFILE

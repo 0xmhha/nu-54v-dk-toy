@@ -20,6 +20,9 @@ _Static_assert(NU54_EVM_SIWE_OP != NU54_CHAIN_XPUB_OP, "Each management request 
 #include "device_order.h"
 #include "device_spending.h"
 #include <zephyr/sys/reboot.h>
+#if defined(CONFIG_NU54_SPENDING_HD)
+#include "device_spending_hd.h"
+#endif
 #endif
 #include "device_firmware_power.h"
 #if defined(CONFIG_NU54_EXPERIMENTAL_OWNER_LIMITS_PSA)
@@ -548,7 +551,7 @@ static int spending_request(const nu54_v2_request *request, uint64_t now, const 
 	    (!operator_reset && (recovering ||
 	      memcmp(vault->record.owner, link.peer_identity, sizeof(vault->record.owner)))) ||
 	    next_prompt == (NU54_PILOT_PROMPT_MASK >> 1) - 1) return -1;
-	if (op != NU54_SPEND_SET_RETURN_OP && op != NU54_SPEND_PIN_CHANGE_OP &&
+	if (op != NU54_SPEND_SET_RETURN_OP && op != NU54_SPEND_PIN_CHANGE_OP && op != NU54_SPEND_ACCOUNT_ADD_OP &&
 	    device_order_open(device_install_earliest(), k_uptime_get())) return -1;
 	if (op == NU54_SPEND_RETURN_OP && !device_spending_return_address(known)) return -1;
 	if (op == NU54_SPEND_SET_RETURN_OP && device_spending_return_address(known)) return -1;
@@ -609,8 +612,9 @@ static int spending_button(uint32_t prompt, bool approved)
 	 * board sends what it holds to its fixed return address on SW1 alone: nobody can enter its PIN
 	 * any more, and that address was fixed with the PIN at registration. */
 	const bool locked = DEVICE_PIN_IS_LOCKED(device_recovery_pin_wait());
-	int pin = spend_action.op == NU54_SPEND_OPERATOR_RESET_OP || (locked && spend_action.op == NU54_SPEND_RETURN_OP) ?
-		  0 : pilot_pin(false, prompt);
+	/* Adding an account takes SW1 alone (owner decision 2026-12-01): it moves no money. */
+	int pin = spend_action.op == NU54_SPEND_OPERATOR_RESET_OP || spend_action.op == NU54_SPEND_ACCOUNT_ADD_OP ||
+		  (locked && spend_action.op == NU54_SPEND_RETURN_OP) ? 0 : pilot_pin(false, prompt);
 	if (pin || prompt != (uint32_t)atomic_get(&pending_prompt) || !connection || pay_link_waiting() ||
 	    !device_install_policy() || !vault->enabled ||
 	    ((vault->record.flags & NU54_VAULT_REVOKED) && !reset_of_released(spend_action.op, vault)) ||
@@ -632,6 +636,17 @@ static int spending_button(uint32_t prompt, bool approved)
 		reply.payload_length = 1;
 		return nu54_v2_link_send(&link, &reply, send_frame, NULL);
 	}
+#if defined(CONFIG_NU54_SPENDING_HD)
+	if (action.op == NU54_SPEND_ACCOUNT_ADD_OP) {
+		uint8_t added[1 + NU54_SPEND_ENTRY_SIZE] = {NU54_SPEND_ACCOUNT_ADD_OP};
+		if (!device_spending_address() || device_spending_hd_add(action.chain, action.index, added + 1)) return -1;
+		reply.payload = added;
+		reply.payload_length = sizeof(added);
+		if (nu54_v2_link_send(&link, &reply, send_frame, NULL)) return -1;
+		status_led_event(NU54_EVENT_SIGNED);
+		return 0;
+	}
+#endif
 	if (device_order_open(device_install_earliest(), k_uptime_get())) return -1;
 	if (action.op == NU54_SPEND_RETURN_OP) {
 		const nu54_install_policy *policy = device_install_policy();
@@ -699,6 +714,61 @@ void device_pilot_button_reset(void)
 		status_led_event(NU54_EVENT_REFUSED);
 	}
 	k_mutex_unlock(&pilot_lock);
+}
+#endif
+
+#if defined(CONFIG_NU54_SPENDING_HD)
+/* The accounts of the seed (core/include/nu54_spend_accounts.h). Only the registered owner's phone,
+ * in its own session, may read them or ask for one more; nothing here returns the seed or a word. */
+static int spending_accounts(nu54_v2_request *request, uint64_t now, const nu54_vault *vault,
+			     const nu54_install_policy *policy)
+{
+	static uint8_t answer[DEVICE_SPENDING_HD_ACCOUNTS_MAX];
+	const uint8_t op = request->payload[0], *body = request->payload + 1;
+	size_t used = 0;
+	if (!device_spending_address() || recovering || enrollment.issued || !vault->enabled ||
+	    !vault->record.generation || (vault->record.flags & NU54_VAULT_REVOKED) || link.peer != NU54_V2_OWNER ||
+	    memcmp(vault->record.owner, link.peer_identity, sizeof(vault->record.owner))) return -1;
+	switch (op) {
+	case NU54_SPEND_CHAINS_OP:
+		if (request->payload_length != 1 || device_spending_hd_chains(answer, op)) return -1;
+		used = NU54_SPEND_CHAINS_REPLY_SIZE;
+		break;
+	case NU54_SPEND_ACCOUNTS_OP:
+		if (request->payload_length != 1 || device_spending_hd_accounts(op, answer, sizeof(answer), &used)) return -1;
+		break;
+	case NU54_SPEND_ACCOUNT_ADD_OP: {
+		if (request->payload_length != 6) return -1;
+		const int state = device_spending_hd_check(body[0], sys_get_be32(body + 1));
+		/* A phone that lost the answer asks again; an active account needs no second press. */
+		if (state == 0) return spending_request(request, now, vault);
+		answer[0] = op;
+		if (state != 1 || device_spending_hd_add(body[0], sys_get_be32(body + 1), answer + 1)) return -1;
+		used = 1 + NU54_SPEND_ENTRY_SIZE;
+		break;
+	}
+	case NU54_SPEND_ACCOUNT_PROOF_OP: {
+		uint8_t statement[NU54_SPEND_STATEMENT_SIZE];
+		uint8_t *entry = answer + 1, *signature = entry + NU54_SPEND_ENTRY_SIZE;
+		/* As 0x79: a brief request under a testnet grant, the account key and the board both sign. */
+		if (request->payload_length != NU54_SPEND_PROOF_REQUEST_SIZE || !policy->allowlist.commercial_testnet ||
+		    policy->payer_role != NU54_V2_OWNER_ROLE || request->expires <= now ||
+		    request->expires - now > NU54_PILOT_BRIEF_SECONDS ||
+		    device_spending_hd_prove(body[0], sys_get_be32(body + 1), body + 5, entry, signature) ||
+		    nu54_spend_proof_statement(body[0], sys_get_be32(body + 1), body + 5, entry + 5, entry + 38, signature,
+					       statement) ||
+		    device_install_account_statement(statement, sizeof(statement), signature + 65)) return -1;
+		answer[0] = op;
+		used = NU54_SPEND_PROOF_REPLY_SIZE;
+		break;
+	}
+	default:
+		return -1;
+	}
+	request->command = NU54_V2_REPLY;
+	request->payload = answer;
+	request->payload_length = used;
+	return nu54_v2_link_send(&link, request, send_frame, NULL);
 }
 #endif
 
@@ -1004,6 +1074,13 @@ static int manage(nu54_v2_request *request, uint64_t now, const nu54_install_pol
 	case NU54_SPEND_OPERATOR_RESET_OP:
 	case NU54_SPEND_PIN_CHANGE_OP:
 		return spending_request(request, now, vault);
+#if defined(CONFIG_NU54_SPENDING_HD)
+	case NU54_SPEND_CHAINS_OP:
+	case NU54_SPEND_ACCOUNTS_OP:
+	case NU54_SPEND_ACCOUNT_ADD_OP:
+	case NU54_SPEND_ACCOUNT_PROOF_OP:
+		return spending_accounts(request, now, vault, policy);
+#endif
 	case NU54_ACCOUNT_PROOF_OP: {
 		uint8_t proof[NU54_ACCOUNT_PROOF_REPLY_SIZE] = {NU54_ACCOUNT_PROOF_OP};
 		uint8_t preimage[NU54_LOCAL_PREIMAGE_SIZE], statement[NU54_ACCOUNT_STATEMENT_SIZE], digest[32], raw[64];

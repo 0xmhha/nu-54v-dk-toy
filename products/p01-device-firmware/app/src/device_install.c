@@ -1,6 +1,7 @@
 #include "device_install.h"
 #if defined(CONFIG_NU54_SPENDING_PROFILE)
 #include "nu54_order.h"
+#include "nu54_spend_accounts.h"
 #endif
 #include "nu54_sig.h"
 #include "device_vault.h"
@@ -844,7 +845,9 @@ int device_install_sign(const uint8_t digest[32], uint8_t signature[64])
 int device_install_account_statement(const uint8_t *statement, size_t length, uint8_t signature[64])
 {
 	uint8_t digest[32];
-	return length == NU54_ACCOUNT_STATEMENT_SIZE && device_install_policy() && !hash(statement, length, digest) ?
+	/* The first account (0x79) or any account of the seed (0x85); their domains differ. */
+	return (length == NU54_ACCOUNT_STATEMENT_SIZE || length == NU54_SPEND_STATEMENT_SIZE) && device_install_policy() &&
+	       !hash(statement, length, digest) ?
 	       sign_installation_review(digest, signature) : -1;
 }
 #endif

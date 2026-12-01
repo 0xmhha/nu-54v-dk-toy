@@ -394,7 +394,7 @@ run are refused meanwhile, so run the commands without a pause. The phone allows
 | Request | Phone sends | Board limit, from its latest possible time | Refused when the board is late by more than |
 |---|---|---|---|
 | order | quote expiry, at most 120 s left | not before the quote's time of issue; 180 s from the board's earliest possible time to the expiry | the age of the quote, a few seconds |
-| 0x79, running firmware, power, 0x70 to 0x72, 0x76 | 90 s | 95 s (10 s outside this profile) | 5 s |
+| 0x79, 0x85, running firmware, power, 0x70 to 0x72, 0x76 | 90 s | 95 s (10 s outside this profile) | 5 s |
 | 0x7b | `validBefore` 170 s ahead, and as long as a request | transport 300 s; 600 s from the board's earliest possible time | 130 s |
 | registration, 0x7a, 0x7c, 0x7e | 150 s | transport 300 s, and the 120 s session | 150 s |
 | status (3, 7), 0x7d, 0x7f, receipt status | 90 s | transport 300 s | 210 s |

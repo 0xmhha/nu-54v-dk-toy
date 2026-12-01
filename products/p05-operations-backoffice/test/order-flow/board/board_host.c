@@ -670,9 +670,8 @@ static void command(char *line)
 	else if (!strcmp(word, "refuse")) button(false, true);
 	else if (!strcmp(word, "digest")) {
 		uint8_t digest[32], signature[64];
-		size_t length;
 		exact(arguments[0], digest, sizeof(digest));
-		assert(psa_sign_hash(wallet_attributes.id, wallet_attributes.algorithm, digest, 32, signature, 64, &length) == PSA_SUCCESS);
+		assert(!device_spending_sign(digest, signature));
 		say_bytes("signature", signature, 64);
 		return;
 	}

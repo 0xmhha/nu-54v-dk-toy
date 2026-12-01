@@ -59,6 +59,9 @@ int nu54_order_find(nu54_order_read, void *context, uint64_t earliest, const uin
 #define NU54_ACCOUNT_STATEMENT_SIZE (24 + 32 + 8 + 20 + 65)
 bool nu54_account_preimage(const uint8_t account[20], const uint8_t challenge[32],
 			   uint8_t out[NU54_LOCAL_PREIMAGE_SIZE]);
+/* The same proof for any EVM chain: the domain's chainId is `chain`. For 8283 it is the value above. */
+bool nu54_account_preimage_on(uint64_t chain, const uint8_t account[20], const uint8_t challenge[32],
+			      uint8_t out[NU54_LOCAL_PREIMAGE_SIZE]);
 /* What the board identity key signs, so the phone can tie the account to a genuine board. */
 void nu54_account_statement(const uint8_t account[20], const uint8_t challenge[32],
 			    const uint8_t signature[65], uint8_t out[NU54_ACCOUNT_STATEMENT_SIZE]);

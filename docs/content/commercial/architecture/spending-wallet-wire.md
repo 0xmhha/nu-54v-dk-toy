@@ -214,3 +214,20 @@ type FaucetToken = { token: string; symbol: string; decimals: number; amount: st
 - 대상은 그 지점의 단말이다. 직원은 `terminal_settings` 권한(살아 있는 지점 운영자 권한)이 있어야 한다. `valueDigest`는 `terminalValue`의 SHA-256이다. `read-server`의 빈 값은 등록서의 `payment.rpc`로 되돌린다는 뜻이다.
 - 값은 서버에 기록되어야 적용된다. 키오스크는 새 고객 주문을 시작할 때 읽는다.
 - 직원에게는 최근 변경 10건(`changes`)과 서버에 등록된 결제 값(`payment`)을 함께 준다. 결제 값을 바꾸는 요청은 없다.
+
+## 13. 보드 계정 seed
+
+보드가 만든 BIP-39 seed의 체인별 계정이다(결정 2026-12-01, [설계](spending-wallet.md)의 "보드 seed와 체인별 계정"). 상수는 `core/include/nu54_spending.h`와 `core/include/nu54_spend_accounts.h`가 기준이다. 모든 요청은 등록된 소유자의 휴대전화 세션(관리 profile, 소유자 신원 일치, 철회되지 않음, 복구 창 밖)에서만 받는다. 지갑이 없는 보드는 모두 거절한다.
+
+| 요청 | 본문 | 승인 | 답 |
+|---|---|---|---|
+| 체인 목록 `0x82` | `op` | 없음 | `0x82, 3`, 체인마다 `code, kind, chainId(8), purpose(4), coin(4), account(4), 활성 계정 수(1), 최대(1)` |
+| 계정 추가 `0x83` | `op, code, index(4)` | SW1(PIN 없음). 이미 활성인 계정은 버튼 없이 답한다 | `0x83, entry`. SW2 거절은 `0` 한 바이트 |
+| 계정 목록 `0x84` | `op` | 없음 | `0x84, n, entry × n`(체인 코드 순, 번호 순) |
+| 계정 주소 증명 `0x85` | `op, code, index(4), challenge(32)` | 없음. 요청 만료가 95초 이내이고 testnet 허가가 있을 때만 | `0x85, entry, 계정 서명(65), 식별 키 서명(64)` |
+
+- `entry`는 `code(1), index(4), 압축 공개키(33), 주소 hash(20)`이다. EVM은 주소 그대로, Bitcoin은 P2WPKH witness program(HASH160)이고 앱이 `tb`로 bech32 인코딩한다. 앱은 공개키로 주소를 다시 계산해 hash와 같은지 확인한다.
+- 체인 코드: `1` StableNet 시험망(EVM 8283, `m/44'/60'/0'/0/i`), `2` Base Sepolia(EVM 84532, 같은 경로), `3` Bitcoin testnet(`m/84'/1'/0'/0/i`). `kind`는 `1` EVM, `2` Bitcoin. 번호는 0~7이고 차례로만 연다. 새 지갑에는 StableNet 0번만 있다.
+- 계정 서명은 `r, s, v`(v는 27 또는 28, low-s)이다. EVM은 `nu54_account_preimage`와 같은 EIP-712 `AccountProof(address account,bytes32 challenge)`에 그 체인의 chainId를 넣은 digest다. StableNet 0번은 `0x79`의 digest와 같다. Bitcoin은 `"NU54 account proof v1\n"` 뒤에 challenge의 소문자 hex 64자를 붙인 글을 "Bitcoin Signed Message"로 이중 SHA-256한 digest이고, BIP-137 header는 `39 + v - 27`이다.
+- 식별 키 서명은 다음 203바이트의 SHA-256에 대한 P-256 서명이다: `"NU54 account address v2"`(NUL을 채워 24바이트), challenge(32), code(1), chainId(8, Bitcoin은 0), 경로 5단계(각 4바이트, hardened bit 포함), 압축 공개키(33), 주소 hash(20), 계정 서명(65). `0x79`의 v1 문장과는 첫 24바이트가 달라 서로 바꿔 쓸 수 없다.
+- 기준값(시험용 entropy 32바이트 0, "abandon"×23 "art", 빈 passphrase): StableNet·Base 0번 `0xf278cf59…5c1cdb`, 1번 `0xf785bd07…f31e95aa`, Bitcoin testnet 0번 `tb1qtk89me2a…jujuf2fr`, 1번 `tb1qgadxe2ka…gsmm7h2hfg`. `test/test_spending_hd.c --vectors`가 보드 코드로 만들고 `test/spend_accounts_vectors.go`가 독립 구현으로 다시 계산한다. 전체 값은 그 출력과 `test_spending_hd.c`에 있다.

@@ -12,7 +12,7 @@ static void erase(void *buffer, size_t length)
 
 typedef int (*bip32_operation)(const secp256k1_context *, const uint8_t [64], void *);
 
-static int bip32(const uint8_t seed[NU54_HD_SEED_SIZE], const uint8_t blinding[32], nu54_hd_hmac hmac,
+static int bip32(const uint8_t *seed, size_t seed_length, const uint8_t blinding[32], nu54_hd_hmac hmac,
 		  const uint32_t *path, size_t depth, bip32_operation operate, void *args)
 {
 	static const uint8_t master_key[] = "Bitcoin seed";
@@ -20,10 +20,11 @@ static int bip32(const uint8_t seed[NU54_HD_SEED_SIZE], const uint8_t blinding[3
 	uint8_t node[64] = {0}, child[64] = {0}, data[37] = {0};
 	secp256k1_pubkey point;
 	int result = -1;
-	if (!seed || !blinding || !hmac || !path || depth > NU54_HD_BIP32_MAX_DEPTH ||
+	if (!seed || seed_length < 16 || seed_length > 64 || !blinding || !hmac || !path ||
+	    depth > NU54_HD_BIP32_MAX_DEPTH ||
 	    !(context = secp256k1_context_create(SECP256K1_CONTEXT_NONE)) ||
 	    !secp256k1_context_randomize(context, blinding) ||
-	    hmac(master_key, sizeof(master_key) - 1, seed, NU54_HD_SEED_SIZE, node) ||
+	    hmac(master_key, sizeof(master_key) - 1, seed, seed_length, node) ||
 	    !secp256k1_ec_seckey_verify(context, node)) goto done;
 	for (size_t i = 0; i < depth; ++i) {
 		uint32_t index = path[i];
@@ -82,7 +83,7 @@ static int first_evm(const uint8_t seed[NU54_HD_SEED_SIZE], const uint8_t blindi
 	static const uint32_t path[] = {0x8000002c, 0x8000003c, 0x80000000, 0, 0};
 	if (!public_key || !address) return -1;
 	evm_operation args = {public_key, address, digest, signature};
-	return bip32(seed, blinding, hmac, path, sizeof(path) / sizeof(path[0]), evm_key, &args);
+	return bip32(seed, NU54_HD_SEED_SIZE, blinding, hmac, path, sizeof(path) / sizeof(path[0]), evm_key, &args);
 }
 
 int nu54_hd_first_evm(const uint8_t seed[NU54_HD_SEED_SIZE], const uint8_t blinding[32], nu54_hd_hmac hmac,
@@ -106,7 +107,7 @@ static int market_evm(const uint8_t seed[32], const uint8_t blind[32], nu54_hd_h
 	static const uint32_t path[] = {0x8000002c, 0x8000003c, 0x8000205b, 0, 0};
 	uint8_t public_key[NU54_HD_PUBLIC_SIZE];
 	evm_operation args = {public_key, address, digest, signature};
-	return bip32(seed, blind, hmac, path, sizeof(path) / sizeof(path[0]), evm_key, &args);
+	return bip32(seed, NU54_HD_SEED_SIZE, blind, hmac, path, sizeof(path) / sizeof(path[0]), evm_key, &args);
 }
 
 int nu54_hd_market_evm(const uint8_t seed[32], const uint8_t blind[32], nu54_hd_hmac hmac, uint8_t address[20])
@@ -154,7 +155,7 @@ int nu54_hd_bip32_public(const uint8_t seed[NU54_HD_SEED_SIZE], const uint8_t bl
 {
 	if (!public_key) return -1;
 	compressed_operation args = {.public_key = public_key, .chain_code = chain_code};
-	return bip32(seed, blinding, hmac, path, depth, compressed_key, &args);
+	return bip32(seed, NU54_HD_SEED_SIZE, blinding, hmac, path, depth, compressed_key, &args);
 }
 
 int nu54_hd_bip32_sign(const uint8_t seed[NU54_HD_SEED_SIZE], const uint8_t blinding[32], nu54_hd_hmac hmac,
@@ -163,5 +164,22 @@ int nu54_hd_bip32_sign(const uint8_t seed[NU54_HD_SEED_SIZE], const uint8_t blin
 {
 	if (!expected || !digest || !signature) return -1;
 	compressed_operation args = {.expected = expected, .digest = digest, .signature = signature};
-	return bip32(seed, blinding, hmac, path, depth, compressed_key, &args);
+	return bip32(seed, NU54_HD_SEED_SIZE, blinding, hmac, path, depth, compressed_key, &args);
+}
+
+int nu54_hd_bip32_public_from(const uint8_t *seed, size_t seed_length, const uint8_t blinding[32], nu54_hd_hmac hmac,
+			      const uint32_t *path, size_t depth, uint8_t public_key[33])
+{
+	if (!public_key) return -1;
+	compressed_operation args = {.public_key = public_key};
+	return bip32(seed, seed_length, blinding, hmac, path, depth, compressed_key, &args);
+}
+
+int nu54_hd_bip32_sign_from(const uint8_t *seed, size_t seed_length, const uint8_t blinding[32], nu54_hd_hmac hmac,
+			    const uint32_t *path, size_t depth, const uint8_t expected[33], const uint8_t digest[32],
+			    uint8_t signature[64])
+{
+	if (!expected || !digest || !signature) return -1;
+	compressed_operation args = {.expected = expected, .digest = digest, .signature = signature};
+	return bip32(seed, seed_length, blinding, hmac, path, depth, compressed_key, &args);
 }

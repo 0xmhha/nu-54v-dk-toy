@@ -47,13 +47,6 @@ static void address_word(const uint8_t address[20], uint8_t word[32])
 	memcpy(word + 12, address, 20);
 }
 
-static void chain_word(uint8_t word[32])
-{
-	memset(word, 0, 32);
-	word[30] = (uint8_t)(ORDER_CHAIN >> 8);
-	word[31] = (uint8_t)ORDER_CHAIN;
-}
-
 bool nu54_order_decode(const uint8_t *body, size_t length, const uint8_t **confirmer, const uint8_t **quote)
 {
 	if (!body || length != NU54_ORDER_REQUEST_SIZE || memcmp(body, "N54O", 4) || zero(body + 4, 20)) return false;
@@ -169,12 +162,19 @@ int nu54_order_find(nu54_order_read read_slot, void *context, uint64_t earliest,
 bool nu54_account_preimage(const uint8_t account[20], const uint8_t challenge[32],
 			   uint8_t out[NU54_LOCAL_PREIMAGE_SIZE])
 {
+	return nu54_account_preimage_on(ORDER_CHAIN, account, challenge, out);
+}
+
+bool nu54_account_preimage_on(uint64_t chain, const uint8_t account[20], const uint8_t challenge[32],
+			      uint8_t out[NU54_LOCAL_PREIMAGE_SIZE])
+{
 	uint8_t fields[128];
-	if (!account || !challenge || zero(account, 20) || zero(challenge, 32)) return false;
+	if (!chain || !account || !challenge || zero(account, 20) || zero(challenge, 32)) return false;
 	hash_text(ACCOUNT_DOMAIN_TYPE, fields);
 	hash_text(ACCOUNT_NAME, fields + 32);
 	hash_text("1", fields + 64);
-	chain_word(fields + 96);
+	memset(fields + 96, 0, 24);
+	for (size_t i = 0; i < 8; ++i) fields[127 - i] = (uint8_t)(chain >> (8 * i));
 	out[0] = 0x19;
 	out[1] = 1;
 	nu54_keccak256(fields, 128, out + 2);

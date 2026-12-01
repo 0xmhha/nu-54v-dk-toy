@@ -45,6 +45,15 @@ if(COPIES)
   add_custom_target(renamed DEPENDS ${COPIES})
 endif()
 
+# The spending image as shipped keeps a BIP-39 seed (CONFIG_NU54_SPENDING_HD), not one PSA key. With this on,
+# the board is built that way: the seed's sources, seed_host.c for PSA's random bytes, hashes and HMAC, and the
+# pilot's account requests. On by default (owner decision 2026-12-01); off builds the earlier single PSA key.
+option(NU54_ORDER_FLOW_SEED "Build the board with the spending seed, as the shipping image does" ON)
+set(SEED_PILOT)
+if(NU54_ORDER_FLOW_SEED)
+  set(SEED_PILOT spending_accounts)
+endif()
+
 # The message handling is taken out of the app sources, so this board runs the text the real one builds.
 # So is the keeping of the grant and of the time in storage, and the clock the owner's phone sets.
 set(EXTRACTED ${CMAKE_CURRENT_BINARY_DIR}/board_pilot.h)
@@ -59,6 +68,7 @@ add_custom_command(OUTPUT ${EXTRACTED}
       session_live owner_pin_live pilot_pin send_frame present load_refusal clear_legacy_bonds report_legacy_bonds
       owner_absent reset_nonce_issue journal_new_session journal_follow_time reset_of_released spending_request
       spending_erase_and_reboot device_pilot_button_reset
+      ${SEED_PILOT}
       spending_button manage load_receipt send_receipt
       reclaim_receipt receipt_status payment_generation_current payment_address order_request order_button
       clock_teller clock_take clock_session_goes_on clock_request clock_wait_over clock_button frame stream sign
@@ -83,6 +93,15 @@ target_compile_definitions(order-board PRIVATE ENABLE_MODULE_RECOVERY=1 ECMULT_W
   CONFIG_NU54_OWNER_WAIT_ADV=1 CONFIG_NU54_CLOCK_SAVE_SECONDS=3600 CONFIG_NU54_CLOCK_SESSION_SECONDS=15
   CONFIG_NU54_CLOCK_FREE_SECONDS=86400)
 set_source_files_properties(board_host.c return_vector.c PROPERTIES COMPILE_OPTIONS "-Wall;-Wextra;-Werror")
+if(NU54_ORDER_FLOW_SEED)
+  target_sources(order-board PRIVATE seed_host.c ${P01}/app/src/device_spending_hd.c ${P01}/core/src/nu54_bip39.c
+    ${P01}/core/src/nu54_bip39_english.c ${P01}/core/src/nu54_spend_accounts.c ${P01}/core/src/nu54_hd.c)
+  target_compile_definitions(order-board PRIVATE CONFIG_NU54_SPENDING_HD=1)
+  set_property(SOURCE ${P01}/app/src/device_spending_hd.c APPEND PROPERTY COMPILE_OPTIONS
+    -include ${CMAKE_CURRENT_SOURCE_DIR}/seed_host.h)
+  set_property(SOURCE board_host.c APPEND PROPERTY COMPILE_OPTIONS -include ${CMAKE_CURRENT_SOURCE_DIR}/seed_board.h)
+  set_property(SOURCE seed_host.c APPEND PROPERTY COMPILE_OPTIONS -Wall -Wextra -Werror)
+endif()
 target_link_libraries(order-board PRIVATE OpenSSL::Crypto)
 
 # The firmware's own payment test, on the sources this board is built from.

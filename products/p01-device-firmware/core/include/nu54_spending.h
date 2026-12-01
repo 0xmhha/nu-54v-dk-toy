@@ -13,6 +13,12 @@
 #define NU54_SPEND_STATUS_OP 0x7f      /* op: caps, PIN wait, return address, left today */
 /* op: SW1, the old PIN, then the new PIN twice. Refused on a locked board and for a weak new PIN. */
 #define NU54_SPEND_PIN_CHANGE_OP 0x8a
+/* Accounts of the seed (core/include/nu54_spend_accounts.h). 0x80 and 0x81 are taken by the
+ * planned transfer and the time command. */
+#define NU54_SPEND_CHAINS_OP 0x82        /* op: supported chains and their active indices */
+#define NU54_SPEND_ACCOUNT_ADD_OP 0x83   /* op, chain code, index(4): SW1, no PIN */
+#define NU54_SPEND_ACCOUNTS_OP 0x84      /* op: every active account */
+#define NU54_SPEND_ACCOUNT_PROOF_OP 0x85 /* op, chain code, index(4), challenge(32) */
 #define NU54_SPEND_STATUS_SIZE (1 + 1 + 20 + 20 + 8 + 8 + 4 + 1 + 8)
 #define NU54_SPEND_RETURN_MAX_SECONDS 600
 #define NU54_SPEND_OPERATOR_STATEMENT_SIZE (24 + 32 + 8 + 32)
@@ -22,6 +28,8 @@ typedef struct {
 	uint64_t amount, valid_before, generation, expires;
 	uint32_t prompt;
 	bool pending;
+	uint8_t chain;  /* NU54_SPEND_ACCOUNT_ADD_OP */
+	uint32_t index; /* NU54_SPEND_ACCOUNT_ADD_OP */
 } nu54_spend_action;
 
 /* Parses one request and keeps it until the physical answer. `earliest` bounds the transfer time. */
