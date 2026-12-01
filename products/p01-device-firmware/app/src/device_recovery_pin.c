@@ -198,7 +198,8 @@ int device_recovery_pin_guarded(bool virgin, device_pin_guard guard, void *conte
 		const nu54_pin_attempt_storage storage = {&record, read_count, write_count, verify};
 #if defined(CONFIG_NU54_SPENDING_PROFILE)
 		if (state == PSA_ERROR_DOES_NOT_EXIST) {
-			result = enroll(pin, &record, guard, context);
+			/* A new PIN is not an easy one (decision 2026-12-01); a PIN set before stays valid. */
+			result = nu54_pin_is_weak(pin, NU54_PIN_LEN) ? -1 : enroll(pin, &record, guard, context);
 		} else {
 			const bool can_lock = lockable();
 			result = nu54_pin_attempt_lockable(&storage, pin, NU54_PIN_LEN, can_lock) == NU54_PIN_OK ? 0 : -1;

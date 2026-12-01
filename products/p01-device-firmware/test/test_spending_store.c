@@ -276,7 +276,7 @@ static void use_wallet(uint8_t address[20])
 	nu54_order_record record = {.expires = 500, .outcome = NU54_ORDER_APPROVED};
 	assert(!boot());
 	register_owner(owner, address);
-	assert(!enter("1234", true));
+	assert(!enter("1593", true));
 	assert(!device_spending_set_return(home));
 	assert(!device_order_store(3, &record) && !device_order_charge(86400 * 5, 70));
 	install_grant();
@@ -462,29 +462,29 @@ static void test_unowned_board_keeps_no_pin(void)
 		}
 		assert(!boot());
 		/* The PIN is set, the key is made, and the vault does not take the owner. */
-		assert(register_with_pin(first, "1234", false));
+		assert(register_with_pin(first, "1593", false));
 		assert_no_wallet();
 		assert_no_pin();
 		assert(!boot());
 		assert_no_wallet();
 		assert_no_pin();
 		/* Another person sets another PIN and registers. */
-		assert(!register_with_pin(second, "5678", true));
-		assert(!enter("5678", false) && enter("1234", false));
-		assert(!boot() && device_spending_address() && !enter("5678", false)); /* with an owner the PIN stays */
+		assert(!register_with_pin(second, "2684", true));
+		assert(!enter("2684", false) && enter("1593", false));
+		assert(!boot() && device_spending_address() && !enter("2684", false)); /* with an owner the PIN stays */
 	}
 
 	/* A PIN found at start on a board without an owner: a power cut after the PIN entry, or
 	 * firmware from before this rule. */
 	memset(&flash, 0, sizeof(flash));
-	assert(!boot() && !enter("1234", true) && item(0x5472) && key(0x54a0));
+	assert(!boot() && !enter("1593", true) && item(0x5472) && key(0x54a0));
 	assert(!boot());
 	assert_no_pin();
-	assert(!enter("5678", true) && !enter("5678", false));
+	assert(!enter("2684", true) && !enter("2684", false));
 
 	/* Only the PIN key was made before the power went. */
 	memset(&flash, 0, sizeof(flash));
-	assert(!boot() && !enter("1234", true));
+	assert(!boot() && !enter("1593", true));
 	memset(item(0x5472), 0, sizeof(struct item));
 	assert(!boot());
 	assert_no_pin();
@@ -492,7 +492,7 @@ static void test_unowned_board_keeps_no_pin(void)
 	/* A vault that stopped after a failed write may hold the owner: the PIN stays for the restart,
 	 * which finds no owner on flash and removes it. */
 	memset(&flash, 0, sizeof(flash));
-	assert(!boot() && !enter("1234", true) && !device_spending_enroll());
+	assert(!boot() && !enter("1593", true) && !device_spending_enroll());
 	vault.enabled = false;
 	device_spending_withdraw();
 	assert(item(0x5472) && key(0x54a0) && key(0x54b2));
@@ -502,7 +502,7 @@ static void test_unowned_board_keeps_no_pin(void)
 
 	/* The start does not go on while a PIN without an owner cannot be removed. */
 	memset(&flash, 0, sizeof(flash));
-	assert(!boot() && !enter("1234", true));
+	assert(!boot() && !enter("1593", true));
 	read_fails = true;
 	assert(boot());
 	read_fails = false;
@@ -526,7 +526,7 @@ static void test_first_registration_with_pin_survives_power_loss(void)
 				writes_left = step;
 				volatile bool finished = false;
 				if (!setjmp(power)) {
-					(void)register_with_pin(owner, "1234", takes);
+					(void)register_with_pin(owner, "1593", takes);
 					finished = true;
 				}
 				writes_left = 1; /* a second loss while the start repairs */
@@ -536,9 +536,9 @@ static void test_first_registration_with_pin_survives_power_loss(void)
 				if (vault.record.generation == generation) {
 					assert_no_wallet();
 					assert_no_pin();
-					assert(!enter("5678", true)); /* the next person's PIN is taken */
+					assert(!enter("2684", true)); /* the next person's PIN is taken */
 				} else {
-					assert(takes && device_spending_address() && !enter("1234", false));
+					assert(takes && device_spending_address() && !enter("1593", false));
 				}
 				++cuts;
 				if (finished) break;
@@ -593,7 +593,7 @@ static void test_reset_then_new_owner(void)
 	register_owner(owner, second);
 	assert(memcmp(first, second, 20)); /* the next owner gets another key */
 	assert(vault.record.generation == generation + 2 && !vault.record.flags);
-	assert(!enter("5678", true) && enter("1234", false) && !enter("5678", false));
+	assert(!enter("2684", true) && enter("1593", false) && !enter("2684", false));
 	assert(!boot() && !memcmp(device_spending_address(), second, 20)); /* stays after a restart */
 }
 
@@ -651,19 +651,19 @@ static void test_wrong_pins_wait_and_never_erase(void)
 		/* Rounded up to whole seconds: never shorter than the table. */
 		assert(device_recovery_pin_wait() >= waits[i] && device_recovery_pin_wait() <= waits[i] + 1);
 		unsigned shown = locked_shown, begun = started;
-		assert(enter("1234", false)); /* even the right PIN waits */
+		assert(enter("1593", false)); /* even the right PIN waits */
 		assert(locked_shown == shown + 1 && started == begun);
 		uptime += (int64_t)waits[i] * 1000 / 2;
 		assert(device_recovery_pin_wait() >= waits[i] / 2 && device_recovery_pin_wait() <= waits[i] / 2 + 1);
 		/* Switching the power off starts the same wait again, never a shorter one. */
 		assert(!boot());
 		uptime = (int64_t)waits[i] * 1000 - 1; /* counted from boot */
-		assert(device_recovery_pin_wait() == 1 && enter("1234", false));
+		assert(device_recovery_pin_wait() == 1 && enter("1593", false));
 		uptime = (int64_t)waits[i] * 1000;
 		assert(device_recovery_pin_wait() == 0);
 	}
 	assert(!memcmp(device_spending_address(), before, 20) && key(0x54b2)); /* the wallet is still there */
-	assert(!enter("1234", false) && device_recovery_pin_wait() == 0);
+	assert(!enter("1593", false) && device_recovery_pin_wait() == 0);
 	assert(enter("0000", false) && device_recovery_pin_wait() == 0); /* the count started over */
 
 	struct item *record = item(0x5472);
@@ -758,14 +758,14 @@ static void test_ten_wrong_pins_lock(void)
 	/* Even the right PIN is not entered any more: no entry starts, the count stays. */
 	unsigned begun = started;
 	uptime += INT64_C(86400000) * 400;
-	assert(enter("1234", false) && started == begun && lock_shown == shown + 2);
+	assert(enter("1593", false) && started == begun && lock_shown == shown + 2);
 	assert(stored_failures() == NU54_PIN_LOCK_FAILURES && device_recovery_pin_wait() == DEVICE_PIN_LOCKED);
 	assert(device_recovery_pin_replace(NULL, NULL)); /* no PIN change either */
 
 	/* A restart does not open it. The wallet and its return address stay. */
 	uint8_t home[20];
 	assert(!boot() && device_recovery_pin_wait() == DEVICE_PIN_LOCKED);
-	assert(enter("1234", false) && started == begun);
+	assert(enter("1593", false) && started == begun);
 	assert(!memcmp(device_spending_address(), before, 20) && device_spending_return_address(home) && home[0] == 9);
 
 	/* A reset ends the lock with the rest. */
@@ -784,7 +784,7 @@ static void test_right_pin_before_the_lock_starts_over(void)
 		assert(enter("0000", false));
 	}
 	wait_out();
-	assert(!enter("1234", false) && stored_failures() == 0 && device_recovery_pin_wait() == 0);
+	assert(!enter("1593", false) && stored_failures() == 0 && device_recovery_pin_wait() == 0);
 	for (int i = 0; i < 9; ++i) {
 		wait_out();
 		assert(enter("0000", false));
@@ -814,7 +814,7 @@ static void test_lock_survives_power_loss(void)
 				volatile bool finished = false;
 				volatile int result = 0;
 				if (!setjmp(power)) {
-					result = enter(right ? "1234" : "0000", false);
+					result = enter(right ? "1593" : "0000", false);
 					finished = true;
 				}
 				writes_left = -1;
@@ -884,7 +884,7 @@ static void test_return_of_a_locked_board(void)
 	}
 	assert(!device_recovery_pin_mark_returned() && !device_recovery_pin_mark_returned());
 	assert(!boot() && device_recovery_pin_wait() == DEVICE_PIN_LOCKED_RETURNED);
-	assert(enter("1234", false)); /* still no PIN */
+	assert(enter("1593", false)); /* still no PIN */
 	assert(!device_spending_erase() && !boot() && !item(0x5473) && device_recovery_pin_wait() == 0);
 }
 
@@ -896,13 +896,24 @@ static int replace(const char *pin)
 }
 
 /* The PIN change: the old PIN in the same action, then a new one that is not weak, twice. */
+/* A weak PIN is not taken at registration; the board stays as it was. */
+static void test_weak_pin_at_registration(void)
+{
+	static const char *const weak[] = {"0000", "1234", "9876"};
+	for (size_t i = 0; i < sizeof(weak) / sizeof(weak[0]); ++i) {
+		memset(&flash, 0, sizeof(flash));
+		assert(!boot() && enter(weak[i], true) && !item(0x5472));
+		assert(!enter("1593", true) && !enter("1593", false));
+	}
+}
+
 static void test_pin_change(void)
 {
 	uint8_t before[20];
 	memset(&flash, 0, sizeof(flash));
 	use_wallet(before);
-	assert(!enter("1234", false) && !replace("2580"));
-	assert(enter("1234", false) && !enter("2580", false));
+	assert(!enter("1593", false) && !replace("2580"));
+	assert(enter("1593", false) && !enter("2580", false));
 	static const char *const weak[] = {"0000", "7777", "0123", "6789", "9876", "3210"};
 	for (size_t i = 0; i < sizeof(weak) / sizeof(weak[0]); ++i) {
 		assert(!enter("2580", false) && replace(weak[i]));
@@ -961,6 +972,7 @@ int main(void)
 	test_no_lock_without_a_return_address();
 	test_return_of_a_locked_board();
 	test_pin_change();
+	test_weak_pin_at_registration();
 	puts("spending store ok");
 	return 0;
 }
