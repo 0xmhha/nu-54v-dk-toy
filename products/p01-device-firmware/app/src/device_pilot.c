@@ -667,10 +667,11 @@ void device_pilot_button_reset(void)
 		       !approval.pending && !enrollment.issued && !spend_action.pending && !clock_wait.pending &&
 		       !pay_link_waiting() && !device_order_open(device_install_earliest(), k_uptime_get());
 	if (allowed) reset_link();
-	k_mutex_unlock(&pilot_lock);
 	/* A locked board that sent its balance to the return address is reset without the PIN. Before
 	 * that return the PIN is asked for, which a locked board refuses with its lock light. */
-	if (!allowed || (device_recovery_pin_wait() != DEVICE_PIN_LOCKED_RETURNED && device_recovery_pin(false))) {
+	const bool returned = device_recovery_pin_wait() == DEVICE_PIN_LOCKED_RETURNED;
+	k_mutex_unlock(&pilot_lock);
+	if (!allowed || (!returned && device_recovery_pin(false))) {
 		status_led_event(NU54_EVENT_REFUSED);
 		return;
 	}
