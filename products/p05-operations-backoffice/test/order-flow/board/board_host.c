@@ -468,7 +468,8 @@ void device_pilot_button(uint32_t prompt, bool approved);
 void device_pilot_button_reset(void);
 int device_install_verify_authority(const uint8_t *data, size_t length, const uint8_t signature[64]);
 /* Board-held enrollment (board-held-enrollment.md 4.1, 4.3): the enrollment document's reply and
- * the SW4 window of the session. This board has no SW4: its sessions are bound outside the window. */
+ * the SW4 window of the session. This board has no SW4: `connect` opens every session as if it had
+ * been pressed. */
 static bool session_window;
 static uint8_t document[NU54_OWNER_DOCUMENT_HEADER + NU54_INSTALL_BUNDLE_MAX];
 static void sys_put_be16(uint16_t value, uint8_t *out) { out[0] = (uint8_t)(value >> 8); out[1] = (uint8_t)value; }
@@ -610,6 +611,8 @@ static void start(const char *epoch_text, const char *peer_text, const char *fro
 	}
 	connection = &phone;
 	bound = false;
+	/* The run's phone stands for one the user connected right after pressing SW4, so it may register. */
+	session_window = true;
 	journal_new_session();
 	session_began = k_uptime_get();
 	deadline = session_began + PILOT_TIMEOUT_MS;
