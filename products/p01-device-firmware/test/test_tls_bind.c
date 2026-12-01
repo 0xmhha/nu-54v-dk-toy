@@ -72,6 +72,13 @@ bool device_tls_v2_certificate_current(const mbedtls_x509_crt *, uint64_t);
 int device_tls_v2_bind(mbedtls_ssl_context *tls, nu54_v2_link *link, nu54_v2_profile route,
 		       const uint8_t expected_peer[NU54_V2_PEER_SIZE], nu54_v2_journal *journal, uint64_t now,
 		       device_tls_v2_validity *validity);
+/* The board's own self_signed (device_tls_v2.c) reads the certificate's DER and checks its
+ * signature with Mbed TLS; test_mbedtls_peer.sh runs it on real certificates. Here it gives the
+ * answer the test sets, so that the rule around it can be seen. */
+#define MBEDTLS_X509_BADCERT_EXPIRED 0x01
+#define MBEDTLS_X509_BADCERT_NOT_TRUSTED 0x08
+static bool self_signed_answer;
+static bool self_signed(const mbedtls_x509_crt *peer) { return peer && self_signed_answer; }
 #include "board_tls_bind.h"
 
 /* ---- a peer ---- */
@@ -274,6 +281,33 @@ static void test_who_the_peer_is(void)
 	assert(device_tls_v2_bind(&tls, &link, NU54_V2_MANAGEMENT, owner_pin, &journal, ISSUED + 10, NULL) == -1);
 }
 
+/* The management route also takes a self-signed owner certificate whose only flag is "not trusted";
+ * another flag with it, a certificate that is not self-signed, another pin, and the payment route
+ * still refuse (board-held-enrollment.md 4.2). */
+static void test_self_signed_owner(void)
+{
+	const mbedtls_x509_crt owner = certificate(owner_role, owner_key, ISSUED, ISSUED + DAY);
+	const mbedtls_x509_crt terminal = certificate(terminal_role, owner_key, ISSUED, ISSUED + DAY);
+	self_signed_answer = true;
+	mbedtls_ssl_context tls = session(&owner, NU54_V2_MANAGEMENT);
+	tls.verify_result = MBEDTLS_X509_BADCERT_NOT_TRUSTED;
+	assert(!device_tls_v2_bind(&tls, &link, NU54_V2_MANAGEMENT, owner_pin, &journal, ISSUED + 10, NULL));
+	assert(!device_tls_v2_bind(&tls, &link, NU54_V2_MANAGEMENT, NULL, &journal, ISSUED + 10, NULL));
+	assert(!memcmp(link.peer_identity, owner_pin, sizeof(owner_pin)));
+	assert(device_tls_v2_bind(&tls, &link, NU54_V2_MANAGEMENT, other_pin, &journal, ISSUED + 10, NULL) == -1);
+	tls.verify_result = MBEDTLS_X509_BADCERT_NOT_TRUSTED | MBEDTLS_X509_BADCERT_EXPIRED;
+	assert(device_tls_v2_bind(&tls, &link, NU54_V2_MANAGEMENT, owner_pin, &journal, ISSUED + 10, NULL) == -1);
+	tls = session(&terminal, NU54_V2_PAYMENT);
+	tls.verify_result = MBEDTLS_X509_BADCERT_NOT_TRUSTED;
+	assert(device_tls_v2_bind(&tls, &link, NU54_V2_PAYMENT, owner_pin, &journal, ISSUED + 10, NULL) == -1);
+	self_signed_answer = false;
+	tls = session(&owner, NU54_V2_MANAGEMENT);
+	tls.verify_result = MBEDTLS_X509_BADCERT_NOT_TRUSTED;
+	assert(device_tls_v2_bind(&tls, &link, NU54_V2_MANAGEMENT, owner_pin, &journal, ISSUED + 10, NULL) == -1);
+	tls.verify_result = 0;
+	assert(!device_tls_v2_bind(&tls, &link, NU54_V2_MANAGEMENT, owner_pin, &journal, ISSUED + 10, NULL));
+}
+
 int main(void)
 {
 	size_t used;
@@ -284,6 +318,7 @@ int main(void)
 	test_the_pinned_owner();
 	test_no_period_without_a_pinned_owner();
 	test_who_the_peer_is();
+	test_self_signed_owner();
 	puts("tls bind ok");
 	return 0;
 }
