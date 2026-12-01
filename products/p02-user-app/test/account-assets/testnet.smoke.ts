@@ -18,7 +18,11 @@ import {builtInServers} from '../../src/wallet/networks';
 const account = (process.env.NU54_SMOKE_ACCOUNT ?? '').toLowerCase();
 const endpoint = process.env.NU54_SMOKE_RPC || builtInServers.stable;
 const evidence = process.env.NU54_SMOKE_EVIDENCE
-  ? JSON.parse(readFileSync(process.env.NU54_SMOKE_EVIDENCE, 'utf8')) as {holder: string; peer: string; amount: string; back: string; before: string; sendTx: string; returnTx: string}
+  ? JSON.parse(readFileSync(process.env.NU54_SMOKE_EVIDENCE, 'utf8')) as {
+    holder: string; peer: string; amount: string; back: string; sendTx: string; sendBlock: string; fundTx?: string; returnTx: string;
+    /** This run's first block and the holder's balance there; the end only when this run sent something. */
+    start: string; holderStart: string; end?: string; holderEnd?: string; gasPrice: string;
+  }
   : undefined;
 const coin = '0x0000000000000000000000000000000000001000';
 const chain = historyChains[1];
@@ -95,33 +99,41 @@ test('the first page of KRWC transfers is what cast logs finds over the same blo
   expect(new Set(page.rows.map(row => `${row.tx}/${row.logIndex}`))).toEqual(keys);
 });
 
-(evidence ? test : test.skip)('scenario: holder sends to peer, peer sends half back; history and gas explain the balance change', async () => {
+(evidence ? test : test.skip)('scenario: holder sends to peer, tops peer up for gas, peer sends half back; history and gas explain the balance', async () => {
   const e = evidence!;
   expect(e.holder.toLowerCase()).toBe(account);
-  const before = BigInt(e.before);
-  const {rows} = await transfersSince(before);
-  const send = rows.find(row => row.tx === e.sendTx.toLowerCase());
-  const back = rows.find(row => row.tx === e.returnTx.toLowerCase());
+  const {rows} = await transfersSince(BigInt(e.sendBlock) - 1n);
+  const row = (tx: string) => rows.find(item => item.tx === tx.toLowerCase());
+  const send = row(e.sendTx), back = row(e.returnTx);
+  // Step 1 may come from an earlier run; it has to be in the history all the same.
   expect([send?.direction, send?.amount, send?.counterparty]).toEqual(['out', BigInt(e.amount), e.peer.toLowerCase()]);
+  if (e.fundTx) expect([row(e.fundTx)?.direction, row(e.fundTx)?.counterparty]).toEqual(['out', e.peer.toLowerCase()]);
   expect([back?.direction, back?.amount, back?.counterparty]).toEqual(['in', BigInt(e.back), e.peer.toLowerCase()]);
+  const stepGas = (() => { const r = castJson('receipt', e.sendTx); return BigInt(r.gasUsed) * BigInt(r.effectiveGasPrice); })();
+  console.log(`gas price ${e.gasPrice} wei; step 1 cost the holder ${stepGas} wei of gas besides ${e.amount} wei`);
+  // The peer's side, as cast sees it.
+  const returned = castJson('receipt', e.returnTx);
+  const logs = castLogs(BigInt(returned.blockNumber), BigInt(returned.blockNumber), [transferTopic, topic(e.peer)]);
+  expect(logs.map(log => log.transactionHash.toLowerCase())).toContain(e.returnTx.toLowerCase());
 
-  // Up to the block of the return: every KRWC move of the holder is a Transfer log; gas is not, so it comes from the
-  // receipts of the transactions the holder sent (no fee delegation in this scenario: type 0x16 would be paid by another).
-  const receipt = castJson('receipt', e.returnTx);
-  const end = BigInt(receipt.blockNumber);
-  const moved = rows.filter(row => row.block <= end)
-    .reduce((sum, row) => sum + (row.direction === 'in' ? row.amount : row.direction === 'out' ? -row.amount : 0n), 0n);
+  if (!e.end || !e.holderEnd) {
+    console.log('every step was already on chain, so this run sent nothing and has no balance change to explain; NU54_SMOKE_FRESH=1 runs a new round');
+    return;
+  }
+  // Over this run: every KRWC move of the holder is a Transfer log; gas is not, so it comes from the receipts of the
+  // transactions the holder sent (no fee delegation here: type 0x16 would be paid by another account). The two balances
+  // were read by cast when the run started and ended.
+  const start = BigInt(e.start), end = BigInt(e.end);
+  const window = rows.filter(item => item.block > start && item.block <= end);
+  const moved = window.reduce((sum, item) => sum + (item.direction === 'in' ? item.amount : item.direction === 'out' ? -item.amount : 0n), 0n);
   let gas = 0n;
-  for (const tx of new Set(rows.filter(row => row.block <= end).map(row => row.tx))) {
+  for (const tx of new Set(window.map(item => item.tx))) {
     const paid = castJson('receipt', tx);
     if (paid.from.toLowerCase() !== account) continue;
     expect(paid.type).not.toBe('0x16');
     gas += BigInt(paid.gasUsed) * BigInt(paid.effectiveGasPrice);
   }
-  const change = castBalance(account, end) - castBalance(account, before);
-  console.log(`holder: transfers ${moved} wei, gas ${gas} wei, balance change ${change} wei (blocks ${before + 1n}..${end})`);
+  const change = BigInt(e.holderEnd) - BigInt(e.holderStart);
+  console.log(`holder over blocks ${start + 1n}..${end}: transfers ${moved} wei, gas ${gas} wei, balance change ${change} wei`);
   expect(change).toBe(moved - gas);
-  // The peer's side, as cast sees it.
-  const logs = castLogs(before + 1n, end, [transferTopic, topic(e.peer)]);
-  expect(logs.map(log => log.transactionHash.toLowerCase())).toContain(e.returnTx.toLowerCase());
 });
