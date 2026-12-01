@@ -1352,7 +1352,10 @@ static int order_request(nu54_v2_request *request, int state, uint64_t now, cons
 	const uint8_t *confirmer, *quote;
 	nu54_v2_quote_policy order;
 	nu54_order_record saved;
-	uint8_t digest[32];
+	uint8_t digest[32], home[20];
+	/* No payment before the return address is stored (decision 2026-12-01): a board that locks its
+	 * PIN must have somewhere to send what it holds. Until then it has nothing to pay with. */
+	if (!device_spending_return_address(home)) return -1;
 	if (request->command != NU54_V2_PAY_PREPARE || policy->payer_role != NU54_V2_OWNER_ROLE ||
 	    !vault->enabled || !vault->record.generation || (vault->record.flags & NU54_VAULT_REVOKED) ||
 	    memcmp(vault->record.owner, link.peer_identity, sizeof(vault->record.owner)) ||
