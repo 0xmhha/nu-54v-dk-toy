@@ -48,7 +48,7 @@ class BoardDocumentWalk(Walk):
         mock(change)
         try:
             self.tap(FIND)
-            self.sees("기기 목록에서 보드를 선택하세요")
+            assert self.find("기기 등록 시작"), "no board in the list"
             self.tap("기기 등록 시작", 40)
             self.sees(text, 60)
             self.shot(name)
@@ -62,7 +62,7 @@ class BoardDocumentWalk(Walk):
         self.absent(*REMOVED)
         self.shot("01-nothing-to-type")
         self.tap(FIND)
-        self.sees("기기 목록에서 보드를 선택하세요")
+        assert self.find("기기 등록 시작"), "no board in the list"
         self.shot("02-found-with-nothing-typed")
 
     def forged_document(self):
