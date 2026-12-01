@@ -144,6 +144,8 @@ static int64_t deadline, enrollment_window, recovery_window;
 /* The owner's certificate is not valid yet by a clock that may be late: this session may tell the
  * time and nothing else (nu54_install_session_admits). */
 static bool clock_only;
+/* This management session was bound while SW4's window was open (nu54_owner_session_admits). */
+static bool session_window;
 static device_tls_v2_validity session_validity; /* of the owner's certificates, where they were asked for */
 static int64_t session_began;                   /* uptime at the first byte of this TLS session */
 static nu54_owner_idle owner_idle;
@@ -198,6 +200,11 @@ static int present_limits(void *context,const uint8_t *preimage,size_t length)
 enum install_phase { INSTALL_IDLE, INSTALL_HANDSHAKE, INSTALL_SEND_OFFER, INSTALL_RECEIVE_GRANT, INSTALL_ACK };
 static enum install_phase install_phase;
 static uint8_t install_bundle[2 + NU54_INSTALL_BUNDLE_MAX];
+#if defined(CONFIG_NU54_SPENDING_PROFILE)
+/* The reply to NU54_OWNER_DOCUMENT_OP. Not install_bundle: a station may be writing its ticket there
+ * through another connection while a phone reads the document. */
+static uint8_t document[NU54_OWNER_DOCUMENT_HEADER + NU54_INSTALL_BUNDLE_MAX];
+#endif
 static uint8_t install_offer[NU54_INSTALL_BOUND_OFFER_SIZE];
 static uint8_t install_public[NU54_INSTALL_BOOTSTRAP_PUBLIC_SIZE];
 static size_t install_used, install_total;
@@ -1191,6 +1198,20 @@ static int manage(nu54_v2_request *request, uint64_t now, const nu54_install_pol
 		request->payload_length = sizeof(reply);
 		return nu54_v2_link_send(&link, request, send_frame, NULL);
 	}
+#if defined(CONFIG_NU54_SPENDING_PROFILE)
+	case NU54_OWNER_DOCUMENT_OP: { /* the stored grant, for the phone to check (board-held-enrollment.md 4.1) */
+		size_t length;
+		if (request->payload_length != 1 || recovering ||
+		    device_install_document(document + NU54_OWNER_DOCUMENT_HEADER,
+					    sizeof(document) - NU54_OWNER_DOCUMENT_HEADER, &length)) return -1;
+		document[0] = NU54_OWNER_DOCUMENT_OP;
+		sys_put_be16((uint16_t)length, document + 1);
+		request->command = NU54_V2_REPLY;
+		request->payload = document;
+		request->payload_length = NU54_OWNER_DOCUMENT_HEADER + length;
+		return nu54_v2_link_send(&link, request, send_frame, NULL);
+	}
+#endif
 	case NU54_V2_APPROVAL_PROGRESS_OP: {
 		uint64_t generation = vault->record.generation;
 		if (recovering || enrollment.issued || !vault->enabled ||
@@ -1238,7 +1259,7 @@ static int manage(nu54_v2_request *request, uint64_t now, const nu54_install_pol
 #endif
 		if (request->payload_length != 34 || !device_install_independent_peer(request->payload + 2)) return -1;
 		if (recovering ? nu54_owner_begin_lost(&enrollment, vault, &owner_crypto, &link, request, now) :
-		    nu54_owner_begin(&enrollment, vault, &owner_crypto, &link, request, now, policy->owner))
+		    nu54_owner_begin(&enrollment, vault, &owner_crypto, &link, request, now, NULL))
 			return -1;
 		response = enrollment.record;
 		response_length = sizeof(enrollment.record);
@@ -1639,6 +1660,10 @@ static int frame(const uint8_t *data, size_t length)
 	if (spend_action.pending || clock_wait.pending) return -1;
 #endif
 	if (!nu54_install_session_admits(clock_only, request.command)) return -1;
+	/* A phone that is not the registered owner asks only what nu54_owner_session_admits lists. */
+	if (profile == NU54_V2_MANAGEMENT && !recovering &&
+	    !nu54_owner_session_admits(device_vault_owner(), link.peer_identity, request.command, request.payload,
+				       request.payload_length, session_window)) return -1;
 	if (request.command == NU54_V2_CLOCK) {
 #if defined(CONFIG_NU54_SPENDING_PROFILE)
 		return clock_request(&request, policy);
@@ -1846,7 +1871,8 @@ static void poll_tls(struct k_work *ignored)
 		if (result == MBEDTLS_ERR_SSL_WANT_READ || result == MBEDTLS_ERR_SSL_WANT_WRITE) goto wait;
 		const nu54_vault *vault = device_vault_owner();
 		const uint8_t *pin = policy->terminal;
-		if (profile == NU54_V2_MANAGEMENT && !nu54_owner_session_pin(vault, policy->owner, &pin)) goto failed;
+		/* Grants name no phone: without an owner the session is pinned to none. */
+		if (profile == NU54_V2_MANAGEMENT && !nu54_owner_session_pin(vault, NULL, &pin)) goto failed;
 		if (result || trusted_now() >= policy->not_after) goto failed;
 		if (k_uptime_get() < recovery_window) {
 			if (profile != NU54_V2_MANAGEMENT || !vault->record.generation ||
@@ -1856,6 +1882,8 @@ static void poll_tls(struct k_work *ignored)
 			recovering = true;
 		} else if (bind_session(vault, pin, trusted_now())) goto failed;
 		bound = true;
+		/* Only a session that began while SW4's window was open may start a registration. */
+		session_window = profile == NU54_V2_MANAGEMENT && !recovering && install_window_live(k_uptime_get());
 #if defined(CONFIG_NU54_SPENDING_PROFILE)
 		journal_new_session();
 #endif

@@ -28,6 +28,7 @@ static nu54_owner_enrollment enrollment;
 static nu54_local_approval approval;
 static nu54_spend_action spend_action;
 static bool recovering, clock_only, display_confirmed;
+static bool session_window; /* poll_tls's: these sessions are bound outside SW4's window */
 static device_tls_v2_validity session_validity;
 static int64_t session_began;
 static uint32_t next_prompt;
@@ -1734,6 +1735,53 @@ static void test_a_session_from_before_the_owner(void)
 	assert(!tell_time(real) && told().result == NU54_CLOCK_MOVED && device_install_earliest() == real && !link.closed);
 }
 
+/* Board-held enrollment (board-held-enrollment.md 4.2): on a board without an owner, a phone that is
+ * not the owner asks only what nu54_owner_session_admits lists. frame refuses everything else, of
+ * every command, before any handler sees it, and ends the session. The start of a registration
+ * passes only in a session bound while SW4's window was open. */
+static void test_a_stranger_asks_only_the_list(void)
+{
+	uint8_t record[GRANT_SIZE];
+	wipe(0, 0);
+	end_session();
+	real = calendar;
+	make_grant(record, 1, 1, real, real + 31 * DAY);
+	assert(!install(record));
+	unsigned passed = 0;
+	for (unsigned op = 0; op < 256; ++op) {
+		for (int window = 0; window < 2; ++window) {
+			assert(!connect_as(policy.owner, 1, UINT64_MAX)); /* not the owner: there is none */
+			session_window = window;
+			const unsigned before = managed;
+			uint8_t body[34] = {(uint8_t)op, NU54_OWNER_REGISTER};
+			const bool listed = op == 2 || op == 3 || op == NU54_OWNER_DOCUMENT_OP || op == NU54_SPEND_RESET_NONCE_OP ||
+					    op == NU54_SPEND_OPERATOR_RESET_OP || (op == 1 && window);
+			const int took = phone_asks(NU54_V2_MANAGE, body, op == 1 ? sizeof(body) : 1, real + 90);
+			if (listed) {
+				assert(!took && managed == before + 1 && !link.closed);
+				++passed;
+			} else {
+				assert(took == -1 && managed == before && link.closed);
+			}
+		}
+	}
+	assert(passed == 2 * 5 + 1);
+	/* The other commands a management session carries (nu54_transport_v2.c, allowed): refused
+	 * before their handlers. */
+	static const nu54_v2_command others[] = {NU54_V2_STATUS, NU54_V2_PAY_PREPARE, NU54_V2_CLOCK};
+	for (size_t i = 0; i < sizeof(others) / sizeof(others[0]); ++i) {
+		assert(!connect_as(policy.owner, 1, UINT64_MAX));
+		session_window = true;
+		const unsigned before = managed;
+		uint8_t body[NU54_CLOCK_SET_REQUEST_SIZE] = {NU54_CLOCK_SET_OP};
+		put64(body + 1, real);
+		assert(phone_asks(others[i], body, sizeof(body), real + 90) == -1 && managed == before && !answered &&
+		       link.closed);
+	}
+	session_window = false;
+	end_session();
+}
+
 /* The audit's eighth finding named tests that were missing. Here: a write the storage refuses with
  * the power on. */
 #define ORDER_RECORD 0x5550 /* ORDER_RECORD_UID of device_order.c */
@@ -2148,6 +2196,7 @@ int main(int argc, char **argv)
 	test_the_latest_time_comes_down();
 	test_the_phone_alone_moves_a_day();
 	test_a_session_from_before_the_owner();
+	test_a_stranger_asks_only_the_list();
 	test_a_write_that_fails();
 	test_orders_approved_after_the_clock_moved();
 	test_an_approval_that_cannot_be_saved();

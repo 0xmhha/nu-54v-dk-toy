@@ -119,8 +119,10 @@ int nu54_install_accept(const uint8_t *bundle, size_t length, const uint8_t chal
 	    !nonzero(decoded.allowlist.contract, 20) || !nonzero(decoded.allowlist.token, 20) ||
 	    !nonzero(decoded.allowlist.beneficiary, 20) || !nonzero(decoded.merchant_signer, 20) ||
 	    !nonzero(decoded.merchant, 32) ||
-	    !nonzero(decoded.owner, 32) || !nonzero(decoded.terminal, 32) ||
-	    !memcmp(decoded.owner, decoded.terminal, 32) || decoded.display[0] != 4 ||
+	    /* The owner field names no phone in a new grant (zero) and names one the board no longer
+	     * asks for in an older grant (board-held-enrollment.md 4.4). */
+	    !nonzero(decoded.terminal, 32) ||
+	    (nonzero(decoded.owner, 32) && !memcmp(decoded.owner, decoded.terminal, 32)) || decoded.display[0] != 4 ||
 	    decoded.recovery[0] != 4 || !memcmp(decoded.display, decoded.recovery, 65) ||
 	    (previous->revision && memcmp(previous->recovery, decoded.recovery, 65)))
 		return -1;

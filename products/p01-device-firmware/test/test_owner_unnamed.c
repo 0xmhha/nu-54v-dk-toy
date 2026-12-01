@@ -1,0 +1,222 @@
+/* Registration when the grant names no phone (board-held-enrollment.md, decision 2 of 2026-12-02):
+ * any phone opens the session of a board without an owner, asks only what
+ * nu54_owner_session_admits lists, and the first phone that proves its key and gets SW1 becomes the
+ * owner. A second phone at the same time gets nowhere. The board's own core code with OpenSSL keys. */
+#include "nu54_owner.h"
+#include "nu54_spending.h"
+
+#include <assert.h>
+#include <openssl/evp.h>
+#include <openssl/x509.h>
+#include <stdio.h>
+#include <string.h>
+
+static int save(void *context, unsigned record, const void *data, size_t size)
+{
+	(void)context; (void)record; (void)data; (void)size;
+	return 0;
+}
+
+static uint8_t random_fill = 5;
+static int random_bytes(uint8_t *bytes, size_t size)
+{
+	memset(bytes, random_fill++, size);
+	return 0;
+}
+
+static int hash(const uint8_t *bytes, size_t size, uint8_t digest[32])
+{
+	return EVP_Digest(bytes, size, digest, NULL, EVP_sha256(), NULL) == 1 ? 0 : -1;
+}
+
+static int verify(const uint8_t *bytes, size_t size, const uint8_t digest[32], const uint8_t *sig, size_t sig_size)
+{
+	EVP_PKEY *key = d2i_PUBKEY(NULL, &bytes, (long)size);
+	EVP_PKEY_CTX *ctx = EVP_PKEY_CTX_new(key, NULL);
+	bool ok = ctx && EVP_PKEY_verify_init(ctx) == 1 && EVP_PKEY_CTX_set_signature_md(ctx, EVP_sha256()) == 1 &&
+		  EVP_PKEY_verify(ctx, sig, sig_size, digest, 32) == 1;
+	EVP_PKEY_CTX_free(ctx);
+	EVP_PKEY_free(key);
+	return ok ? 0 : -1;
+}
+
+static const nu54_owner_crypto crypto = {random_bytes, hash, verify};
+
+/* A phone: its key, the SPKI the board pins (SHA-256), and the TLS session it holds. */
+struct phone {
+	EVP_PKEY *key;
+	uint8_t spki[91];
+	nu54_v2_link link;
+};
+
+static void phone_new(struct phone *phone, uint8_t epoch)
+{
+	phone->key = EVP_PKEY_Q_keygen(NULL, NULL, "EC", "prime256v1");
+	uint8_t *cursor = phone->spki;
+	assert(phone->key && i2d_PUBKEY(phone->key, &cursor) == 91);
+	phone->link = (nu54_v2_link){.profile = NU54_V2_MANAGEMENT, .local = NU54_V2_BOARD, .peer = NU54_V2_OWNER,
+		.epoch = {epoch}};
+	assert(!hash(phone->spki, sizeof(phone->spki), phone->link.peer_identity));
+}
+
+static int begin(nu54_owner_enrollment *enrollment, const nu54_vault *vault, struct phone *phone, uint64_t now,
+		 const uint8_t *named)
+{
+	uint8_t body[34] = {1, NU54_OWNER_REGISTER};
+	memcpy(body + 2, phone->link.peer_identity, 32);
+	const nu54_v2_request request = {.command = NU54_V2_MANAGE, .expires = now + 60, .payload = body,
+		.payload_length = sizeof(body), .id = {1}};
+	return nu54_owner_begin(enrollment, vault, &crypto, &phone->link, &request, now, named);
+}
+
+/* The phone signs the challenge it holds as the proof (op 2). */
+static int prove(nu54_owner_enrollment *enrollment, const nu54_vault *vault, struct phone *phone,
+		 const uint8_t challenge[NU54_OWNER_CHALLENGE_SIZE], uint64_t now)
+{
+	uint8_t proof[300] = {2};
+	memcpy(proof + 1, challenge, NU54_OWNER_CHALLENGE_SIZE);
+	proof[131] = sizeof(phone->spki);
+	memcpy(proof + 132, phone->spki, sizeof(phone->spki));
+	size_t signature_size = 80;
+	EVP_MD_CTX *sign = EVP_MD_CTX_new();
+	assert(sign && EVP_DigestSignInit(sign, NULL, EVP_sha256(), NULL, phone->key) == 1);
+	assert(EVP_DigestSign(sign, proof + 133 + sizeof(phone->spki), &signature_size, challenge,
+			      NU54_OWNER_CHALLENGE_SIZE) == 1);
+	EVP_MD_CTX_free(sign);
+	proof[132 + sizeof(phone->spki)] = (uint8_t)signature_size;
+	const nu54_v2_request request = {.command = NU54_V2_MANAGE, .expires = now + 60, .payload = proof,
+		.payload_length = 133 + sizeof(phone->spki) + signature_size, .id = {2}};
+	return nu54_owner_prove(enrollment, vault, &crypto, &phone->link, &request, now, 9);
+}
+
+/* What nu54_owner_session_admits must answer for a phone that is not the registered owner. */
+static bool listed(nu54_v2_command command, uint8_t op, uint8_t operation, bool window)
+{
+	if (command != NU54_V2_MANAGE) return false;
+	if (op == 1) return window && operation == NU54_OWNER_REGISTER;
+	return op == 2 || op == 3 || op == NU54_OWNER_DOCUMENT_OP || op == NU54_SPEND_RESET_NONCE_OP ||
+	       op == NU54_SPEND_OPERATOR_RESET_OP;
+}
+
+/* Every command, every op 0..255, both window states, for a phone that is not the owner, and for
+ * the owner itself. Returns how many (command, op) pairs the stranger may ask with the window open. */
+static unsigned sweep(const nu54_vault *vault, const uint8_t stranger[32], const uint8_t *owner)
+{
+	static const nu54_v2_command commands[] = {NU54_V2_MANAGE, NU54_V2_PAY_PREPARE, NU54_V2_STATUS,
+		NU54_V2_NEARBY_SUBMIT, NU54_V2_REPLY, NU54_V2_CLOCK, (nu54_v2_command)0, (nu54_v2_command)200};
+	unsigned admitted = 0;
+	for (size_t c = 0; c < sizeof(commands) / sizeof(commands[0]); ++c) {
+		for (unsigned op = 0; op < 256; ++op) {
+			for (unsigned operation = 0; operation < 7; ++operation) {
+				for (int window = 0; window < 2; ++window) {
+					uint8_t body[34] = {(uint8_t)op, (uint8_t)operation};
+					const bool got = nu54_owner_session_admits(vault, stranger, commands[c], body, sizeof(body),
+										   window);
+					assert(got == listed(commands[c], (uint8_t)op, (uint8_t)operation, window));
+					if (got && window && operation == NU54_OWNER_REGISTER) ++admitted;
+					/* The op alone, as the status and the document are sent. */
+					assert(nu54_owner_session_admits(vault, stranger, commands[c], body, 1, window) ==
+					       (op != 1 && listed(commands[c], (uint8_t)op, 0, window)));
+					if (owner)
+						assert(nu54_owner_session_admits(vault, owner, commands[c], body, sizeof(body), window));
+				}
+			}
+		}
+		/* Nothing to read is nothing to allow. */
+		assert(!nu54_owner_session_admits(vault, stranger, commands[c], NULL, 0, true));
+	}
+	return admitted;
+}
+
+static void test_who_may_ask_what(void)
+{
+	const uint8_t stranger[32] = {0x51}, owner[32] = {0x77};
+	nu54_vault vault = {.enabled = true, .record.identity = {42}};
+	assert(sweep(&vault, stranger, NULL) == 6); /* new board: ops 1 (window), 2, 3, 0x86, 0x7d, 0x7e */
+	vault.record = (nu54_vault_record){.generation = 3, .flags = NU54_VAULT_REVOKED | NU54_VAULT_RELEASED};
+	assert(sweep(&vault, stranger, NULL) == 6); /* released by a reset */
+	vault.record = (nu54_vault_record){.generation = 3, .flags = NU54_VAULT_REVOKED};
+	assert(sweep(&vault, stranger, NULL) == 6); /* revoked: the session itself is refused (session_pin) */
+	vault.record = (nu54_vault_record){.generation = 4};
+	memcpy(vault.record.owner, owner, 32);
+	assert(sweep(&vault, stranger, owner) == 6); /* owned: the owner asks anything */
+	/* A vault that is off says nothing about who owns the board: only the list. */
+	vault.enabled = false;
+	assert(sweep(&vault, owner, NULL) == 6);
+	assert(!nu54_owner_session_admits(NULL, owner, NU54_V2_MANAGE, (const uint8_t[]){3}, 1, true));
+}
+
+static void test_the_session_is_pinned_to_no_phone(void)
+{
+	const uint8_t *pin = (const uint8_t *)"x";
+	nu54_vault vault = {.enabled = true};
+	assert(nu54_owner_session_pin(&vault, NULL, &pin) && pin == NULL); /* new */
+	vault.record = (nu54_vault_record){.generation = 3, .flags = NU54_VAULT_REVOKED | NU54_VAULT_RELEASED};
+	pin = (const uint8_t *)"x";
+	assert(nu54_owner_session_pin(&vault, NULL, &pin) && pin == NULL); /* released */
+	vault.record = (nu54_vault_record){.generation = 3, .flags = NU54_VAULT_REVOKED};
+	assert(!nu54_owner_session_pin(&vault, NULL, &pin)); /* revoked: nobody */
+	vault.record = (nu54_vault_record){.generation = 4, .owner = {9}};
+	assert(nu54_owner_session_pin(&vault, NULL, &pin) && pin == vault.record.owner); /* owned: the owner */
+}
+
+static void test_first_phone_registers_and_a_second_gets_nowhere(void)
+{
+	nu54_vault vault = {.enabled = true, .storage.write = save, .record.identity = {42}};
+	struct phone first, second;
+	phone_new(&first, 1);
+	phone_new(&second, 2);
+	nu54_owner_enrollment enrollment = {0};
+
+	/* With no phone named, the session's own phone may start; a target other than itself may not. */
+	uint8_t body[34] = {1, NU54_OWNER_REGISTER};
+	memcpy(body + 2, second.link.peer_identity, 32);
+	const nu54_v2_request other = {.command = NU54_V2_MANAGE, .expires = 100, .payload = body,
+		.payload_length = sizeof(body), .id = {1}};
+	assert(nu54_owner_begin(&enrollment, &vault, &crypto, &first.link, &other, 10, NULL) < 0);
+	assert(begin(&enrollment, &vault, &first, 10, NULL) == 0);
+	uint8_t challenge[NU54_OWNER_CHALLENGE_SIZE];
+	memcpy(challenge, enrollment.record, sizeof(challenge));
+
+	/* The second phone, in its own session at the same time: no second start, and the first
+	 * phone's challenge proved with its key or relayed by it does not count. */
+	assert(begin(&enrollment, &vault, &second, 11, NULL) < 0);
+	assert(prove(&enrollment, &vault, &second, challenge, 11) < 0);
+	nu54_v2_link relayed = second.link;
+	memcpy(second.link.epoch, first.link.epoch, sizeof(first.link.epoch)); /* even on the first's session */
+	assert(prove(&enrollment, &vault, &second, challenge, 11) < 0);
+	second.link = relayed;
+	assert(!enrollment.proven);
+
+	/* The first phone proves its key; SW1 makes it the owner. */
+	assert(prove(&enrollment, &vault, &first, challenge, 12) == 0);
+	assert(nu54_owner_confirm(&enrollment, &vault, &first.link, 13, 9, true) == 0);
+	assert(vault.record.generation == 1 && !memcmp(vault.record.owner, first.link.peer_identity, 32));
+
+	/* From now on the second phone may not register, and asks only what the list allows. */
+	assert(begin(&enrollment, &vault, &second, 14, NULL) < 0);
+	const uint8_t status[1] = {3}, account[1] = {0x7f};
+	assert(nu54_owner_session_admits(&vault, second.link.peer_identity, NU54_V2_MANAGE, status, 1, true));
+	assert(!nu54_owner_session_admits(&vault, second.link.peer_identity, NU54_V2_MANAGE, account, 1, true));
+	assert(nu54_owner_session_admits(&vault, first.link.peer_identity, NU54_V2_MANAGE, account, 1, false));
+
+	/* A reset releases the owner, and the second phone may register then. */
+	assert(nu54_vault_release(&vault) == 0);
+	assert(begin(&enrollment, &vault, &second, 20, NULL) == 0);
+	nu54_owner_cancel(&enrollment);
+
+	/* A phone a caller still names keeps its meaning in the core: another phone may not start. */
+	uint8_t named[32] = {0x66};
+	assert(begin(&enrollment, &vault, &second, 21, named) < 0);
+	EVP_PKEY_free(first.key);
+	EVP_PKEY_free(second.key);
+}
+
+int main(void)
+{
+	test_who_may_ask_what();
+	test_the_session_is_pinned_to_no_phone();
+	test_first_phone_registers_and_a_second_gets_nowhere();
+	puts("owner unnamed ok");
+	return 0;
+}

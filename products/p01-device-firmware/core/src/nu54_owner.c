@@ -1,4 +1,5 @@
 #include "nu54_owner.h"
+#include "nu54_spending.h"
 
 #include <string.h>
 
@@ -34,6 +35,28 @@ bool nu54_owner_session_pin(const nu54_vault *vault, const uint8_t enrollment[32
 	if (!vault->enabled || ((vault->record.flags & NU54_VAULT_REVOKED) && !released)) return false;
 	*pin = released || !vault->record.generation ? enrollment : vault->record.owner;
 	return true;
+}
+
+bool nu54_owner_session_admits(const nu54_vault *vault, const uint8_t peer[32], nu54_v2_command command,
+			       const uint8_t *payload, size_t length, bool window)
+{
+	if (!vault || !peer) return false;
+	const bool owned = vault->enabled && vault->record.generation &&
+			   !(vault->record.flags & (NU54_VAULT_REVOKED | NU54_VAULT_RELEASED));
+	if (owned && !memcmp(vault->record.owner, peer, sizeof(vault->record.owner))) return true;
+	if (command != NU54_V2_MANAGE || !payload || !length) return false;
+	switch (payload[0]) {
+	case 1:
+		return window && length >= 2 && payload[1] == NU54_OWNER_REGISTER;
+	case 2:
+	case 3:
+	case NU54_OWNER_DOCUMENT_OP:
+	case NU54_SPEND_RESET_NONCE_OP:
+	case NU54_SPEND_OPERATOR_RESET_OP:
+		return true;
+	default:
+		return false;
+	}
 }
 
 int nu54_owner_status(const nu54_vault *vault, const nu54_owner_crypto *crypto,
@@ -72,7 +95,8 @@ static int begin(nu54_owner_enrollment *enrollment, const nu54_vault *vault, con
 	if (lost != (operation == NU54_OWNER_REPLACE_LOST)) return -1;
 	switch (operation) {
 	case NU54_OWNER_REGISTER:
-		if (!virgin || !enrollment_peer || memcmp(peer, enrollment_peer, 32) || memcmp(peer, target, 32)) return -1;
+		/* A grant that names no phone (NULL) lets the session's own phone register. */
+		if (!virgin || (enrollment_peer && memcmp(peer, enrollment_peer, 32)) || memcmp(peer, target, 32)) return -1;
 		break;
 	case NU54_OWNER_REPLACE_LOST:
 		if (!active || memcmp(peer, target, 32) || !memcmp(peer, vault->record.owner, 32)) return -1;

@@ -25,9 +25,27 @@ typedef struct {
 	bool issued, proven, independent;
 } nu54_owner_enrollment;
 
-/* Which phone may open an owner session: the enrolled owner, or the grant's phone while the board
- * has no owner (new, or released by a reset). A revoked owner leaves no one. */
+/* Which phone may open an owner session: the enrolled owner, or `enrollment` while the board has no
+ * owner (new, or released by a reset). A revoked owner leaves no one. Grants name no phone any more
+ * (board-held-enrollment.md, decision 2 of 2026-12-02): the board passes NULL, and *pin is then
+ * NULL while there is no owner, so that any phone opens the session and
+ * nu54_owner_session_admits decides what it may ask. */
 bool nu54_owner_session_pin(const nu54_vault *, const uint8_t enrollment[32], const uint8_t **pin);
+
+/* The enrollment document (board-held-enrollment.md 4.1). Request: the op alone. Reply: the op, the
+ * grant's length (2, big-endian) and the grant the board stores, byte for byte. */
+#define NU54_OWNER_DOCUMENT_OP 0x86
+#define NU54_OWNER_DOCUMENT_HEADER 3
+
+/* Whether a management session may ask this. The registered owner's session may ask anything (each
+ * handler checks its own rules). Any other phone's session (the board has no owner, and grants name
+ * no phone) may ask only: the status (3), the enrollment document (0x86), the proof of a
+ * registration (2), the operator's signed reset (0x7d, 0x7e), and the start of a registration (1
+ * with operation 1) when the session was bound while SW4's window was open (`window`). Every other
+ * request, of every command, is refused. A recovery session (SW3) has its own list and does not come
+ * here. */
+bool nu54_owner_session_admits(const nu54_vault *, const uint8_t peer[32], nu54_v2_command,
+			       const uint8_t *payload, size_t length, bool window);
 int nu54_owner_status(const nu54_vault *, const nu54_owner_crypto *, const nu54_owner_enrollment *,
 		      uint8_t [NU54_OWNER_STATUS_SIZE]);
 

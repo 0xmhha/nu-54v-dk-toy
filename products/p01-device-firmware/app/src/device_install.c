@@ -515,6 +515,16 @@ int device_install_restore(uint8_t *bundle, size_t capacity, mbedtls_x509_crt *c
 	return 0;
 }
 
+int device_install_document(uint8_t *bundle, size_t capacity, size_t *length)
+{
+	nu54_install_policy decoded;
+	size_t ca_length, board_length;
+	return active && bundle && length && !grant_read(bundle, capacity, length) &&
+	       !nu54_install_restore(bundle, *length, identity, payer, &floor, hash, device_install_verify_authority,
+				     &decoded, &ca_length, &board_length) &&
+	       decoded.revision == policy.revision ? 0 : -1;
+}
+
 /* The hold of the saved time while it still lies ahead of `earliest`, else none. */
 static uint64_t hold_after(uint64_t earliest)
 {

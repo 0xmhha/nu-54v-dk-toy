@@ -147,6 +147,10 @@ static int pay_link_waiting(void) { return 0; }
 static void board_io_set_prompt(uint32_t prompt) { shown_prompt = prompt; }
 static void status_led_waiting(bool on) { lamp_waits = on; }
 static int poll_install(int64_t now) { (void)now; ++installs_polled; return 0; }
+/* SW4's window as install_window_live reports it to poll_tls, and what poll_tls keeps of it. */
+static bool window_open;
+static bool session_window;
+static bool install_window_live(int64_t now) { (void)now; return window_open; }
 
 /* What the phone's certificate says, and the key its handshake proved (as device_tls_v2_bind). */
 static struct {
@@ -504,8 +508,48 @@ static void test_a_time_that_waits_for_the_button(void)
 	assert(connection && bound);
 }
 
+/* A board without an owner pins its management session to no phone, since grants name none. Only a
+ * management session that was bound while SW4's window was open may start a registration
+ * (board-held-enrollment.md 4.3): the window closing later does not take that from it, a window
+ * opened after the bind does not give it, and a payment session never has it. */
+static void test_the_window_is_taken_at_the_bind(void)
+{
+	const uint8_t stranger[32] = {0x51};
+	for (int open = 0; open < 2; ++open) {
+		fresh();
+		vault.record.generation = 0;
+		memcpy(presented.key, stranger, 32);
+		window_open = open;
+		session_window = !open; /* whatever an earlier session left */
+		handshake = 0;
+		open_and_send(NU54_V2_MANAGEMENT, 40);
+		run(100);
+		assert(bound && !asked_pin && !asked_period && session_window == (bool)open);
+		window_open = !open;
+		run(100);
+		assert(bound && session_window == (bool)open);
+	}
+	fresh();
+	window_open = true;
+	memcpy(presented.key, policy.terminal, 32);
+	handshake = 0;
+	open_and_send(NU54_V2_PAYMENT, 40);
+	run(100);
+	assert(bound && !session_window);
+	/* An owned board still pins its owner, window or not. */
+	fresh();
+	window_open = true;
+	handshake = 0;
+	open_and_send(NU54_V2_MANAGEMENT, 40);
+	run(100);
+	assert(bound && asked_pin == vault.record.owner && session_window);
+	window_open = false;
+	fresh();
+}
+
 int main(void)
 {
+	test_the_window_is_taken_at_the_bind();
 	test_the_start();
 	test_the_first_write_opens_the_session();
 	test_the_work_item_binds_and_feeds_it();

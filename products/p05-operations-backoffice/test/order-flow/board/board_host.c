@@ -467,10 +467,22 @@ static int sign(void *context, const uint8_t digest[32], uint8_t signature[64]);
 void device_pilot_button(uint32_t prompt, bool approved);
 void device_pilot_button_reset(void);
 int device_install_verify_authority(const uint8_t *data, size_t length, const uint8_t signature[64]);
+/* Board-held enrollment (board-held-enrollment.md 4.1, 4.3): the enrollment document's reply and
+ * the SW4 window of the session. This board has no SW4: its sessions are bound outside the window. */
+static bool session_window;
+static uint8_t document[NU54_OWNER_DOCUMENT_HEADER + NU54_INSTALL_BUNDLE_MAX];
+static void sys_put_be16(uint16_t value, uint8_t *out) { out[0] = (uint8_t)(value >> 8); out[1] = (uint8_t)value; }
+static int device_install_document(uint8_t *bundle, size_t capacity, size_t *length);
 #ifdef NU54_TOKEN_UNIT
 #include "token_unit.h"
 #endif
 #include "board_pilot.h"
+
+/* The stored grant, as this board keeps it (it checks no signature and no floor; see below). */
+static int device_install_document(uint8_t *bundle, size_t capacity, size_t *length)
+{
+	return device_install_policy() && !grant_read(bundle, capacity, length) ? 0 : -1;
+}
 
 /* ---- commands ---- */
 static size_t unhex(const char *text, uint8_t *out, size_t capacity)
