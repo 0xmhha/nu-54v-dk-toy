@@ -381,7 +381,7 @@ static void test_the_work_item_binds_and_feeds_it(void)
 	run(100);
 	assert(frames.count == 2 && frames.length == 30 && frames.first == 0x43 && !asked_pin);
 
-	/* A board without an owner binds to the phone its grant names, and asks for no period: only a
+	/* A board without an owner pins its session to no phone, since grants name none, and asks for no period: only a
 	 * registered owner comes in with a certificate that is not valid yet. */
 	fresh();
 	vault.record.generation = 0;
@@ -389,7 +389,7 @@ static void test_the_work_item_binds_and_feeds_it(void)
 	handshake = 0;
 	open_and_send(NU54_V2_MANAGEMENT, 40);
 	run(100);
-	assert(bound && asked_pin == policy.owner && !asked_period && !session_validity.until && !clock_only);
+	assert(bound && !asked_pin && !asked_period && !session_validity.until && !clock_only);
 	fresh();
 	vault.record.generation = 0;
 	memcpy(presented.key, policy.owner, 32);
