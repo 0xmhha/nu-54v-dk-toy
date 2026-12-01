@@ -47,8 +47,8 @@ endif()
 
 # The spending image as shipped keeps a BIP-39 seed (CONFIG_NU54_SPENDING_HD), not one PSA key. With this on,
 # the board is built that way: the seed's sources, seed_host.c for PSA's random bytes, hashes and HMAC, and the
-# pilot's account requests. Off until board_host.c's `digest` command signs with the wallet's own code.
-option(NU54_ORDER_FLOW_SEED "Build the board with the spending seed, as the shipping image does" OFF)
+# pilot's account requests. On by default (owner decision 2026-12-01); off builds the earlier single PSA key.
+option(NU54_ORDER_FLOW_SEED "Build the board with the spending seed, as the shipping image does" ON)
 set(SEED_PILOT)
 if(NU54_ORDER_FLOW_SEED)
   set(SEED_PILOT spending_accounts)
