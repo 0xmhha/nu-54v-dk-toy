@@ -106,6 +106,18 @@ pnpm -C products/p02-user-app test customerOrderBuild orderPaymentTrust storeOrd
 - 주문 계약을 새로 배포하거나 토큰을 바꾸면 `contract`·`asset`·`token`이 달라져 앱을 다시 내야 한다. 옛 앱은 새 계약의 견적을 거절한다.
 - 매장의 견적 서명 키나 받는 주소를 바꾸는 것(`scheduleMerchantConfiguration` 뒤 24시간이 지나 `configureMerchant`)은 앱을 다시 내지 않는다. 앱이 결제 때마다 계약에서 읽는다. 기다리는 동안에는 옛 값이 그대로 유효하다. 확정된 블록을 읽으므로 적용 직후 잠깐은 옛 값으로 검증해 새 견적을 거절할 수 있다.
 
+### 보드 등록서를 확인하는 운영자 공개키
+
+보드 등록(W04)과 분실 복구(W06)에는 입력 칸이 없다. 사용자가 목록에서 보드를 고르면 앱은 고정하지 않은 TLS로 연결해 상태(`0x03`)와 보드가 저장한 운영자 허가(`0x86`)를 읽고, 앱 빌드에 묶인 등록 기관(enrollment authority) 공개키로 서명을 확인한 뒤에만 그 보드를 저장한다(설계 `docs/content/commercial/architecture/board-held-enrollment.md` 3.2). 확인 규칙은 `src/wallet/ownerWire.ts`의 `readBoardDocument`, 휴대전화가 스스로 서명하는 owner 인증서 양식은 `src/wallet/ownerCertificate.ts`에 있다.
+
+공개키는 펌웨어와 같은 환경 변수 `NU54_INSTALL_AUTHORITY_HEX`로 번들할 때 묶는다(`build-tools/enrollment-authority.js`, `babel.config.js`, 묶이는 곳은 `src/wallet/enrollmentAuthorityDeployment.ts`). 값은 압축하지 않은 P-256 점(`04`와 16진수 128자)이고, 키를 바꾸는 동안에는 쉼표로 두 개까지 묶는다. 펌웨어 빌드는 점 하나만 받으므로 두 개를 묶은 값으로 펌웨어를 빌드하면 `fw.py`에서 멈춘다. 형식이 틀린 값은 번들이 멈추고, 저장소 그대로의 빌드는 키가 없어 보드를 찾기는 하지만 등록하지 않는다.
+
+```bash
+export NU54_INSTALL_AUTHORITY_HEX=$(python3 ../p01-device-firmware/scripts/enroll_board.py authority-pin /secure/enrollment-authority.pub)
+NU54_INSTALL_AUTHORITY_HEX="$CURRENT,$NEXT" npx react-native start --reset-cache   # 키를 바꾸는 동안
+pnpm -C products/p02-user-app test boardDocument enrollmentAuthorityBuild ownerCertificate ownerSessionDiscovery boardHeldEnrollmentUi
+```
+
 플랫폼마다 다른 점(`packages/protocol/platform/android/com/nu54/protocol/CommerceHttp.kt`, `platform/ios/CommerceHttp.h`). 서버를 준비할 때 더 좁은 쪽에 맞춘다.
 
 | 항목 | Android | iOS | 서버가 할 일 |
