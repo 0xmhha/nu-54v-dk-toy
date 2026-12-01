@@ -6,9 +6,13 @@ import {Card, KitButton, Row, Section} from '../ui/kit.tsx';
 import {color, font, radius, type} from '../ui/theme.ts';
 import {AmountLine, PickupTicket} from './paymentParts.tsx';
 import {PaidMark} from './Motion.tsx';
+import {pinIsLocked} from '../wallet/ownerWire.ts';
 
 // States of an order paid with the owner's board into the escrow. CustomerOrders decides the state;
 // this file only draws it, so the fixture demo and the tests show the same screens.
+
+/** A board whose PIN is locked for good pays nothing any more (ownerWire.ts pinLocked). */
+const pinLockedDetail = 'PIN을 10번 틀려 보드의 PIN이 잠겨 결제할 수 없습니다. 내 보드에서 남은 돈을 반납받을 주소로 보내세요.';
 
 export type OrderBlock = 'no-board' | 'wrong-account' | 'unsupported' | 'answered' | 'board-unready' | 'over-limit' | 'over-daily' | 'pin-wait' | 'token' | 'balance' | 'expired' | 'key-lost' | 'clock';
 export type OrderBoard = {perPayment: string; left: string; balance?: string};
@@ -128,8 +132,9 @@ function Confirm({view, actions, busy, storePage}: {view: Extract<OrderPaymentVi
       <Row label="오늘 남은 한도" value={view.board.left} />
       <Row label="보드 계정 잔액" value={view.board.balance ?? '지금 확인할 수 없음'} />
     </View></Section>}
-    {block ? <Notice title={block.title} detail={reason === 'pin-wait' && view.pinWait
-      ? `${block.detail} 약 ${Math.ceil(view.pinWait / 60)}분 남았습니다.` : block.detail} tone="stop">
+    {block ? <Notice title={reason === 'pin-wait' && view.pinWait && pinIsLocked(view.pinWait) ? 'PIN이 잠겼습니다' : block.title}
+      detail={reason === 'pin-wait' && view.pinWait ? pinIsLocked(view.pinWait) ? pinLockedDetail
+        : `${block.detail} 약 ${Math.ceil(view.pinWait / 60)}분 남았습니다.` : block.detail} tone="stop">
       {view.spent && <Text style={styles.noticeBody}>{spentNotice(view.amount)}</Text>}
       {block.next && <KitButton label={block.next[0]} run={actions[block.next[1]]} disabled={busy} variant="secondary" />}
     </Notice> : <>

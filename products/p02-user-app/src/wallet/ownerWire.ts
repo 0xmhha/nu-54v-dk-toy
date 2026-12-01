@@ -109,6 +109,15 @@ export const accountProofOperation = 0x79;
 export const setReturnOperation = 0x7a, returnOperation = 0x7b, resetOperation = 0x7c, resetNonceOperation = 0x7d, operatorResetOperation = 0x7e;
 /** op, token(20), to(20), amount(8), validBefore(8), nonce(32). Boards without it never get one: see `sends`. */
 export const sendOperation = 0x80;
+/** op: SW1, the old PIN, then the new PIN twice on the board. The board refuses a weak new PIN (0000, 1234, 9876). */
+export const pinChangeOperation = 0x8a;
+/**
+ * `pinWait` of a board whose PIN is locked for good after ten wrong PINs (firmware DEVICE_PIN_LOCKED), and of one
+ * that has since signed the return (DEVICE_PIN_LOCKED_RETURNED). A locked board takes no PIN: it only sends what it
+ * holds to its stored return address, on SW1 alone, and after that return its buttons reset it without the PIN.
+ */
+export const pinLocked = 0x7fffffff, pinLockedReturned = 0x7ffffffe;
+export const pinIsLocked = (wait: number) => wait >= pinLockedReturned;
 
 export function readSpendingStatus(payload: Uint8Array): SpendingStatus {
   // One more byte of capabilities, when the firmware has any: 1 is sending.

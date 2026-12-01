@@ -18,7 +18,7 @@ import {verifyChainSigned, type ChainTransfer} from './chainTransfer.ts';
 import type {PhoneReplacementCheckpoint, SigningReservation} from './profile.ts';
 import {validateRecovery, type RecoveryContext, type RecoveryTrust} from './recoveryProof.ts';
 import {readOwnerIdleLock, ownerIdleLockOperation, readOwnerLimits, ownerLimitChange, ownerLimitChangeApplied, ownerLimitInitialize, ownerFinalityReconcile, ownerFinalityReplacement, ownerFinalityEnrollment, ownerSetActivate, ownerSetCaps, ownerSetChange, ownerSetOps, readOwnerLimitSet, type OwnerLimits} from './ownerLimitsWire.ts';
-import {accountProofOperation, operatorResetOperation, OWNER_GATT, resetNonceOperation, resetOperation, returnOperation, sendOperation, setReturnOperation, ownerBegin, ownerProof, readAccountProof, readOwnerAddress, readSpendingStatus, readStatus, spendingStatusOperation, validateChallenge, type Enrollment, type OwnerStatus, type SpendingStatus} from './ownerWire.ts';
+import {accountProofOperation, operatorResetOperation, OWNER_GATT, pinChangeOperation, pinIsLocked, resetNonceOperation, resetOperation, returnOperation, sendOperation, setReturnOperation, ownerBegin, ownerProof, readAccountProof, readOwnerAddress, readSpendingStatus, readStatus, spendingStatusOperation, validateChallenge, type Enrollment, type OwnerStatus, type SpendingStatus} from './ownerWire.ts';
 
 import {checkLoginSignature,readIssuedLogin} from './dapp/loginWire.ts';
 import type {DappScope} from './dapp/gate.ts';
@@ -586,11 +586,20 @@ export class OwnerSession {
     return reply.payload;
   }
 
-  private async readyForAction(generation:bigint,account:string) {
+  /** `returnOnly`: the return, the one action a board with a locked PIN still takes (SW1, no PIN). */
+  private async readyForAction(generation:bigint,account:string,returnOnly=false) {
     const board=await this.spendingStatus(generation);
     if(board.account!==account) throw new Error('ACCOUNT_CHANGED');
-    if(board.pinWait>0) throw new Error('ORDER_PIN_WAIT');
+    if(pinIsLocked(board.pinWait)) { if(!returnOnly) throw new Error('PIN_LOCKED'); }
+    else if(board.pinWait>0) throw new Error('ORDER_PIN_WAIT');
     return board;
+  }
+
+  /** The board takes the old PIN and a new one twice, all on its buttons; nothing of the PIN travels. */
+  async changePin(generation:bigint,account:string,onBoard:()=>void) {
+    await this.readyForAction(generation,account);
+    const reply=await this.spendingAction(Uint8Array.of(pinChangeOperation),onBoard);
+    if(reply.length!==1) throw new Error('BOARD_REPLY');
   }
 
   /** Stores where returned money goes. The board takes it once per wallet. */
@@ -625,7 +634,7 @@ export class OwnerSession {
 
   /** The board signs the transfer of `amount` to its stored return address, and to nothing else. */
   async signReturn(generation:bigint,transfer:{token:string;payer:string;to:string;amount:bigint;validBefore:number;nonce:string},onBoard:()=>void,tokenName=orderTokenName,counts:Counts=dollarToken) {
-    const board=await this.readyForAction(generation,transfer.payer);
+    const board=await this.readyForAction(generation,transfer.payer,true);
     if(board.returnAddress!==transfer.to) throw new Error('RETURN_ADDRESS');
     if(board.orderOpen) throw new Error('BOARD_ORDER_OPEN');
     const asked=Date.now();
@@ -680,7 +689,7 @@ export class OwnerSession {
     if(payment.payerRole!=='owner'||board.account!==payment.payer) throw new Error('PAYMENT_BOARD_BINDING');
     const known=await this.orderAnswer(payment,confirmer,original,tokenName);
     if(known) return known;
-    if(board.pinWait>0) throw new Error('ORDER_PIN_WAIT');
+    if(board.pinWait>0) throw new Error(pinIsLocked(board.pinWait)?'PIN_LOCKED':'ORDER_PIN_WAIT');
     if(amount>fromBoard(board.perPayment,counts)) throw new Error('ORDER_OVER_LIMIT');
     if(amount>fromBoard(board.leftToday,counts)) throw new Error('ORDER_OVER_DAILY');
     const remaining=payment.deadline-Number(time());
