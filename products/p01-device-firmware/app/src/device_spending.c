@@ -6,11 +6,12 @@
 
 #include "device_order.h"
 #include "device_recovery_pin.h"
+#if defined(CONFIG_NU54_SPENDING_HD)
+#include "device_spending_hd.h"
+#endif
 #include "device_vault.h"
 #include "nu54_sig.h"
 
-#define SPEND_KEY ((psa_key_id_t)0x54b2)
-#define SPEND_ALG PSA_ALG_DETERMINISTIC_ECDSA(PSA_ALG_SHA_256)
 #define SPEND_RESET_UID ((psa_storage_uid_t)0x5570)
 #define SPEND_ADDRESS_UID ((psa_storage_uid_t)0x5571)
 #define SPEND_RETURN_UID ((psa_storage_uid_t)0x5572)
@@ -22,11 +23,6 @@ int device_install_forget(void);
 static uint8_t address[20];
 static bool ready;  /* the stored state was read and is consistent */
 static bool wallet; /* the key exists and `address` is its address */
-
-static bool key_missing(psa_status_t status)
-{
-	return status == PSA_ERROR_DOES_NOT_EXIST || status == PSA_ERROR_INVALID_HANDLE;
-}
 
 static bool gone(psa_status_t status)
 {
@@ -45,6 +41,42 @@ static int load(psa_storage_uid_t uid, void *data, size_t size)
 static int store(psa_storage_uid_t uid, const void *data, size_t size)
 {
 	return psa_its_set(uid, size, data, PSA_STORAGE_FLAG_NONE) == PSA_SUCCESS ? 0 : -1;
+}
+
+#if defined(CONFIG_NU54_SPENDING_HD)
+/* The wallet is the seed the board made (device_spending_hd.c). The single key of earlier firmware
+ * is not made any more; the seed's removal also removes such a key. */
+static int open_key(uint8_t out[20])
+{
+	return device_spending_hd_open(out);
+}
+
+static int create_key(void)
+{
+	return device_spending_hd_create();
+}
+
+static bool destroy_key(void)
+{
+	return device_spending_hd_destroy();
+}
+
+static bool key_absent(void)
+{
+	return device_spending_hd_absent();
+}
+
+static int sign_key(const uint8_t digest[32], uint8_t signature[64])
+{
+	return device_spending_hd_sign(address, digest, signature);
+}
+#else
+#define SPEND_KEY ((psa_key_id_t)0x54b2)
+#define SPEND_ALG PSA_ALG_DETERMINISTIC_ECDSA(PSA_ALG_SHA_256)
+
+static bool key_missing(psa_status_t status)
+{
+	return status == PSA_ERROR_DOES_NOT_EXIST || status == PSA_ERROR_INVALID_HANDLE;
 }
 
 /* 1 absent, 0 opened, -1 failure or a key with another policy. */
@@ -91,6 +123,18 @@ static bool key_absent(void)
 	return key_missing(status);
 }
 
+static bool destroy_key(void)
+{
+	return gone(psa_destroy_key(SPEND_KEY));
+}
+
+static int sign_key(const uint8_t digest[32], uint8_t signature[64])
+{
+	size_t used;
+	return psa_sign_hash(SPEND_KEY, SPEND_ALG, digest, 32, signature, 64, &used) == PSA_SUCCESS && used == 64 ? 0 : -1;
+}
+#endif
+
 static bool owner_absent(const nu54_vault *vault)
 {
 	return !vault->record.generation || (vault->record.flags & NU54_VAULT_RELEASED);
@@ -106,7 +150,7 @@ static void forget_wallet(void)
 static int remove_wallet(void)
 {
 	forget_wallet();
-	return gone(psa_destroy_key(SPEND_KEY)) && key_absent() && gone(psa_its_remove(SPEND_ADDRESS_UID)) ? 0 : -1;
+	return destroy_key() && key_absent() && gone(psa_its_remove(SPEND_ADDRESS_UID)) ? 0 : -1;
 }
 
 int device_spending_erase(void)
@@ -114,7 +158,7 @@ int device_spending_erase(void)
 	const uint32_t mark = SPEND_RESET_MARK;
 	ready = false;
 	forget_wallet();
-	if (store(SPEND_RESET_UID, &mark, sizeof(mark)) || !gone(psa_destroy_key(SPEND_KEY)) ||
+	if (store(SPEND_RESET_UID, &mark, sizeof(mark)) || !destroy_key() ||
 	    device_recovery_pin_erase() || device_order_erase() || !gone(psa_its_remove(SPEND_RETURN_UID)) ||
 	    !gone(psa_its_remove(SPEND_ADDRESS_UID)) || device_install_forget() ||
 	    nu54_vault_release(device_vault_owner())) return -1;
@@ -188,9 +232,7 @@ const uint8_t *device_spending_address(void)
 
 int device_spending_sign(const uint8_t digest[32], uint8_t signature[64])
 {
-	size_t used;
-	return ready && wallet &&
-	       psa_sign_hash(SPEND_KEY, SPEND_ALG, digest, 32, signature, 64, &used) == PSA_SUCCESS && used == 64 ? 0 : -1;
+	return ready && wallet && !sign_key(digest, signature) ? 0 : -1;
 }
 
 bool device_spending_return_address(uint8_t out[20])

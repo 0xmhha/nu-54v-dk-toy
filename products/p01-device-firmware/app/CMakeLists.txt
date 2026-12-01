@@ -36,6 +36,18 @@ endif()
 target_sources_ifdef(CONFIG_NU54_SPENDING_PROFILE app PRIVATE src/device_order.c src/device_spending.c
   ${CMAKE_CURRENT_LIST_DIR}/../core/src/nu54_order.c
   ${CMAKE_CURRENT_LIST_DIR}/../core/src/nu54_spending.c)
+# The seed and its accounts. RIPEMD-160 (Bitcoin addresses) comes from the SDK's tf-psa-crypto, as
+# in the wallet-chain build above; the two builds never meet (NU54_SPENDING_PROFILE excludes HD).
+if(CONFIG_NU54_SPENDING_HD)
+  set(NU54_TF_PSA_DIR "${ZEPHYR_OBERON_PSA_CRYPTO_MODULE_DIR}/../tf-psa-crypto")
+  set_source_files_properties(src/device_ripemd160.c PROPERTIES INCLUDE_DIRECTORIES
+    "${NU54_TF_PSA_DIR}/core;${NU54_TF_PSA_DIR}/drivers/builtin/include;${NU54_TF_PSA_DIR}/drivers/builtin/src")
+  target_sources(app PRIVATE src/device_spending_hd.c src/device_ripemd160.c
+    ${CMAKE_CURRENT_LIST_DIR}/../core/src/nu54_bip39.c
+    ${CMAKE_CURRENT_LIST_DIR}/../core/src/nu54_bip39_english.c
+    ${CMAKE_CURRENT_LIST_DIR}/../core/src/nu54_spend_accounts.c
+    ${CMAKE_CURRENT_LIST_DIR}/../core/src/nu54_hd.c)
+endif()
 target_sources_ifdef(CONFIG_NU54_PILOT_TLS app PRIVATE src/device_tls_v2.c src/device_pilot.c
   src/device_install.c src/device_recovery_pin.c ${CMAKE_CURRENT_LIST_DIR}/../core/src/nu54_install.c
   ${CMAKE_CURRENT_LIST_DIR}/../core/src/nu54_running_firmware.c

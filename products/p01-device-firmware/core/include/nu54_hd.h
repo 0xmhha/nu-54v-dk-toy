@@ -33,4 +33,11 @@ int nu54_hd_bip32_public(const uint8_t [NU54_HD_SEED_SIZE], const uint8_t [32], 
 int nu54_hd_bip32_sign(const uint8_t [NU54_HD_SEED_SIZE], const uint8_t [32], nu54_hd_hmac,
 		      const uint32_t *, size_t, const uint8_t [33], const uint8_t [32], uint8_t [64]);
 
+/* The same for a seed of 16 to 64 bytes, such as a BIP-39 seed (64 bytes). */
+int nu54_hd_bip32_public_from(const uint8_t *seed, size_t seed_length, const uint8_t blinding[32], nu54_hd_hmac,
+			      const uint32_t *path, size_t depth, uint8_t public_key[33]);
+int nu54_hd_bip32_sign_from(const uint8_t *seed, size_t seed_length, const uint8_t blinding[32], nu54_hd_hmac,
+			    const uint32_t *path, size_t depth, const uint8_t expected[33], const uint8_t digest[32],
+			    uint8_t signature[64]);
+
 #endif

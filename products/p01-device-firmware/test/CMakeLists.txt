@@ -278,6 +278,25 @@ target_link_libraries(test_spending_store PRIVATE nu54_crypto)
 target_compile_options(test_spending_store PRIVATE -Wall -Wextra -Werror)
 add_test(NAME spending_store COMMAND test_spending_store)
 
+# The spending wallet's seed and accounts (CONFIG_NU54_SPENDING_HD): BIP-39 against the published
+# vectors, and the board's own storage and account code over a fake flash with OpenSSL hashing.
+add_executable(test_bip39 test_bip39.c ../core/src/nu54_bip39.c ../core/src/nu54_bip39_english.c)
+target_include_directories(test_bip39 PRIVATE ../core/include)
+target_link_libraries(test_bip39 PRIVATE OpenSSL::Crypto)
+target_compile_options(test_bip39 PRIVATE -Wall -Wextra -Werror)
+add_test(NAME bip39_vectors COMMAND test_bip39)
+
+add_executable(test_spending_hd test_spending_hd.c ../app/src/device_spending.c ../app/src/device_spending_hd.c
+  ../app/src/device_order.c ../core/src/nu54_spending.c ../core/src/nu54_order.c ../core/src/nu54_pilot.c
+  ../core/src/nu54_local_approval.c ../core/src/nu54_vault.c ../core/src/nu54_hd.c ../core/src/nu54_bip39.c
+  ../core/src/nu54_bip39_english.c ../core/src/nu54_spend_accounts.c ../../../packages/protocol/c/src/nu54_quote_v2.c)
+target_include_directories(test_spending_hd BEFORE PRIVATE fakes-spending-hd fakes-spending ../app/src)
+target_compile_definitions(test_spending_hd PRIVATE CONFIG_NU54_SPENDING_PROFILE=1 CONFIG_NU54_SPENDING_HD=1
+  CONFIG_NU54_SPENDING_DAILY_CAP=100)
+target_link_libraries(test_spending_hd PRIVATE nu54_crypto OpenSSL::Crypto)
+target_compile_options(test_spending_hd PRIVATE -Wall -Wextra -Werror)
+add_test(NAME spending_hd COMMAND test_spending_hd)
+
 add_custom_command(OUTPUT ${CMAKE_CURRENT_BINARY_DIR}/board_buttons.h
   COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/extract_c.py ${CMAKE_CURRENT_BINARY_DIR}/board_buttons.h
     ${CMAKE_CURRENT_SOURCE_DIR}/../app/src/device_pilot.c owner_absent reset_of_released pilot_pin spending_erase_and_reboot spending_button

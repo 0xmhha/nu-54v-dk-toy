@@ -74,6 +74,12 @@ int nu54_spend_stage(nu54_spend_action *action, const nu54_v2_link *link, const 
 	case NU54_SPEND_PIN_CHANGE_OP:
 		if (request->payload_length != 1) return -1;
 		break;
+	case NU54_SPEND_ACCOUNT_ADD_OP:
+		/* Which chain and index the board may add is its own check (device_spending_hd.c). */
+		if (request->payload_length != 6 || !body[0]) return -1;
+		next.chain = body[0];
+		next.index = (uint32_t)body[1] << 24 | (uint32_t)body[2] << 16 | (uint32_t)body[3] << 8 | body[4];
+		break;
 	case NU54_SPEND_OPERATOR_RESET_OP:
 		if (request->payload_length != 97 || zero(body, 32)) return -1;
 		memcpy(next.nonce, body, 32);

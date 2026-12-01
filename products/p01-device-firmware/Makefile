@@ -24,6 +24,7 @@ _host-test: build
 	python3 scripts/test_fw_shipping.py
 	python3 -m unittest discover -s scripts -p test_verify_board_release.py
 	go run test/evm_vectors.go "$(HOST_BUILD)/test_evm"
+	go run test/spend_accounts_vectors.go "$(HOST_BUILD)/test_spending_hd"
 	python3 test/test_evm_service.py
 	NU54_WALLET_CHAIN_HOST="$(HOST_BUILD)/libwallet_chain_node_oracle.so" python3 test/test_commissioned_chains.py
 	python3 test/test_market_grant.py
