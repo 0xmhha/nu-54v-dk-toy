@@ -31,7 +31,7 @@ OPTIONS = {
     "snapshot": (0, {"--check"}, TEST_FILTERS),
     "script": (1, {"--broadcast", "--slow", "--unlocked"}, {
         "--rpc-url", "--sender", "--private-key", "--private-keys", "--keystores", "--password-file",
-        "--priority-gas-price", "--with-gas-price",
+        "--priority-gas-price", "--with-gas-price", "--gas-estimate-multiplier",
     }),
 }
 

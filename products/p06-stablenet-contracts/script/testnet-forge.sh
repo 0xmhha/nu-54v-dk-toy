@@ -67,4 +67,5 @@ fee_cap=$(( 2 * $(cast base-fee --rpc-url "$rpc_url") + tip ))
 
 sender_var="NU54_ADDR_$(echo "$1" | tr 'a-z-' 'A-Z_')"
 python3 "$compiler_guard" p06 script "$script" --rpc-url "$rpc_url" "${broadcast[@]}" \
-  --priority-gas-price "$tip" --with-gas-price "$fee_cap" --sender "${!sender_var}" "${wallet_args[@]}"
+  --priority-gas-price "$tip" --with-gas-price "$fee_cap" --sender "${!sender_var}" "${wallet_args[@]}" \
+  ${NU54_GAS_ESTIMATE_MULTIPLIER:+--gas-estimate-multiplier "$NU54_GAS_ESTIMATE_MULTIPLIER"}

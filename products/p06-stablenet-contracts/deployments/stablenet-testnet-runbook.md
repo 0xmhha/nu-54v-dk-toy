@@ -205,6 +205,11 @@ SettlementV2의 가맹점과 지급자를 등록한다. `cast send`에는 `testn
 계약은 지울 수 없다. "되돌리기"는 쓰지 않는 것이다: 기록과 서버 설정에 넣지 않고, 충전은 `charge-pauser`가 `pauseDeposits()`(입금
 계약)와 `pausePays()`(풀)로 멈춘다.
 
+- **Sepolia에서 배포 거래가 가스를 다 쓰고 실패함**(2026-12-02, 5a 두 번): Sepolia는 코드 저장에 바이트당 약 1,530 gas를 받는다
+  (EIP-8037, 바이트당 200 gas였다). Forge 1.5.1은 이 규칙을 몰라 약 7배 적게 추정하고, 생성자는 끝까지 돌지만 코드 저장에서 가스가
+  떨어진다. 5a·5b는 `NU54_GAS_ESTIMATE_MULTIPLIER=800`을 붙여 돌린다(`testnet-forge.sh`가 `--gas-estimate-multiplier`로 넘긴다).
+  노드의 `eth_estimateGas`로 필요한 양을 먼저 본다: `ChargeDeposit`은 39,012,508 gas를 썼다. 거래당 상한 2^24를 넘지만 받아들여졌다.
+  StableNet은 바이트당 200 gas라 배수가 필요 없다.
 - **스크립트가 보내기 전에 멈춤**(`require` 메시지): 아무것도 보내지 않았다. 입력을 고치고 같은 단계를 다시 돌린다.
 - **한 단계 안에서 일부만 보냄**(가스 부족, 노드 오류): 이미 들어간 계약은 그대로 둔다. 같은 단계를 다시 돌리면 새 주소로 다시
   배포하므로, 버린 주소를 기록의 `abandoned`에 적는다. 3번에서 escrow는 들어가고 신뢰 등록만 실패했으면 `usdc-owner-stablenet`이
