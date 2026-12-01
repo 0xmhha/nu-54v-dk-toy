@@ -31,6 +31,7 @@ typedef struct {
 	uint8_t tx_sequence; /* send side only (session work queue) */
 #if defined(CONFIG_NU54_OWNER_WAIT_ADV)
 	int64_t idle_since; /* owner wait: connected, or last seen in an installation or TLS exchange */
+	bool begun;         /* seen in such an exchange since it connected */
 #endif
 } link_t;
 
@@ -359,8 +360,9 @@ static void owner_wait_turn(struct k_work *w)
 	if (wait >= 0) k_work_reschedule(&owner_wait_timer, K_MSEC(wait));
 }
 
-/* A board without an owner drops a central that neither installs nor opens the owner's TLS session
- * (core/nu54_adv_schedule.h). It looks once a second while such a board has a central. */
+/* A board without an owner drops a central that neither installs nor opens the owner's TLS session,
+ * and one with an owner a central that began nothing since it connected (core/nu54_adv_schedule.h).
+ * It looks once a second while there is such a central. */
 static void idle_guard(struct k_work *w)
 {
 	(void)w;
@@ -368,17 +370,25 @@ static void idle_guard(struct k_work *w)
 	bool watching = false;
 	for (int i = 0; i < LINK_MAX; i++) {
 		k_spinlock_key_t key = k_spin_lock(&links_lock);
-		const bool absent = owner_absent;
-		struct bt_conn *c = absent && links[i].conn ? bt_conn_ref(links[i].conn) : NULL;
+		const bool absent = owner_absent, begun = links[i].begun;
+		struct bt_conn *c = links[i].conn && (absent || !begun) ? bt_conn_ref(links[i].conn) : NULL;
 		int64_t since = links[i].idle_since;
 		k_spin_unlock(&links_lock, key);
 		if (!c) continue;
-		watching = true;
-		switch (nu54_owner_wait_idle_verdict(absent, device_pilot_engaged(c), since, now,
-						     CONFIG_NU54_OWNER_WAIT_IDLE_SECONDS)) {
+		const bool engaged = device_pilot_engaged(c);
+		const nu54_idle_verdict verdict = absent ?
+			nu54_owner_wait_idle_verdict(true, engaged, since, now, CONFIG_NU54_OWNER_WAIT_IDLE_SECONDS) :
+			nu54_owned_link_verdict(begun, engaged, since, now, CONFIG_NU54_OWNED_LINK_START_SECONDS);
+		/* Without an owner every central is watched; with one only those that began nothing yet. */
+		watching = watching || (absent ? CONFIG_NU54_OWNER_WAIT_IDLE_SECONDS > 0 :
+					 CONFIG_NU54_OWNED_LINK_START_SECONDS > 0 && verdict != NU54_IDLE_RESTART);
+		switch (verdict) {
 		case NU54_IDLE_RESTART:
 			key = k_spin_lock(&links_lock);
-			if (links[i].conn == c) links[i].idle_since = now;
+			if (links[i].conn == c) {
+				if (absent) links[i].idle_since = now;
+				links[i].begun = true;
+			}
 			k_spin_unlock(&links_lock, key);
 			break;
 		case NU54_IDLE_DROP:
@@ -419,7 +429,8 @@ int ble_links_owner_wait(bool on)
 	}
 	owner_absent = on;
 	k_spin_unlock(&links_lock, key);
-	if (on && CONFIG_NU54_OWNER_WAIT_IDLE_SECONDS > 0) k_work_schedule(&idle_guard_work, K_SECONDS(1));
+	if (on ? CONFIG_NU54_OWNER_WAIT_IDLE_SECONDS > 0 : CONFIG_NU54_OWNED_LINK_START_SECONDS > 0)
+		k_work_schedule(&idle_guard_work, K_SECONDS(1));
 	if (on && !running) return -EINVAL;
 	if (on) LOG_INF("owner wait: advertising for the next owner");
 	/* The timer advertises the first phase and follows the later ones. */
@@ -501,7 +512,7 @@ static void connected(struct bt_conn *conn, uint8_t err)
 	links[i] = (link_t){.conn = bt_conn_ref(conn), .epoch = epoch};
 #if defined(CONFIG_NU54_OWNER_WAIT_ADV)
 	links[i].idle_since = k_uptime_get();
-	const bool guard = owner_absent && CONFIG_NU54_OWNER_WAIT_IDLE_SECONDS > 0;
+	const bool guard = owner_absent ? CONFIG_NU54_OWNER_WAIT_IDLE_SECONDS > 0 : CONFIG_NU54_OWNED_LINK_START_SECONDS > 0;
 #endif
 	k_spin_unlock(&links_lock, key);
 	LOG_INF("central connected (link %d)", i);

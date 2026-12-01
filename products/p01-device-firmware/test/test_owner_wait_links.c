@@ -10,6 +10,7 @@
 
 #define CONFIG_NU54_OWNER_WAIT_ADV 1
 #define CONFIG_NU54_OWNER_WAIT_IDLE_SECONDS 30
+#define CONFIG_NU54_OWNED_LINK_START_SECONDS 30
 #define CONFIG_NU54_OWNER_WAIT_FAST_SECONDS 30
 #define CONFIG_NU54_OWNER_WAIT_TOTAL_SECONDS 10800
 #define CONFIG_NU54_OWNER_WAIT_FAST_INTERVAL_MIN 160
@@ -117,6 +118,7 @@ typedef struct {
 	uint64_t epoch;
 	uint8_t tx_sequence;
 	int64_t idle_since;
+	bool begun;
 } link_t;
 static link_t links[LINK_MAX];
 static uint64_t next_link_epoch;
@@ -181,7 +183,10 @@ static void test_owner_wait_by_itself(void)
 	restart(true);
 	connect(&phone);
 	assert(on_air == AIR_OWNER); /* one central does not hide the board */
+	phone.engaged = true; /* it registers in its TLS session */
+	advance(2000);
 	assert(!ble_links_owner_wait(false));
+	phone.engaged = false; /* the registration ends the session */
 	advance(1);
 	assert(on_air == AIR_NONE);
 	advance(120000);
@@ -214,12 +219,38 @@ static void test_idle_centrals(void)
 	advance(2000);
 	assert(busy.dropped);
 
-	/* With an owner the same check leaves every central alone, however long it stays. */
+	/* With an owner a central that begins nothing goes after 30 s; one that began stays. */
 	restart(false);
 	connect(&idle);
+	advance(29000);
+	assert(!idle.dropped);
+	advance(2000);
+	assert(idle.dropped);
+	leave(&idle);
+	connect(&busy);
+	busy.engaged = true;
+	advance(2000);
+	busy.engaged = false;
 	advance(600000);
 	idle_guard(NULL);
-	assert(!idle.dropped);
+	assert(!busy.dropped && !idle_guard_work.pending);
+}
+
+/* Two centrals that only connect cannot keep the owner out: both go, and the owner's phone gets in. */
+static void test_two_idle_centrals_with_an_owner(void)
+{
+	struct bt_conn first, second, owner;
+	restart(false);
+	connect(&first);
+	connect(&second);
+	advance(31000);
+	assert(first.dropped && second.dropped);
+	leave(&first);
+	leave(&second);
+	connect(&owner);
+	owner.engaged = true;
+	advance(60000);
+	assert(!owner.dropped);
 }
 
 /* Centrals that connect more often than once a second must not put the check off. */
@@ -327,6 +358,7 @@ static void test_the_phone_learns_what_is_on_the_air(void)
 int main(void)
 {
 	test_owner_wait_by_itself();
+	test_two_idle_centrals_with_an_owner();
 	test_idle_centrals();
 	test_busy_air_does_not_stop_the_check();
 	test_window_survives_a_failed_start();
