@@ -1801,6 +1801,7 @@ export function WalletHome({rental, orders, permission, honorExistingRental, onP
             {label: t('받기'), detail: t('보드 계정의 주소와 QR을 봅니다'), run: () => openLife('deposit')},
             {label: t('반납'), detail: t('남은 돈을 원래 지갑으로 보내고 초기화합니다'), run: () => openLife('return')},
             {label: t('공장 초기화'), detail: t('PIN을 잊었을 때의 운영자 초기화도 여기 있습니다'), run: () => openLife('reset')},
+            {label: t('PIN 바꾸기'), detail: t('보드에서 지금 PIN과 새 PIN을 입력합니다'), run: () => openLife('pin')},
           ] : []),
           {label: t('기기·업데이트'), run: () => { setMessage(''); setScreen('settings-device'); }},
           ...(stored.spendingBoard ? [] : [{label: t('원래 보드에서 분실한 휴대전화 교체'), run: () => setScreen('replace-phone')}]),

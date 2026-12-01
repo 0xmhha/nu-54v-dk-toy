@@ -26,8 +26,10 @@ PATTERN(P_FAILED, false, 100, 150, 100, 150, 100, 0);
 PATTERN(P_PIN_START, false, 300, 200, 300, 0);
 PATTERN(P_PIN_TAP, false, 80, 0);
 PATTERN(P_PIN_KEEP, false, 500, 0);
+PATTERN(P_PIN_CLEAR, false, 80, 200, 300, 0);
 PATTERN(P_PRESSED, false, 600, 0);
 PATTERN(P_LOCKED, false, 60, 100, 60, 100, 60, 100, 60, 100, 60, 0);
+PATTERN(P_PIN_LOCKED, false, 1000, 300, 1000, 300, 1000, 0);
 PATTERN(P_RESET_ARMED, true, 80, 80);
 PATTERN(P_RESET_DONE, false, 1500, 300, 1500, 0);
 
@@ -186,8 +188,8 @@ void status_led_event(nu54_event_t event)
 		k_spinlock_key_t key = k_spin_lock(&lock);
 		signed_wait = false;
 #if defined(CONFIG_NU54_SPENDING_PROFILE)
-		/* The PIN wait is the reason of this refusal and has its own pattern. */
-		if (oneshot == &P_LOCKED) {
+		/* The PIN wait or lock is the reason of this refusal and has its own pattern. */
+		if (oneshot == &P_LOCKED || oneshot == &P_PIN_LOCKED) {
 			k_spin_unlock(&lock, key);
 			return;
 		}
@@ -238,7 +240,8 @@ void status_led_pin(status_pin_t what)
 	k_spinlock_key_t key = k_spin_lock(&lock);
 	pin_active = true;
 	k_spin_unlock(&lock, key);
-	play(what == STATUS_PIN_START ? &P_PIN_START : what == STATUS_PIN_TAP ? &P_PIN_TAP : &P_PIN_KEEP);
+	play(what == STATUS_PIN_START ? &P_PIN_START : what == STATUS_PIN_TAP ? &P_PIN_TAP :
+	     what == STATUS_PIN_CLEAR ? &P_PIN_CLEAR : &P_PIN_KEEP);
 }
 
 void status_led_pin_end(void)
@@ -254,6 +257,11 @@ void status_led_pressed(void)
 void status_led_locked(void)
 {
 	play(&P_LOCKED);
+}
+
+void status_led_pin_locked(void)
+{
+	play(&P_PIN_LOCKED);
 }
 
 void status_led_reset_armed(bool on)

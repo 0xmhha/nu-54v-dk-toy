@@ -136,6 +136,16 @@ config NU54_OWNER_WAIT_IDLE_SECONDS
 	  keeps reconnecting, is not stopped by this: idle centrals are dropped, a central
 	  that means to block the board is not.
 
+config NU54_OWNED_LINK_START_SECONDS
+	int "Seconds a board with an owner keeps a central that begins nothing (0: no limit)"
+	range 0 600
+	default 30
+	help
+	  A board with an owner disconnects a central that has not begun the owner's TLS session, the
+	  installation or a display confirmation within this time of connecting, so that two centrals
+	  that only connect cannot hold both slots while the owner opens the SW4 window. A central
+	  that began once stays as long as it likes (core/nu54_adv_schedule.h nu54_owned_link_verdict).
+
 config NU54_OWNER_WAIT_FAST_INTERVAL_MIN
 	int "Shortest fast advertising interval, in 0.625 ms"
 	range 32 16384

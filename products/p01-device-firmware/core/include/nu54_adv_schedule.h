@@ -117,4 +117,12 @@ typedef enum {
 nu54_idle_verdict nu54_owner_wait_idle_verdict(bool owner_absent, bool engaged, int64_t idle_since_ms,
 					       int64_t now_ms, uint32_t limit_seconds);
 
+/* A board with an owner (decision 2026-12-01): a central that has not begun an exchange (the TLS
+ * session, the installation or a display confirmation) within limit_seconds of connecting is
+ * dropped, so that two centrals that only connect cannot hold both slots while the owner opens the
+ * SW4 window. One that has begun stays as long as it likes, as the owner's phone does. RESTART
+ * tells the caller to mark the central as begun. limit_seconds 0: no limit. */
+nu54_idle_verdict nu54_owned_link_verdict(bool begun, bool engaged, int64_t connected_ms, int64_t now_ms,
+					  uint32_t limit_seconds);
+
 #endif /* NU54_ADV_SCHEDULE_H */

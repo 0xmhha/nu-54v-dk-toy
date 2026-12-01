@@ -122,6 +122,15 @@ bool nu54_owner_wait_engaged(bool session, bool display, bool ticket, int64_t no
 	return session || display || (ticket && now_ms < ticket_deadline_ms);
 }
 
+nu54_idle_verdict nu54_owned_link_verdict(bool begun, bool engaged, int64_t connected_ms, int64_t now_ms,
+					  uint32_t limit_seconds)
+{
+	if (!limit_seconds) return NU54_IDLE_LEAVE;
+	if (engaged) return begun ? NU54_IDLE_LEAVE : NU54_IDLE_RESTART;
+	if (begun) return NU54_IDLE_LEAVE;
+	return nu54_owner_wait_idle_left_ms(connected_ms, now_ms, limit_seconds) == 0 ? NU54_IDLE_DROP : NU54_IDLE_LEAVE;
+}
+
 nu54_idle_verdict nu54_owner_wait_idle_verdict(bool owner_absent, bool engaged, int64_t idle_since_ms,
 					       int64_t now_ms, uint32_t limit_seconds)
 {

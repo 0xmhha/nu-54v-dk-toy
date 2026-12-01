@@ -237,6 +237,25 @@ int device_recovery_pin(bool virgin)
 	return right_pin ? 0 : -1;
 }
 
+/* The PIN lock and the PIN change (device_recovery_pin.c) are tested in test_spending_store.c. Here
+ * the PIN is never locked, and no case asks for a change. */
+static bool owner_pin_live(void *context, bool local_input, uint32_t input_prompt)
+{
+	(void)context;
+	(void)local_input;
+	(void)input_prompt;
+	return true;
+}
+int32_t device_recovery_pin_wait(void) { return 0; }
+int device_recovery_pin_mark_returned(void) { assert(false); return -1; }
+int device_recovery_pin_replace(device_pin_guard guard, void *context)
+{
+	(void)guard;
+	(void)context;
+	assert(false);
+	return -1;
+}
+
 void device_pilot_button_reset(void);
 void device_pilot_button(uint32_t prompt, bool approved);
 bool device_pilot_engaged(const struct bt_conn *conn);

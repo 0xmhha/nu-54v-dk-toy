@@ -121,8 +121,8 @@ int ss_start_channel(nu54_device_t *d, const uint8_t kiosk_x[32], const uint8_t 
 	int err = -1;
 
 	for (int tries = 0; tries < 8 && err; tries++) {
-		d->cfg.platform.random(d->cfg.platform.ctx, priv, 32); /* a draw that is not a scalar is drawn again */
-		err = nu54_secure_public_x(priv, device_x);
+		if (ss_random(d, priv, 32)) break; /* err stays: no channel without a key from the generator */
+		err = nu54_secure_public_x(priv, device_x); /* a draw that is not a scalar is drawn again */
 	}
 	if (!err) {
 		err = nu54_secure_shared_x(priv, kiosk_x, shared);

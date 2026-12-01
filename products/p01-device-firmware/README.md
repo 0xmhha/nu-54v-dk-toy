@@ -280,7 +280,7 @@ the recovery overlay and the other wallet chains are refused.
 ```sh
 export NU54_SIGNING_KEY=/secure/release.pem
 export NU54_INSTALL_AUTHORITY_HEX=$(python3 scripts/enroll_board.py authority-pin /secure/enrollment-authority.pub)
-P01_BUILD_DIR=/tmp/p01-spending python3 scripts/fw.py build --release --spending --pristine --security-counter=1
+P01_BUILD_DIR=/tmp/p01-spending python3 scripts/fw.py build --release --spending --pristine --approtect --security-counter=1
 ```
 
 **First enrollment.** Write a policy with `payer_role` 1, `payer_generation` 1, `revision` 1, the
@@ -416,7 +416,8 @@ The board takes two centrals. While it has no owner it goes on advertising as lo
 and it disconnects a central that starts neither the installation ticket nor a TLS session within 30
 seconds (`CONFIG_NU54_OWNER_WAIT_IDLE_SECONDS`, counted again from the end of each attempt; a ticket that
 was started counts for 15 seconds). A tool that connects and waits longer than that has to connect again.
-This drops idle centrals. It does not stop a central that means to block the board by reconnecting, by
+A board with an owner drops a central that begins nothing within 30 seconds of connecting
+(`CONFIG_NU54_OWNED_LINK_START_SECONDS`); one that began stays. This drops idle centrals. It does not stop a central that means to block the board by reconnecting, by
 stalling a TLS start for its 120 seconds, or by rewriting the first ticket fragment while the SW4 window
 is open.
 
@@ -424,7 +425,9 @@ is open.
 driver (`app/standby.conf`). The board default keeps that driver, and it leaves its receiver running, which
 keeps the high-frequency clock on between advertising events. MCUboot keeps its UART for serial recovery.
 The option cannot be combined with `--security-counter`, whose update path uses the application's UART.
-Whether the board then sleeps, and at what current, has to be measured on a board.
+Whether the board then sleeps, and at what current, has to be measured on a board. It is a measurement build: it
+needs no `--approtect`, takes no `--security-counter`, gets no release manifest (so `verify_board_release.py`
+and the install refuse it) and must never hold a real balance.
 
 **TrustZone build (not for a board yet).** `--secure-key` builds the same profile for
 `nu54v_dk/nrf54l15/cpuapp/ns`, where TF-M generates, uses and stores the wallet key in the secure side:
@@ -439,6 +442,15 @@ manifest. `fw.py flash` refuses every TF-M build, whichever option or board targ
 directory without its generated configuration, and any image that holds a secure gateway instruction or
 lies outside the installed layout, whatever the files beside it say. Its flash layout differs from the installed boards, so it
 is never an update for them. Nobody has run it on a board.
+
+**PIN.** Waits after wrong PINs: none for four, then 60 s, 5 min, 15 min, 1 h and 1 h. The tenth wrong PIN in
+a row locks the PIN for good on a board with a return address (a board without one keeps waiting). A locked
+board refuses every PIN action; it still signs the return to the stored address on SW1 alone, and once that
+return was signed the button reset needs no PIN. The phone reads the lock as PIN wait `0x7fffffff`
+(`0x7ffffffe` after the return). Op `0x8a` changes the PIN: SW1, the old PIN, then the new one twice; all
+four digits the same or a run up or down (0000, 1234, 9876) is refused. The entry ends 20 s after the last
+press and 90 s after its start at the latest. The shipping image is built with `--approtect` and
+`--security-counter=N`. The board signs no payment before the return address is stored.
 
 **Reset.** The owner resets in the app (SW1 and PIN) or with the buttons: SW2 and SW3 for 5 seconds, the
 PIN, then SW1 long within 10 seconds. Every reset reports success only after the key store confirmed
@@ -479,7 +491,8 @@ largest value and refuses a smaller one later. The wallet key is new, so the acc
 **Lamp.** The four LEDs are the board's display. The exact patterns per situation are in
 [`app/led-patterns.json`](app/led-patterns.json) (`situations`). A press shows 0.6 seconds of light before
 the PIN starts. A signed order or return blinks slowly for 30 seconds. SW2, a wrong PIN and any refusal
-after the button are three short flashes, and the PIN wait is five very short ones.
+after the button are three short flashes, and the PIN wait is five very short ones. In the PIN entry SW2
+(start again) is one short and one 0.3 s flash, unlike SW3 (one 0.5 s flash); the PIN lock is three 1 s flashes.
 
 ### Reclaim archived payment receipts
 

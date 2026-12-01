@@ -176,6 +176,14 @@ static unsigned tls_bank;
 static bool ready;
 static void free_tls_bank(struct provisioned_tls *bank) { (void)bank; }
 
+/* The owner stored a return address (device_spending.c); test_no_payment_without_a_return_address
+ * takes it away. */
+static bool return_stored = true;
+static bool device_spending_return_address(uint8_t out[20])
+{
+	memset(out, 9, 20);
+	return return_stored;
+}
 static int bind_session(const nu54_vault *, const uint8_t *, uint64_t);
 static int frame(const uint8_t *, size_t);
 #include "board_clock.h"
@@ -2096,6 +2104,17 @@ static void test_saved_time_of_the_earlier_build(void)
 	assert(!install(grant) && device_install_policy() && board_restart() == 0);
 }
 
+/* No order is staged before the owner stored a return address (decision 2026-12-01). */
+static void test_no_payment_without_a_return_address(void)
+{
+	late_board(0);
+	assert(!connect_phone());
+	return_stored = false;
+	assert(pay() == -1 && !approval.pending && !pending_prompt);
+	return_stored = true;
+	assert(!connect_phone() && !pay() && approval.pending);
+}
+
 int main(int argc, char **argv)
 {
 	uint8_t unsigned_quote[NU54_V2_UNSIGNED_SIZE];
@@ -2133,6 +2152,7 @@ int main(int argc, char **argv)
 	test_orders_approved_after_the_clock_moved();
 	test_an_approval_that_cannot_be_saved();
 	test_saved_time_of_the_earlier_build();
+	test_no_payment_without_a_return_address();
 	puts("clock sync ok");
 	return 0;
 }

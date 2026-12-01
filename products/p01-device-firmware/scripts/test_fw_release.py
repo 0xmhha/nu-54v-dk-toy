@@ -61,8 +61,8 @@ class SpendingBuildTest(unittest.TestCase):
         return [Path(path).name for path in conf.split("=", 1)[1].split(";")]
 
     def test_profile_replaces_hd_recovery(self):
-        self.assertEqual(["release.conf", "pilot-tls.conf", "spending.conf", "enrollment-pin.conf", "counted-update.conf"],
-                         self.configured("--spending", "--security-counter=1"))
+        self.assertEqual(["release.conf", "pilot-tls.conf", "spending.conf", "approtect.conf", "enrollment-pin.conf",
+                          "counted-update.conf"], self.configured("--spending", "--approtect", "--security-counter=1"))
         self.assertEqual(["release.conf", "pilot-tls.conf", "hd-recovery.conf", "enrollment-pin.conf"], self.configured())
 
     def test_refused_combinations(self):

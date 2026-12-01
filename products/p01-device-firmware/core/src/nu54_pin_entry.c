@@ -2,11 +2,18 @@
 
 #include <string.h>
 
-void nu54_pin_entry_start(nu54_pin_entry_t *e, uint32_t now_ms)
+void nu54_pin_entry_start_paced(nu54_pin_entry_t *e, uint32_t now_ms, uint32_t press_ms, uint32_t total_ms)
 {
 	memset(e, 0, sizeof(*e));
-	e->started_ms = now_ms;
+	e->started_ms = e->last_ms = now_ms;
+	e->press_ms = press_ms;
+	e->total_ms = total_ms;
 	e->active = 1;
+}
+
+void nu54_pin_entry_start(nu54_pin_entry_t *e, uint32_t now_ms)
+{
+	nu54_pin_entry_start_paced(e, now_ms, 0, NU54_PIN_ENTRY_MS);
 }
 
 void nu54_pin_entry_stop(nu54_pin_entry_t *e)
@@ -16,7 +23,7 @@ void nu54_pin_entry_stop(nu54_pin_entry_t *e)
 
 nu54_pin_result_t nu54_pin_entry_poll(nu54_pin_entry_t *e, uint32_t now_ms)
 {
-	if (e->active && now_ms - e->started_ms > NU54_PIN_ENTRY_MS) {
+	if (e->active && (now_ms - e->started_ms > e->total_ms || (e->press_ms && now_ms - e->last_ms > e->press_ms))) {
 		nu54_pin_entry_stop(e);
 		return NU54_PIN_TIMEOUT;
 	}
@@ -28,6 +35,7 @@ nu54_pin_result_t nu54_pin_entry_event(nu54_pin_entry_t *e, nu54_pin_event_t ev,
 	if (!e->active || nu54_pin_entry_poll(e, now_ms) == NU54_PIN_TIMEOUT) {
 		return NU54_PIN_TIMEOUT;
 	}
+	e->last_ms = now_ms;
 	switch (ev) {
 	case NU54_PIN_TAP:
 		e->current = (e->current + 1) % 10;

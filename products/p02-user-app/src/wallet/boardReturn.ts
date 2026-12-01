@@ -259,6 +259,7 @@ export function boardFailure(error: unknown): string {
     BOARD_ORDER_OPEN: '보드가 방금 승인한 결제의 기한이 끝나기를 기다립니다. 최대 4분 뒤에 다시 시도하세요.',
     BOARD_SESSION_SHORT: '보드 연결 시간이 거의 끝났습니다. 다시 연결하세요.',
     ORDER_PIN_WAIT: 'PIN을 여러 번 틀려 보드가 입력을 막았습니다. 내 보드에서 남은 시간을 확인하세요.',
+    PIN_LOCKED: 'PIN을 10번 틀려 보드의 PIN이 잠겼습니다. 남은 돈을 반납받을 주소로 보내는 것만 할 수 있고, 반납이 확정된 뒤 버튼으로 초기화합니다.',
     BOARD_WAS_RESET: '보드가 초기화되었거나 다시 등록되었습니다. 이전 주소로 보내지 말고 설정을 다시 하세요.',
     BOARD_NOT_REGISTERED: '이 보드에는 아직 이 휴대전화가 등록되어 있지 않습니다. 보드 연결에서 먼저 등록하세요.',
     ACCOUNT_CHANGED: '보드 계정이 이 휴대전화에 저장된 계정과 다릅니다. 내 보드가 맞는지 확인하세요.',

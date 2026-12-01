@@ -6,7 +6,7 @@ import {ordersWithoutRegistration} from '../merchant/orderRoute.ts';
 import {Card, KitButton, Section} from '../ui/kit.tsx';
 import {color, font, radius, type} from '../ui/theme.ts';
 import {boardSteps} from './boardSteps.ts';
-import type {SpendingStatus} from './ownerWire.ts';
+import {pinIsLocked, type SpendingStatus} from './ownerWire.ts';
 import type {OrderPayer} from '../merchant/OpenOrders.tsx';
 
 type Say = (ko: string) => string;
@@ -84,7 +84,8 @@ export function BoardPage({t, connected, spending, permitNeeded = false, setup, 
       {spending ? <>
         <Text style={type.body}>{`${t('한 번에')} ${amount(spending.perPayment)} · ${t('하루에')} ${amount(spending.daily)}`}</Text>
         <Text style={type.body}>{`${t('오늘 남은 한도')} ${amount(spending.leftToday)}`}</Text>
-        {spending.pinWait > 0 && <Text style={styles.wait}>{`${t('PIN 입력 대기 중')} · ${Math.ceil(spending.pinWait / 60)}${t('분')}`}</Text>}
+        {pinIsLocked(spending.pinWait) ? <Text style={styles.wait}>{t('PIN 잠김 · 반납만 할 수 있습니다')}</Text>
+          : spending.pinWait > 0 && <Text style={styles.wait}>{`${t('PIN 입력 대기 중')} · ${Math.ceil(spending.pinWait / 60)}${t('분')}`}</Text>}
         {spending.orderOpen && <Text style={styles.wait}>{t('방금 승인한 결제의 기한이 남아 있습니다. 반납과 초기화는 최대 4분 뒤에 할 수 있습니다.')}</Text>}
         <Text style={type.body}>{`${t('반납받을 주소')} ${t(spending.returnAddress ? '저장됨' : '없음')}`}</Text>
       </> : <Text style={type.small}>{t('보드를 연결하면 한도와 PIN 상태를 볼 수 있습니다.')}</Text>}

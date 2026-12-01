@@ -95,6 +95,15 @@ add_test(NAME session_vectors COMMAND test_session
   ${CMAKE_CURRENT_SOURCE_DIR}/../../../packages/protocol/v2/testdata/rfr1.vectors
   ${CMAKE_CURRENT_SOURCE_DIR}/../../../packages/protocol/v2/testdata/rfq2.vectors)
 
+# The legacy session refuses what needs a random value when the generator fails.
+add_executable(test_session_random test_session_random.c ../core/src/nu54_session.c ../core/src/nu54_session_util.c
+  ../core/src/nu54_session_channel.c ../core/src/nu54_session_setup.c ../core/src/nu54_session_pay.c
+  ../core/src/nu54_session_limit.c ../core/src/nu54_cbor.c ../core/src/nu54_rental_journal.c ../core/src/nu54_rental_freeze.c
+  ../core/src/nu54_rental_credential.c ../core/src/nu54_rental_retirement.c)
+target_link_libraries(test_session_random PRIVATE nu54_crypto OpenSSL::Crypto)
+target_compile_options(test_session_random PRIVATE -Wall -Wextra -Werror)
+add_test(NAME session_random COMMAND test_session_random)
+
 add_executable(test_rental_journal test_rental_journal.c ../core/src/nu54_rental_journal.c
   ../core/src/nu54_rental_retirement.c)
 target_link_libraries(test_rental_journal PRIVATE nu54_crypto)
@@ -338,6 +347,18 @@ target_include_directories(test_recovery_pin_guard PRIVATE fakes-owner-idle ../a
 target_compile_options(test_recovery_pin_guard PRIVATE -Wall -Wextra -Werror)
 add_test(NAME recovery_pin_guard COMMAND test_recovery_pin_guard)
 
+# The spending wallet's PIN rules (decision 2026-12-01): the lock after ten, weak PINs, the time per press.
+add_executable(test_pin_lock test_pin_lock.c ../core/src/nu54_pin_attempt.c ../core/src/nu54_pin_entry.c)
+target_include_directories(test_pin_lock PRIVATE ../core/include)
+target_compile_options(test_pin_lock PRIVATE -Wall -Wextra -Werror)
+add_test(NAME pin_lock COMMAND test_pin_lock)
+
+add_executable(test_pin_buttons test_pin_buttons.c ../app/src/device_recovery_pin.c
+    ../core/src/nu54_pin_entry.c ../core/src/nu54_pin_attempt.c)
+target_include_directories(test_pin_buttons PRIVATE fakes-owner-idle ../app/src ../core/include ../../../packages/protocol/c/include)
+target_compile_options(test_pin_buttons PRIVATE -Wall -Wextra -Werror)
+add_test(NAME pin_buttons COMMAND test_pin_buttons)
+
 add_executable(test_owner_idle test_owner_idle.c)
 target_include_directories(test_owner_idle PRIVATE ../core/include)
 target_compile_options(test_owner_idle PRIVATE -Wall -Wextra -Werror)
@@ -467,6 +488,11 @@ add_executable(test_adv_schedule test_adv_schedule.c ../core/src/nu54_adv_schedu
 target_include_directories(test_adv_schedule PRIVATE ../core/include)
 target_compile_options(test_adv_schedule PRIVATE -Wall -Wextra -Werror)
 add_test(NAME adv_schedule COMMAND test_adv_schedule)
+
+add_executable(test_owned_links test_owned_links.c ../core/src/nu54_adv_schedule.c)
+target_include_directories(test_owned_links PRIVATE ../core/include)
+target_compile_options(test_owned_links PRIVATE -Wall -Wextra -Werror)
+add_test(NAME owned_links COMMAND test_owned_links)
 
 # The advertising and connection code of the board itself, over a fake controller.
 add_custom_command(OUTPUT ${CMAKE_CURRENT_BINARY_DIR}/board_links.h

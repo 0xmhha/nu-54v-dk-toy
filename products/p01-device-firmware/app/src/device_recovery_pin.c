@@ -3,6 +3,9 @@
 #include "nu54_pin_attempt.h"
 #include "nu54_pin_entry.h"
 #include "status_led.h"
+#if defined(CONFIG_NU54_SPENDING_PROFILE)
+#include "device_spending.h"
+#endif
 
 #include <psa/crypto.h>
 #include <psa/internal_trusted_storage.h>
@@ -10,6 +13,9 @@
 #include <zephyr/kernel.h>
 
 #define PIN_UID ((psa_storage_uid_t)0x5472)
+/* A locked board signed the return (device_recovery_pin_mark_returned). */
+#define PIN_RETURNED_UID ((psa_storage_uid_t)0x5473)
+#define PIN_RETURNED_MARK UINT32_C(0x4e35524e)
 #define PIN_KEY ((psa_key_id_t)0x54a0)
 #define PIN_ALG PSA_ALG_HMAC(PSA_ALG_SHA_256)
 
@@ -24,7 +30,11 @@ static void erase(void *data, size_t size)
 static int entry(char pin[NU54_PIN_LEN + 1], device_pin_guard guard, void *context)
 {
 	nu54_pin_entry_t local;
+#if defined(CONFIG_NU54_SPENDING_PROFILE)
+	nu54_pin_entry_start_paced(&local, k_uptime_get_32(), NU54_PIN_PRESS_MS, NU54_PIN_PACED_MS);
+#else
 	nu54_pin_entry_start(&local, k_uptime_get_32());
+#endif
 	status_led_pin(STATUS_PIN_START);
 	int rc = -1;
 	while ((!guard || guard(context, false, 0)) && nu54_pin_entry_poll(&local, k_uptime_get_32()) != NU54_PIN_TIMEOUT) {
@@ -36,7 +46,8 @@ static int entry(char pin[NU54_PIN_LEN + 1], device_pin_guard guard, void *conte
 			rc = 0;
 			break;
 		}
-		status_led_pin(button.button == 0 ? STATUS_PIN_TAP : STATUS_PIN_KEEP);
+		/* SW1 raised the digit, SW2 started again, SW3 kept the digit: three different lights. */
+		status_led_pin(button.button == 0 ? STATUS_PIN_TAP : button.button == 1 ? STATUS_PIN_CLEAR : STATUS_PIN_KEEP);
 	}
 	nu54_pin_entry_stop(&local);
 	status_led_pin_end();
@@ -111,21 +122,49 @@ static int32_t wait_left(uint8_t failures)
 	return left > 0 ? (int32_t)((left + 999) / 1000) : 0;
 }
 
+/* A lock leaves the balance only one way out, the return address. A board without one keeps
+ * waiting instead (nu54_pin_locked). */
+static bool lockable(void)
+{
+	uint8_t home[20];
+	return device_spending_return_address(home);
+}
+
+static bool returned(void)
+{
+	uint32_t mark;
+	size_t length;
+	return psa_its_get(PIN_RETURNED_UID, 0, sizeof(mark), &mark, &length) == PSA_SUCCESS &&
+	       length == sizeof(mark) && mark == PIN_RETURNED_MARK;
+}
+
 int32_t device_recovery_pin_wait(void)
 {
 	struct pin_record record;
 	size_t length;
 	psa_status_t state = psa_its_get(PIN_UID, 0, sizeof(record), &record, &length);
 	if (state == PSA_ERROR_DOES_NOT_EXIST) return 0;
-	return state == PSA_SUCCESS && length == sizeof(record) ? wait_left(record.count) : -1;
+	if (state != PSA_SUCCESS || length != sizeof(record)) return -1;
+	if (nu54_pin_locked(record.count, lockable())) return returned() ? DEVICE_PIN_LOCKED_RETURNED : DEVICE_PIN_LOCKED;
+	return wait_left(record.count);
+}
+
+int device_recovery_pin_mark_returned(void)
+{
+	const uint32_t mark = PIN_RETURNED_MARK;
+	const int32_t wait = device_recovery_pin_wait();
+	if (wait == DEVICE_PIN_LOCKED_RETURNED) return 0;
+	return wait == DEVICE_PIN_LOCKED &&
+	       psa_its_set(PIN_RETURNED_UID, sizeof(mark), &mark, PSA_STORAGE_FLAG_NONE) == PSA_SUCCESS ? 0 : -1;
 }
 
 int device_recovery_pin_erase(void)
 {
-	psa_status_t key = psa_destroy_key(PIN_KEY), record = psa_its_remove(PIN_UID);
+	psa_status_t key = psa_destroy_key(PIN_KEY), record = psa_its_remove(PIN_UID), mark = psa_its_remove(PIN_RETURNED_UID);
 	wait_from = 0;
 	return (key == PSA_SUCCESS || key == PSA_ERROR_DOES_NOT_EXIST || key == PSA_ERROR_INVALID_HANDLE) &&
-	       (record == PSA_SUCCESS || record == PSA_ERROR_DOES_NOT_EXIST) ? 0 : -1;
+	       (record == PSA_SUCCESS || record == PSA_ERROR_DOES_NOT_EXIST) &&
+	       (mark == PSA_SUCCESS || mark == PSA_ERROR_DOES_NOT_EXIST) ? 0 : -1;
 }
 #endif
 
@@ -141,6 +180,10 @@ int device_recovery_pin_guarded(bool virgin, device_pin_guard guard, void *conte
 		if (psa_its_get(PIN_UID, 0, sizeof(record), &record, &length) != PSA_SUCCESS || length != sizeof(record) ||
 #if defined(CONFIG_NU54_SPENDING_PROFILE)
 		    false) return -1;
+		if (nu54_pin_locked(record.count, lockable())) {
+			status_led_pin_locked();
+			return -1;
+		}
 		if (wait_left(record.count)) {
 			status_led_locked();
 			return -1;
@@ -155,10 +198,13 @@ int device_recovery_pin_guarded(bool virgin, device_pin_guard guard, void *conte
 		const nu54_pin_attempt_storage storage = {&record, read_count, write_count, verify};
 #if defined(CONFIG_NU54_SPENDING_PROFILE)
 		if (state == PSA_ERROR_DOES_NOT_EXIST) {
-			result = enroll(pin, &record, guard, context);
+			/* A new PIN is not an easy one (decision 2026-12-01); a PIN set before stays valid. */
+			result = nu54_pin_is_weak(pin, NU54_PIN_LEN) ? -1 : enroll(pin, &record, guard, context);
 		} else {
-			result = nu54_pin_attempt_waited(&storage, pin, NU54_PIN_LEN) == NU54_PIN_OK ? 0 : -1;
+			const bool can_lock = lockable();
+			result = nu54_pin_attempt_lockable(&storage, pin, NU54_PIN_LEN, can_lock) == NU54_PIN_OK ? 0 : -1;
 			if (result) wait_from = (uint32_t)((k_uptime_get() + 999) / 1000);
+			if (result && nu54_pin_locked(record.count, can_lock)) status_led_pin_locked();
 		}
 #else
 		result = state == PSA_ERROR_DOES_NOT_EXIST ? enroll(pin, &record, guard, context) :
@@ -173,3 +219,24 @@ int device_recovery_pin(bool virgin)
 {
 	return device_recovery_pin_guarded(virgin, NULL, NULL);
 }
+
+#if defined(CONFIG_NU54_SPENDING_PROFILE)
+int device_recovery_pin_replace(device_pin_guard guard, void *context)
+{
+	struct pin_record record;
+	size_t length;
+	/* Right after the old PIN matched: the count is 0, so a locked or waiting board never gets here. */
+	if (psa_its_get(PIN_UID, 0, sizeof(record), &record, &length) != PSA_SUCCESS || length != sizeof(record) ||
+	    record.count) return -1;
+	char pin[NU54_PIN_LEN + 1];
+	int result = -1;
+	if (!entry(pin, guard, context) && (!guard || guard(context, false, 0)) && nu54_pin_is_local_format(pin, NU54_PIN_LEN) &&
+	    !nu54_pin_is_weak(pin, NU54_PIN_LEN)) {
+		/* The same key, a new value: one write replaces the record, so a power cut leaves the old
+		 * PIN or the new one, never neither. */
+		result = enroll(pin, &record, guard, context);
+	}
+	erase(pin, sizeof(pin));
+	return result;
+}
+#endif

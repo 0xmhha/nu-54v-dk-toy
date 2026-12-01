@@ -71,6 +71,7 @@ int nu54_spend_stage(nu54_spend_action *action, const nu54_v2_link *link, const 
 		    next.valid_before - earliest > NU54_SPEND_RETURN_MAX_SECONDS) return -1;
 		break;
 	case NU54_SPEND_RESET_OP:
+	case NU54_SPEND_PIN_CHANGE_OP:
 		if (request->payload_length != 1) return -1;
 		break;
 	case NU54_SPEND_OPERATOR_RESET_OP:

@@ -26,7 +26,7 @@ import type {BoardWait} from './boardSteps.ts';
 import {boardTurn} from './boardTurn.ts';
 import {normalizeEvmAddress, readEvmReceiveBalance} from './evmTransfer.ts';
 import type {OwnerSession} from './ownerSession.ts';
-import type {SpendingStatus} from './ownerWire.ts';
+import {pinIsLocked, type SpendingStatus} from './ownerWire.ts';
 import {SendPage} from './SendPage.tsx';
 import {testedBoard, withoutBoardAccount, type WalletStorage} from './profile.ts';
 import {readProfiles, walletReadRpc} from './readProfiles.ts';
@@ -38,7 +38,7 @@ import {readToken, sameStore, shownUnits, storeOf, storeToken, tokensOf, unknown
 // Setting up, filling, returning and resetting a spending board. WalletHome owns the board link,
 // the protected profile and the busy state; these pages only run one step at a time over them.
 
-export type BoardLifeScreen = 'setup' | 'return-address' | 'deposit' | 'send' | 'return' | 'reset' | 'operator-reset';
+export type BoardLifeScreen = 'setup' | 'return-address' | 'deposit' | 'send' | 'return' | 'reset' | 'operator-reset' | 'pin';
 export type BoardLifeProps = {
   screen: BoardLifeScreen; stored: WalletStorage; native: NativeWallet | null | undefined; hasEnrollment: boolean; registered?: boolean; spending?: SpendingStatus;
   found: {address: string; name: string}[]; busy: boolean;
@@ -72,6 +72,12 @@ export type BoardLifeProps = {
 };
 
 const pinNote = 'SW1을 짧게 누른 뒤 보드 버튼으로 PIN을 입력하세요. 거절하려면 SW2를 누르세요.';
+/** A board with a locked PIN takes the return on SW1 alone (ownerWire.ts pinLocked). */
+const lockedReturnNote = 'PIN이 잠긴 보드입니다. PIN 없이 SW1을 짧게 누르면 반납을 승인합니다. 거절하려면 SW2를 누르세요.';
+const pinChangeNote = 'SW1을 짧게 누른 뒤 보드 버튼으로 지금 PIN, 새 PIN, 새 PIN을 한 번 더 차례로 입력하세요.';
+const lockedText = 'PIN을 10번 틀려 보드의 PIN이 잠겼습니다. 결제, 보내기, PIN 바꾸기, 앱에서 초기화는 할 수 없습니다. 남은 돈을 반납받을 주소로 보내는 반납만 PIN 없이 SW1로 할 수 있습니다.';
+const lockedReset = ['보드의 SW2와 SW3을 함께 5초 동안 누릅니다. PIN은 묻지 않습니다.', 'LED가 아주 빠르게 깜박이면 10초 안에 SW1을 길게 누릅니다.', 'LED가 1.5초씩 두 번 켜지면 끝난 것입니다.'];
+const locked = (props: BoardLifeProps) => pinIsLocked(props.spending?.pinWait ?? 0);
 const now = () => Math.floor(Date.now() / 1000);
 const short = (value: string) => value.slice(0, 8) + '…' + value.slice(-6);
 const onlyEscrow = (raw: string) => {
@@ -616,7 +622,7 @@ function ReturnPage(props: BoardLifeProps) {
         const asked = renewReturn(record, now());
         await keep(asked);
         const signature = await session.signReturn(BigInt(asked.generation), {...asked, amount: BigInt(asked.amount)},
-          () => props.wait({flow: 'return', step: 'approve', note: pinNote}), name, token);
+          () => props.wait({flow: 'return', step: 'approve', note: locked(props) ? lockedReturnNote : pinNote}), name, token);
         const next = verifyReturn(asked, signature, name);
         await keep(next);
         return next;
@@ -663,6 +669,12 @@ function ReturnPage(props: BoardLifeProps) {
     });
     await finishReset(props);
   }, error => error instanceof Error && error.message === 'BALANCE_UNKNOWN' ? '남은 돈이 없는지 확인하지 못해 초기화하지 않았습니다. 다시 시도하세요.' : resetFailure(error));
+  if (record.stage === 'final' && locked(props)) return <>
+    {summary}
+    <Notice title={record.amount === '0' ? '보낼 돈이 없습니다' : '반납이 확정되었습니다'} body="PIN이 잠긴 보드는 앱에서 초기화할 수 없습니다. 보드 버튼으로 PIN 없이 초기화하세요. 반납 뒤에 새로 들어온 돈이 있으면 먼저 그 돈도 반납하세요." />
+    <Card><Text style={type.section}>버튼으로 초기화</Text>
+      {lockedReset.map((text, index) => <Text key={text} style={type.body}>{`${index + 1}. ${text}`}</Text>)}</Card>
+    <KitButton label="버튼으로 초기화했어요" disabled={props.busy} run={() => work(() => keep({...record, stage: 'resetting'}), () => '반납 기록을 바꾸지 못했습니다.')} /></>;
   if (record.stage === 'final') return <>
     {summary}
     <Notice title={record.amount === '0' ? '보낼 돈이 없습니다' : '반납이 확정되었습니다'} body="이제 보드를 초기화하면 끝납니다. 보드의 키, PIN, 등록이 지워집니다. 끝난 주문 기록은 이 휴대전화에 남습니다." />
@@ -698,10 +710,12 @@ function ResetPage(props: BoardLifeProps) {
     <Notice tone="stop" title="공장 초기화" body={`보드의 키와 PIN, 등록을 지웁니다. 되돌릴 수 없고, 남은 돈은 되찾을 수 없습니다. ${props.unrelayed ? notHereYet.reset : '돈이 남아 있으면 먼저 반납하세요.'}`}>
       {risk.map(text => <Text key={text} style={styles.risk}>{text}</Text>)}
       {!props.unrelayed && <KitButton label="먼저 반납하기" run={() => props.go('return')} variant="secondary" disabled={props.busy} />}</Notice>
-    {wait > 0 && <Notice title="PIN 입력을 기다려야 합니다" body={`약 ${Math.ceil(wait / 60)}분 뒤에 다시 입력할 수 있습니다. 전원을 껐다 켜면 처음부터 다시 기다립니다.`} />}
+    {pinIsLocked(wait) ? <Notice tone="stop" title="PIN이 잠겼습니다" body={`${lockedText} 반납이 확정된 뒤 반납 화면이 버튼 초기화를 안내합니다.`}>
+      <KitButton label="반납으로" run={() => props.go('return')} variant="secondary" disabled={props.busy} /></Notice>
+      : wait > 0 && <Notice title="PIN 입력을 기다려야 합니다" body={`약 ${Math.ceil(wait / 60)}분 뒤에 다시 입력할 수 있습니다. 전원을 껐다 켜면 처음부터 다시 기다립니다.`} />}
     {gate}
     {verified && loss.gate}
-    {verified && open && (!sure ? <KitButton label="앱에서 초기화 계속" run={() => setSure(true)} disabled={props.busy || balance === undefined} variant="secondary" /> : <>
+    {verified && open && !pinIsLocked(wait) && (!sure ? <KitButton label="앱에서 초기화 계속" run={() => setSure(true)} disabled={props.busy || balance === undefined} variant="secondary" /> : <>
       <Text style={styles.risk}>{risk.length ? '위 내용을 모두 알고 초기화합니다.' : '보드를 초기화합니다.'}</Text>
       <Chooser props={props} label="보드 초기화" run={handle => work(async () => {
         await verify();
@@ -807,10 +821,28 @@ function OperatorResetPage(props: BoardLifeProps) {
     <KitButton label="새 요청 만들기" run={() => work(() => keep(undefined), () => '요청을 지우지 못했습니다.')} variant="secondary" disabled={props.busy} />
   </>;
 }
+function PinPage(props: BoardLifeProps) {
+  const {stored, work, withBoard, say} = props;
+  const {verified} = stored;
+  if (!verified || !testedBoard(stored)) return <Notice body="이 휴대전화에 등록된 보드 계정이 없습니다." />;
+  if (locked(props)) return <Notice tone="stop" title="PIN이 잠겼습니다" body={lockedText}>
+    <KitButton label="반납으로" run={() => props.go('return')} variant="secondary" disabled={props.busy} /></Notice>;
+  return <>
+    <Text style={type.body}>보드에서 SW1을 누른 뒤 지금 PIN, 새 PIN, 새 PIN을 한 번 더 입력합니다. PIN은 이 휴대전화로 오지 않습니다.</Text>
+    <Card><Text style={type.body}>0000처럼 같은 숫자 넷이나 1234, 9876처럼 이어지는 숫자는 새 PIN으로 받지 않습니다.</Text>
+      <Text style={type.small}>지금 PIN을 틀리면 틀린 횟수에 들어갑니다. 10번 연속 틀리면 PIN이 잠겨 반납만 할 수 있습니다.</Text></Card>
+    <Chooser props={props} label="보드에서 PIN 바꾸기" run={handle => work(async () => {
+      await withBoard(handle, session => session.changePin(BigInt(verified.generation), verified.address,
+        () => props.wait({flow: 'reset', step: 'approve', note: pinChangeNote})));
+      say('보드의 PIN을 바꿨습니다.');
+    }, boardFailure)} />
+  </>;
+}
+
 const remainingTime = (seconds: number) => seconds >= 60 ? `${Math.floor(seconds / 60)}분 ${seconds % 60}초` : `${seconds}초`;
 
 export const boardLifeTitles: Record<BoardLifeScreen, string> = {
-  setup: '보드 설정', 'return-address': '반납받을 주소', deposit: '받기', send: '보내기', return: '반납', reset: '공장 초기화', 'operator-reset': '운영자 초기화',
+  setup: '보드 설정', 'return-address': '반납받을 주소', deposit: '받기', send: '보내기', return: '반납', reset: '공장 초기화', 'operator-reset': '운영자 초기화', pin: 'PIN 바꾸기',
 };
 
 /** Read when these pages open, and again on request. `undefined` while it is read, without one, or when it cannot be read. */
@@ -848,7 +880,7 @@ export function BoardLife(given: BoardLifeProps) {
   // Every session of these pages takes its turn with the open-order question (boardTurn.ts).
   const withBoard: BoardLifeProps['withBoard'] = (handle, run) => boardTurn(() => claimBoardSessions(sessions, () => given.withBoard(handle, run)));
   const props = {...given, ...useStore(given.store), withBoard, sessions};
-  const Page = {setup: SetupPage, 'return-address': ReturnAddressPage, deposit: DepositPage, send: SendPage, return: ReturnPage, reset: ResetPage, 'operator-reset': OperatorResetPage}[props.screen];
+  const Page = {setup: SetupPage, 'return-address': ReturnAddressPage, deposit: DepositPage, send: SendPage, return: ReturnPage, reset: ResetPage, 'operator-reset': OperatorResetPage, pin: PinPage}[props.screen];
   return <View style={styles.page} testID={'board-life-' + props.screen}>
     <BoardClockNotice key={props.screen} place="wallet" host={'board-' + props.screen} />
     <Page {...props} />

@@ -30,7 +30,7 @@ class StandbyBuildTest(unittest.TestCase):
                          configured("--spending", "--standby"))
         self.assertEqual(["release.conf", "pilot-tls.conf", "spending.conf", "enrollment-pin.conf", "standby.conf",
                           "secure-key.conf"], configured("--spending", "--standby", "--secure-key"))
-        self.assertNotIn("standby.conf", configured("--spending"))
+        self.assertNotIn("standby.conf", configured("--spending", "--approtect", "--security-counter=1"))
         self.assertEqual("CONFIG_SERIAL=n", [line for line in (fw.APP / "standby.conf").read_text().splitlines()
                                               if line and not line.startswith("#")][0])
 

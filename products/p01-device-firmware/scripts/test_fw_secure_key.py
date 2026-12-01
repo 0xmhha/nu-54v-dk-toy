@@ -113,7 +113,7 @@ class SecureKeyBuildTest(unittest.TestCase):
             self.assertTrue((fw.APP / name).is_file(), name)
 
     def test_other_builds_keep_their_target_and_inputs(self):
-        for flags in (["--spending"], []):
+        for flags in (["--spending", "--approtect", "--security-counter=1"], []):
             with self.subTest(flags=flags):
                 args = west_arguments(*flags)
                 self.assertEqual("nu54v_dk/nrf54l15/cpuapp", args[args.index("-b") + 1])

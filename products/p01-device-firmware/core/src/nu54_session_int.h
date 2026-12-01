@@ -46,6 +46,8 @@ void ss_abort_pending(nu54_device_t *d);
 void ss_last_anchor(const nu54_device_t *d, uint8_t last[32]);
 void ss_setup_ack(const nu54_device_t *d, nu54_out_t *out, const char *step, int accepted, const char *reason, const uint8_t *device);
 void ss_forget_setup(nu54_device_t *d);
+/* Random bytes from the platform; nonzero when its generator failed. */
+int ss_random(const nu54_device_t *d, uint8_t *out, size_t n);
 
 /* ---- secure channel (nu54_session_channel.c) */
 enum { DIR_KIOSK = 0x01, DIR_DEVICE = 0x02 };

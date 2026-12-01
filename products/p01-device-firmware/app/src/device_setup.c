@@ -245,10 +245,13 @@ static int rental_challenge_random(void *ctx, uint8_t out[32])
 }
 #endif
 
-static void random_bytes(void *ctx, uint8_t *out, size_t n)
+/* A failed draw is reported, never used: the session refuses what needed it (nu54_session.h). */
+static int random_bytes(void *ctx, uint8_t *out, size_t n)
 {
 	(void)ctx;
-	(void)psa_generate_random(out, n);
+	if (psa_generate_random(out, n) == PSA_SUCCESS) return 0;
+	memset(out, 0, n);
+	return -EIO;
 }
 
 /* Stage only the dedicated rental key. The durable setup record enables legacy-wire signing. */
@@ -546,7 +549,10 @@ static int load_fixed(nu54_device_t *d)
 	memcpy(d->chain_id, DEV_CHAIN_ID, 32);
 	if (!nonce_loaded) {
 		/* First boot: a random 256-aligned start (payment-protocol.md 2), stored at once. */
-		random_bytes(NULL, stored_nonce, 31);
+		err = random_bytes(NULL, stored_nonce, 31);
+		if (err) {
+			return err;
+		}
 		stored_nonce[31] = 0;
 		stored_nonce[0] = 0; /* keep far below 2^256 so the counter never wraps */
 		err = persist_nonce(NULL, stored_nonce);
@@ -580,7 +586,7 @@ int device_setup_load(nu54_device_t *d)
 		.fence_rental_cleanup = fence_rental_cleanup,
 		.rental_challenge_random = rental_challenge_random,
 #endif
-		.random = random_bytes,
+		.random_checked = random_bytes,
 		.persist_nonce = persist_nonce,
 		.generate_key = generate_key,
 		.commit_setup = commit_setup,
