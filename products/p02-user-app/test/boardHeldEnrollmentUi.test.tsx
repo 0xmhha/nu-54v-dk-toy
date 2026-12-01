@@ -26,7 +26,7 @@ jest.mock('../src/wallet/ownerSession.ts', () => ({OwnerSession: class {
   permitRefused = false;
   mockProfile: unknown;
   constructor(_ble: unknown, _native: unknown, mockProfile?: unknown) { this.mockProfile = mockProfile; if (mockProfile) mockPinned(mockProfile); }
-  static async discovery(...args: unknown[]) { mockDiscovery(...args); return new this(); }
+  static async discovery(...args: unknown[]) { mockDiscovery(...args); return new this(args[0], args[1]); }
   async discover(...args: unknown[]) { return mockDiscover(...args); }
   async connect(handle: string) { mockConnect(handle); }
   close() {}
