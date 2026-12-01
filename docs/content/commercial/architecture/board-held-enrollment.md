@@ -1,0 +1,292 @@
+# 보드가 등록서를 들고 있는 소유자 등록: 설계
+
+작성 2026-12-02. 상태: 설계 제안. 코드는 바꾸지 않았다. 소유자가 정할 것은 11장에 모았다.
+
+이 문서는 2026-12-02 소유자 결정 두 가지(A, 2)를 코드로 옮기기 전의 설계다. 관련 문서는 [대여 보드의 보안 영역 키 보관·초기화·소유자 대기 광고](board-secure-key-and-advertising.md), [화면 없는 결제용 하드월렛](spending-wallet.md), [지출 지갑 공통 규격](spending-wallet-wire.md), [행위자별 유즈케이스](spending-wallet-use-cases.md)의 S04, [P01 README](../../../../products/p01-device-firmware/README.md#install-and-enroll-a-runtime-board)다. 코드에서 가져온 사실에는 `파일:줄`을 붙였다. 줄 번호는 `main`의 `85ceaeb0` 기준이다. 빌드와 시험은 실행하지 않았다. 코드로 확인하지 못한 것은 "확인 안 됨"으로 적었다.
+
+## 1. 배경, 목표, 하지 않는 것
+
+### 배경
+
+지금 앱은 보드를 찾기 전에 세 값을 사용자에게 입력받는다. "발급 등록서"(JSON), "기기 식별값", "발급 문서의 서버 공개키 지문"이다(`products/p02-user-app/src/wallet/WalletHome.tsx:1718-1730`). 찾기 버튼이 부르는 `scan()`은 BLE 검색보다 먼저 `importEnrollment(raw, board, pin)`을 부른다(`WalletHome.tsx:507`, 검색은 `:533`). 그래서 칸이 비어 있으면 검색을 시작하지도 못하고 오류로 끝난다. 보드가 SW4 창에 있어도 "찾지 못한다"는 신고(2026-12-02)의 원인이 이것이다.
+
+등록서는 운영자가 휴대전화마다 만든다. 11월 22일 실기에서는 앱이 휴대전화 보호 키의 공개키를 보여 주고, 시험 CA가 그 키로 owner 인증서와 등록서를 발급했다([runtime-acceptance.md](../screens/runtime-acceptance.md)의 "실물 보드 설치와 휴대전화 owner 등록"). 운영자 허가(grant)의 정책에는 등록할 휴대전화의 지문 `owner`가 들어 있고(`products/p01-device-firmware/scripts/enroll_board.py:253`), 보드는 소유자가 없는 동안 그 휴대전화만 들여보낸다(`core/src/nu54_owner.c:31-37`, `app/src/device_pilot.c:1849-1855`). 설계서 W04는 "기기 지문과 페어링 코드 대조"를, 유즈케이스 S04는 "앱에서 '보드 연결 시작' → SW4 길게 → PIN 두 번"을 말한다. 이 차이는 [conformance-demo.md](../screens/conformance-demo.md)의 W04 행에 남아 있다.
+
+### 소유자 결정 (2026-12-02)
+
+- **A. 보드가 등록서를 들고 있다.** 운영자가 허가를 넣을 때 보드가 등록서를 저장하고, 허가와 함께 모든 공장 초기화 경로에서 지운다. 등록서는 보드 신원과 세대에 묶인다. 보드는 소유자 연결에서 등록서를 앱에 준다. 앱은 앱 릴리스에 들어 있는 운영자 공개키로 서명을 확인하고(사용자 입력 없음), 등록서 안의 보드 신원·지문을 보드의 신원 증명과 견주고, 세대를 보드 상태와 견준다. 정상 흐름에는 입력 칸이 남지 않는다.
+- **2. 허가는 휴대전화를 지정하지 않는다.** 소유자가 없는 보드에서는 SW4 창 안에 연결해 소유자의 SW1 누름과 새 PIN 두 번을 받은 첫 휴대전화가 소유자가 된다. 받아들인 위험: 보드를 가진 사람은 누구든 등록할 수 있다. 지키는 것은 SW1의 물리적 누름이다. 나머지는 그대로다. 등록 뒤에는 그 휴대전화만 소유자 세션을 연다. 초기화는 소유자를 풀어 준다.
+- **같은 날 추가 입력.** 앱은 입력 없이 먼저 검색하고, 보드 목록에서 고른 보드에게서 등록서를 읽는다. 버튼 이름 "개인 기기 찾기"를 "하드월렛 기기 찾기"(영어 "Find personal boards" → "Find hardware wallets")로 바꾼다(승인됨, 9장).
+
+### 목표
+
+1. 정상 등록 흐름에 입력 칸이 없다. 화면은 "보드 연결 시작" → SW4 → 목록에서 보드 선택 → SW1 → 보드에서 PIN 두 번이다.
+2. 앱은 지금처럼 진짜 보드와 말하고 있음을 스스로 확인한다. 중간자(MITM)가 끼어들 수 없다.
+3. 운영자는 휴대전화를 몰라도 허가를 만든다. `enroll_board.py`의 정책에서 `owner`가 빠진다.
+4. 등록 뒤의 소유자 세션, 철회, 초기화, 분실 휴대전화 교체, 운영자 서명 초기화의 규칙은 바뀌지 않는다. 바뀌는 것은 "소유자가 없는 동안 누가 들어오는가"뿐이다.
+
+### 하지 않는 것
+
+- 보드에 화면을 붙이거나, 페어링 코드를 대조하는 단계를 만들지 않는다. 결정 2가 그 위험을 받아들였다.
+- 운영자 허가를 넣는 절차(SW4 설치 창, 스테이션 TLS, 유선 지문)는 바꾸지 않는다. 바뀌는 것은 정책의 `owner` 한 칸이다.
+- 결제(C2, 단말) 프로필의 인증서 규칙은 바꾸지 않는다.
+
+---
+
+## 2. 위협 모델
+
+가정: 운영자는 선의로 행동하고, 등록 기관(authority) 키와 TLS CA 키는 저장소 밖에 있다(`enroll_board.py:54, :101`). 공격자는 BLE 범위 안에서 광고·연결·중계를 할 수 있고, 보드를 잠깐 손에 쥘 수도 있다. 공격자는 진짜 보드의 TLS 개인키(보드 안 `INSTALL_ID`)를 꺼낼 수 없다.
+
+| 위협 | 지금 | 이 설계에서 | 남는 위험 |
+|---|---|---|---|
+| 등록 전 보드를 잃거나 도난당함 | 허가에 적힌 휴대전화만 등록할 수 있어 훔친 사람은 등록하지 못한다 | 훔친 사람이 SW4·SW1을 누르고 자기 휴대전화로 등록할 수 있다(결정 2가 받아들인 위험) | 하드웨어와 남은 허가 기간(최장 31일, `NU54_INSTALL_MAX_LEASE`)을 잃는다. 등록 전 보드에는 지갑 키가 없어 잔액 손실은 없다(지갑 키는 소유자 등록 때 생긴다, `app/src/device_spending.c:181-186`). 운영자는 다음 허가를 내주지 않을 수 있다 |
+| 가짜 보드 | 앱이 사용자가 입력한 지문으로 TLS 상대를 고정한다 | 가짜 보드는 등록 기관이 서명한 등록서를 만들 수 없다. 진짜 보드의 등록서를 되풀이해 보내도 그 등록서의 보드 키로 TLS를 마칠 수 없다. 앱은 TLS 상대의 인증서가 등록서 안의 보드 인증서와 바이트까지 같아야 진행한다(5장) | 없음 |
+| 초기화 뒤 옛 등록서의 재사용 | 해당 없음(등록서는 휴대전화에 있다) | 초기화는 허가와 등록서를 함께 지운다(`device_spending_erase` → `device_install_forget`, `device_spending.c:163`, `device_install.c:275-285`). 허가가 없는 보드는 TLS를 시작하지 않는다. 앱은 등록서의 세대가 "지금 세대 + 1"(소유자 없음) 또는 "지금 세대"(소유자 있음)인지 다시 본다. 보드가 저장된 허가를 되살릴 때 쓰는 규칙과 같다(`core/src/nu54_install.c`의 `nu54_install_generation_current`) | 없음 |
+| SW4 창 안의 중간자 | 앱이 보드를, 보드가 휴대전화를 각각 고정 지문으로 인증한다 | 앱 → 보드 방향은 그대로 막힌다(위 "가짜 보드"). 보드 → 휴대전화 방향은 소유자가 없는 동안 고정하지 않으므로, 중간자는 "중계"만 할 수 있고 세션 내용을 읽거나 바꾸지 못한다. TLS 1.3 상호 인증에서 휴대전화의 키 소유는 CertificateVerify가, 등록 대상 키의 소유는 등록 증명(`0x02`)의 서명이 각각 증명한다(`nu54_owner.c:126-145`) | 중계 공격으로 사용자를 **다른 진짜 보드**에 등록시키는 경우(아래 "보드 바꿔치기") |
+| 두 번째 휴대전화의 경쟁 | 허가에 적힌 휴대전화만 들어온다 | 보드는 등록 진행을 한 번에 하나만 갖는다(`enrollment.issued`이면 새 시작을 거절, `nu54_owner.c:63`). 등록 진행은 그 TLS 세션의 epoch와 상대 키에 묶인다(`nu54_owner.c:117-124`). 먼저 시작한 휴대전화가 SW1을 받는다. 새로 넣는 규칙: 등록 시작은 SW4 창이 열려 있는 동안 연 세션에서만 받는다(4장) | 사용자가 연 120초 창 안에 근처의 다른 휴대전화가 먼저 시작하면, 사용자의 SW1과 PIN이 그 휴대전화를 소유자로 만든다. 사용자의 앱은 "다른 휴대전화가 먼저 연결했거나 등록했습니다"를 보여 준다(6장). 되돌리는 길은 운영자 서명 초기화다(SW3 창의 다른 휴대전화 경로, [board-secure-key 6장](board-secure-key-and-advertising.md#6-반납-때의-초기화)) |
+| 보드 바꿔치기(중계) | 같은 위험이 있다. 사용자가 입력한 지문이 진짜 보드 Y의 것이면 막을 수 없다 | 공격자가 손에 든 진짜 보드 Y의 BLE를 사용자 휴대전화에 중계하고 Y의 SW4·SW1을 직접 누르면, 사용자 휴대전화가 Y의 소유자가 된다 | 사용자가 Y에 입금하기 전에 알아차리게 하는 장치가 필요하다. 이 설계는 등록 화면과 완료 화면에 보드 ID 뒤 6자리를 보이고, 보드 뒷면 라벨과 같은지 보라고 안내한다(입력은 없다). 11장 질문 2 |
+
+---
+
+## 3. 등록서와 휴대전화 인증서
+
+### 3.1 등록서는 저장된 운영자 허가 그 자체다
+
+결정: **새 문서를 만들지 않고, 보드가 이미 저장하는 운영자 허가 묶음(`N54Q`/`N54P`)을 등록서로 쓴다.**
+
+근거:
+
+1. `사실` 허가는 이미 등록 기관 키로 서명되어 있고(`enroll_board.py:272`), 보드 TLS 공개키(`identity`, 65바이트), 보드 인증서 DER, TLS CA 인증서 DER, `payer_generation`, `not_after`를 담는다(`core/src/nu54_install.c:60-110`, 묶음 머리는 `core/include/nu54_install.h:12`의 `NU54_INSTALL_HEADER_SIZE`). 결정 A가 요구하는 "보드 신원과 세대에 묶인 운영자 서명 문서"가 이미 이것이다.
+2. `사실` 결제용 프로필은 허가를 보호 저장소에 저장하고(`device_install.c:247-256`의 `grant_store`), 세 초기화 경로가 모두 지운다(`device_spending.c:156-168`, [board-secure-key 7장](board-secure-key-and-advertising.md#7-운영자-허가를-재시작-뒤에도-유지하기)). 결정 A의 "허가와 함께 저장·삭제"가 추가 코드 없이 성립한다.
+3. `사실 기반 의견` 별도 문서를 만들면 저장 항목(현재 남은 ITS 자리 5개, board-secure-key 3장), 운영 도구의 두 번째 서명, 둘이 어긋날 때의 규칙이 늘어난다.
+
+단점: 허가에는 가맹점 ID, 단말 지문, 표시·복구 키, 한도, 지급자 주소가 들어 있다. 보드는 이 묶음을 소유자 연결(TLS 안)에서만 준다. 소유자가 없는 동안에는 연결한 누구든 받을 수 있다. 이 값들은 비밀이 아니지만 보드를 매장과 지급자 주소에 잇는다. 11장 질문 3.
+
+등록서에 `device`(상태 응답의 보드 식별값, `SHA-256(vault identity)`)는 들어 있지 않다(`device_install.c:325-334`에서 offer에는 있지만 허가는 offer의 4~121바이트만 복사한다, `enroll_board.py:268`). 앱은 `device`를 TLS로 인증된 보드의 상태 응답(`0x03`)에서 받는다. 진짜 보드가 인증된 채널로 말하는 자기 식별값이므로 따로 서명받을 필요가 없다. 운영자는 허가를 만들 때 offer의 보드 서명으로 `device`와 보드 키의 묶음을 이미 확인했다(`enroll_board.py:73-77`).
+
+### 3.2 앱이 등록서를 확인하는 순서
+
+1. 앱 릴리스에 등록 기관 공개키(P-256 점, 65바이트)를 넣는다. 펌웨어의 `CONFIG_NU54_INSTALL_AUTHORITY_HEX`(`device_install.c:58`)와 같은 값이고 `enroll_board.py authority-pin`이 출력한다. 시험 빌드와 상용 빌드는 다른 값을 쓴다. 회전에 대비해 목록(최대 2개)으로 둔다.
+2. 서명: 묶음 끝 64바이트(R‖S)가 앞부분의 SHA-256에 대한 그 키의 서명인지 본다.
+3. 형식: `N54Q`(상용 시험망)이고 `payer_role`이 1(소유자)이며 `not_after`가 앱 시각보다 뒤다.
+4. 보드: TLS 상대의 leaf 인증서 DER이 묶음 안의 보드 인증서 DER과 같고, `SHA-256(SPKI(identity))`가 TLS 상대의 공개키 지문과 같다.
+5. 세대: 상태 응답의 세대를 `g`라 할 때, 소유자가 없으면 `payer_generation == g + 1`, 소유자가 있으면 `== g`.
+6. 통과하면 앱은 지금의 `Enrollment` 형태 `{version: 2, device, boardSPKI, ca, certificateChain}`(`ownerWire.ts:22-28`)를 만들어 저장한다. `ca`와 `boardSPKI`는 등록서에서, `device`는 상태 응답에서, `certificateChain`은 3.3의 휴대전화 인증서다. 이후의 연결은 지금과 같은 고정 지문 TLS를 쓴다.
+
+### 3.3 휴대전화 인증서: 자기 서명
+
+허가가 휴대전화를 지정하지 않으면 운영자 CA가 휴대전화 인증서를 미리 발급할 이유도 사라진다. 두 가지를 견줬다.
+
+| | 가. 휴대전화 인증서도 운영자 CA가 발급(온라인) | 나. 휴대전화가 자기 서명한 owner 인증서(결정) |
+|---|---|---|
+| 필요한 것 | 휴대전화마다 CA에 공개키를 보내 인증서를 받는 온라인 발급 서비스와 통신망 | 앱이 휴대전화 보호 키로 고정 양식의 인증서를 만든다 |
+| CA 키의 위치 | 온라인. 같은 CA가 보드 인증서도 서명하므로(README "Owner and terminal client certificates use the same TLS CA") 이 키가 새면 가짜 보드를 만들 수 있다 | 오프라인 그대로 |
+| 보안상 얻는 것 | 발급 서비스가 누구에게나 발급한다면 없다. 보드를 쥔 사람이 등록할 수 있다는 결정 2와 같은 결과다 | 없음과 같다. 휴대전화가 누구인지는 SW1과 PIN을 거친 등록이 정하고, 그 뒤 보드가 그 키의 지문을 고정한다(`nu54_vault_rebind`) |
+| 단점 | 서버, 계정 인증, 통신망 의존이 새로 생긴다 | 보드가 관리 프로필에서 CA를 거치지 않은 인증서를 받아야 한다(4.2). 휴대전화 인증서의 유효 기간은 의미가 없어진다 |
+
+결정: **나.** 근거:
+
+1. `사실 기반 의견` 결정 2 이후 휴대전화 인증서가 증명하는 것은 "이 키를 가졌다"뿐이다. TLS 1.3 CertificateVerify가 이것을 증명한다. CA 서명은 아무것도 더하지 않는다.
+2. `사실` 보드는 등록 뒤 휴대전화를 CA가 아니라 지문으로 고정한다(`device_tls_v2.c:154-155`의 `peer_pin`, 기대값은 `vault->record.owner`).
+3. `의견` 온라인 CA는 보드 인증서를 서명하는 키를 노출시킨다. 앱이 보드를 확인하는 근거가 약해진다.
+
+MITM 저항은 앱 → 보드 방향에서 유지된다. 앱은 등록 기관이 서명한 등록서로 보드를 확인하고, 그 보드 키로 TLS를 마친 상대하고만 말한다(3.2의 4단계).
+
+인증서 양식(고정): X.509 v3, 발급자 = 주체 = `CN=NU54 owner`, 공개키는 휴대전화 보호 키(P-256), URI SAN 하나 `urn:nu54:role:owner`, 키 용도 digitalSignature, EKU clientAuth, 유효 기간 2025-01-01T00:00:00Z ~ 2099-12-31T23:59:59Z, 일련번호는 공개키 SHA-256의 앞 16바이트(최상위 비트 0). 유효 기간을 넓게 잡는 이유: 보드의 시계는 꺼져 있던 시간만큼 늦고, "아직 유효하지 않은" owner 인증서는 시계 명령만 받는 세션이 된다(`device_pilot.c:1805-1813`). 기간에는 보안상 뜻이 없으므로 보드 시계와 다툴 일을 없앤다.
+
+네이티브 쪽은 범용 서명 함수를 열지 않는다. 지금 `signChallenge`는 130바이트 등록 challenge만 서명한다(iOS `OwnerWallet.mm:248-250`). 새 함수 `ownerCertificate()`는 위 양식의 TBS를 네이티브가 직접 만들고 그것만 서명해 DER를 돌려준다. 바뀔 수 있는 칸이 공개키뿐이므로 서명 오라클이 되지 않는다.
+
+---
+
+## 4. 펌웨어 변경
+
+### 4.1 새 요청 `0x86` 등록서 읽기
+
+빈 번호 확인: 관리 요청은 1~8, 12, 16, 21~29, 31~35, `0x70`~`0x85`, `0x8a`를 쓴다(`device_pilot.c:172-179`, `core/include/nu54_spending.h:8-21`, `nu54_install.h:111`, `nu54_order.h:56`, `nu54_firmware_power.h:8`, `nu54_running_firmware.h:8`, `nu54_owner_idle.h:8`, 렌탈 `0x74`). `0x86`~`0x89`, `0x8b` 이후는 비어 있다. 열려 있는 다른 브랜치가 같은 번호를 잡았는지는 확인 안 됨.
+
+| 항목 | 값 |
+|---|---|
+| 요청 | `0x86` 한 바이트. 요청 만료는 `NU54_PILOT_BRIEF_SECONDS` 안 |
+| 답 | `0x86`, 길이(2, big-endian), 저장된 허가 묶음 그대로(최대 `NU54_INSTALL_BUNDLE_MAX` = 1600). 최대 1603바이트로 v2 본문 한도 2048 안이다(`packages/protocol/c/include/nu54_transport_v2.h:14`) |
+| 받는 조건 | 관리 프로필, 복구 창 밖, 허가가 살아 있음. 소유자가 있으면 그 소유자만, 없으면 세션을 연 누구나 |
+| 거절 | 위 조건이 아니면 지금의 모르는 요청처럼 `-1`(세션 종료) |
+| 저장 | 새 저장 항목 없음. RAM의 허가를 쓰거나 `grant_read`로 읽는다. 결제용 외 프로필은 허가를 RAM에만 둔다(board-secure-key 7장). 그 프로필에서도 같은 요청이 RAM의 허가를 준다 |
+
+상태 응답(`0x03`, 77바이트)은 바꾸지 않는다. 바이트 4에 "등록서를 준다" 비트를 더하면 지금 앱의 `readStatus`가 `payload[4] > 3`을 거절하므로(`ownerWire.ts:57`) 기존 앱이 깨진다. 새 앱은 `0x86`을 보내 보고, 예전 펌웨어는 이 휴대전화와의 TLS부터 거절하므로(4.2) 그 실패가 곧 신호다.
+
+### 4.2 소유자가 없는 동안의 세션: 휴대전화를 고정하지 않는다
+
+| 지금 | 바꾼 뒤 |
+|---|---|
+| `nu54_owner_session_pin`: 소유자가 없으면(새 보드, 초기화된 보드) 허가의 `owner`로 고정(`nu54_owner.c:31-37`) | 소유자가 없으면 `pin = NULL`(고정하지 않음)을 돌려준다. 철회만 된 보드(`REVOKED`이고 `RELEASED`가 아님)는 지금처럼 아무도 들이지 않는다 |
+| 관리 프로필 TLS: `MBEDTLS_SSL_VERIFY_REQUIRED`, CA 체인 필수(`device_tls_v2.c:62-80`) | 관리 프로필만 `VERIFY_OPTIONAL`. `peer_pin`이 검증 결과를 직접 본다: 0(CA 체인 통과)이거나, `MBEDTLS_X509_BADCERT_NOT_TRUSTED` 하나만 있고 인증서가 정확히 한 장이며 자기 서명이 그 자신의 키로 검증될 때만 받는다. 역할 SAN `urn:nu54:role:owner`, P-256 검사는 그대로. 결제·복구 프로필은 `REQUIRED` 그대로 |
+| `device_tls_v2_bind`는 기대 지문이 없으면 관리 프로필에서만 허용(`device_tls_v2.c:174`) | 같다. 이미 `expected_peer == NULL`을 관리 프로필에 허용한다 |
+
+TLS 1.3에서 `VERIFY_OPTIONAL`이어도 클라이언트가 인증서를 보내면 CertificateVerify를 검사하는지는 mbedTLS 소스로 확인해야 한다(확인 안 됨). 4.6의 시험 "다른 키로 서명한 CertificateVerify는 실패"가 판정한다.
+
+**소유자 없는 세션에서 열리는 요청.** 지금은 허가의 휴대전화만 들어오므로 "소유자 없는 세션"을 따로 막을 필요가 적었다. 이제 아무 휴대전화나 들어오므로 요청 처리기 전체를 다시 본다. 대부분은 이미 `vault->record.generation` 또는 `memcmp(vault->record.owner, link.peer_identity)`를 본다(예: `device_pilot.c:1173-1175`, `:1438`, `:1538`). 초기화와 철회는 `owner`를 0으로 지우므로(`core/src/nu54_vault.c:108`, `:122`) 이 비교는 소유자 없는 동안 누구에게도 맞지 않는다. 허용 목록을 코드에 하나 두고 시험한다.
+
+| 소유자 없는 세션에서 받는 것 | 근거 |
+|---|---|
+| 상태 `0x03`, 등록서 `0x86` | 등록 전에 앱이 보드를 확인해야 한다 |
+| 등록 시작 `0x01`(operation 1)과 증명 `0x02` | 등록 그 자체. SW1과 PIN이 지킨다 |
+| 운영자 서명 초기화 `0x7d`, `0x7e`(초기화된 보드) | 운영자 서명과 SW1이 지킨다. 지금은 "허가에 적힌 휴대전화만"이던 것이 "누구나"가 된다 |
+| 그 밖의 모든 요청 | 거절. 새 host 시험이 요청 번호 0~255를 돌며 확인한다 |
+
+### 4.3 등록 시작의 규칙
+
+`nu54_owner_begin`의 마지막 인자 `enrollment_peer`(허가의 휴대전화)를 없앤다. `REGISTER`의 조건 `memcmp(peer, enrollment_peer, 32)`가 빠지고 `peer == target`(세션의 키 = 등록할 키)만 남는다(`nu54_owner.c:74-76`). 표시·복구 키와 같은 키는 지금처럼 거절한다(`device_install_independent_peer`, `device_install.c:140-145`).
+
+새 규칙: **등록 시작은 SW4 창이 열려 있는 동안 TLS를 마친 세션에서만 받는다.** 세션을 묶을 때 창이 열려 있었는지를 `link`와 함께 기록한다. 결정 2의 "SW4 창 안에 연결한 첫 휴대전화"를 그대로 옮긴 것이고, 초기화 뒤 3시간 동안 이어지는 대기 광고(board-secure-key 5장) 동안 근처의 아무 휴대전화나 등록을 시작해 두는 일을 막는다. 단점: SW4 창(120초)이 지난 뒤 연결한 앱은 SW4를 다시 눌러야 한다. 앱이 그렇게 안내한다.
+
+SW1 대기, PIN 두 번, 세대 증가, 지갑 키 생성은 바꾸지 않는다(`device_pilot.c:1246-1255`, `nu54_owner_confirm`).
+
+### 4.4 허가 형식
+
+`owner` 칸(32바이트, 정책 오프셋 `raw + 49` 이후 `merchant` 다음, `nu54_install.c:100-113`)은 형식에 남긴다. 새 허가는 이 칸을 0으로 채운다. 펌웨어는:
+
+- `!nonzero(decoded.owner, 32)` 거절을 없앤다(`nu54_install.c:122`). `owner == terminal` 거절은 `owner`가 0이 아닐 때만 본다(`:123`).
+- 0이 아닌 `owner`(예전 허가)도 받아들이되 등록에는 쓰지 않는다. 결정 2의 "허가는 휴대전화를 지정하지 않는다"를 한 규칙으로 지킨다.
+- `separate()`의 `memcmp(fingerprint, owner, 32)`(`device_install.c:130`)는 0과의 비교가 되어 사실상 효과가 없다. 그대로 둔다.
+
+예전 펌웨어는 `owner`가 0인 새 허가를 거절한다(위 `:122`). 설치 도구는 "Board did not confirm the installation commit"으로 끝난다. 안전한 쪽의 실패다.
+
+### 4.5 저장과 초기화
+
+새 저장 항목은 없다. 등록서 = 저장된 허가이므로 결정 A의 저장·삭제 규칙은 board-secure-key 7장의 규칙 그대로다: 설치 때 저장(`grant_store`), `floor`가 확정, 세 초기화 경로의 `device_install_forget`, 되살릴 때의 세대 규칙. 바뀌는 것은 4.1의 읽기뿐이다.
+
+### 4.6 크기
+
+추정이다(빌드하지 않았다). `0x86` 처리기 약 120 B, 관리 프로필의 검증 결과 판정과 자기 서명 확인 약 200~300 B(`mbedtls_x509_crt_verify`는 이미 링크되어 있다고 보지만 확인 안 됨), SW4 창 기록 약 40 B, 소유자 없는 세션의 허용 목록 약 80 B, `enrollment_peer` 제거 약 -40 B. 합계 **플래시 +400~+600 B, RAM +8 B 안팎**. 구현 PR에서 세 프로필(기본, 보안 영역, `--standby`)을 빌드해 실제 값을 board-secure-key 3장의 표 형식으로 적는다.
+
+---
+
+## 5. 운영 도구 변경 (`enroll_board.py`)
+
+| 지금 | 바꾼 뒤 |
+|---|---|
+| `issue`의 정책 JSON에 `owner`(32바이트 hex) 필수(`enroll_board.py:253`) | `owner`를 받지 않는다. 있으면 "the grant no longer names a phone" 오류. 묶음에는 0 32바이트를 쓴다 |
+| `wired-pins`가 `device`, `boardSPKI` QR(`nu54://commissioning/v1/...`)을 만든다 | 운영자의 설치 기록 대조용으로 남긴다. 앱 사용자에게 주는 절차에서는 뺀다 |
+| 휴대전화마다 owner 인증서·등록서 발급(시험 CA, 저장소 밖 절차) | 없어진다 |
+| README "First enrollment"의 "the phone's fingerprint as `owner`" | "the grant names no phone" 로 고친다 |
+
+`issue-hd`, `operator-reset`, `issue-reclaim`은 바꾸지 않는다.
+
+---
+
+## 6. 앱 흐름
+
+### 화면
+
+1. **보드 연결 시작**(W03/W04). 안내: "보드의 SW4를 길게 누르세요. 그다음 아래 버튼을 누르세요." 버튼 **하드월렛 기기 찾기**. 입력 칸 없음.
+2. **검색.** `scan()`은 먼저 BLE 권한과 검색만 한다. `importEnrollment`를 부르지 않는다. 6초 검색 뒤 목록.
+3. **보드 선택 → 확인.** 고정하지 않은 TLS로 연결 → 상태(`0x03`) → 등록서(`0x86`) → 3.2의 확인. 통과하면 "운영자가 발급한 진짜 보드입니다. 보드 ID 끝자리 `a1b2c3`"을 보인다. 실패하면 이유별 문구: 허가 없음("운영자가 보드를 아직 준비하지 않았습니다"), 서명 불일치("이 보드는 이 앱이 아는 운영자가 발급하지 않았습니다"), 세대 불일치, 예전 펌웨어(TLS 거절: "보드 펌웨어를 업데이트해야 합니다").
+4. **등록 시작.** 확인한 `Enrollment`를 저장한 뒤(지금처럼 변경 요청 전에 저장, `WalletHome.tsx:510-521`) `register()`(`ownerSession.ts:1328-1335`). 보드가 SW1을 기다린다. 안내: "보드의 LED가 깜박이면 SW1을 누르세요."
+5. **PIN 두 번**(보드 버튼). 지금과 같다.
+6. **완료.** 세대 1(또는 초기화 뒤 다음 세대), 보드 ID 끝자리를 다시 보인다.
+
+이미 소유자가 있는 보드를 고르면 상태의 `owner`가 이 휴대전화와 다르므로 "다른 휴대전화에 등록된 보드입니다"를 보이고 멈춘다. 앞선 세션이 SW4 창 밖에서 열렸으면 보드가 등록 시작을 거절하고, 앱은 "SW4를 다시 길게 누르고 다시 찾으세요"를 보인다.
+
+### 코드
+
+| 파일 | 변경 |
+|---|---|
+| `src/wallet/ownerWire.ts` | `boardDocumentOperation = 0x86`, `readBoardDocument(payload, authorities, peer, status, now)`(3.2의 1~5), `enrollmentFromDocument(...)`. `importEnrollment`와 `readCommissioningQr`는 숨은 시험 경로에서만 쓰도록 남긴다(아래) |
+| `src/wallet/ownerSession.ts` | 고정하지 않은 연결 모드: `startTls`에 빈 지문을 주면 네이티브가 상대 leaf DER과 지문을 알려 준다. 그 뒤 `0x86`을 읽어 확인하기 전에는 등록서·상태 외의 요청을 보내지 않는다 |
+| `src/wallet/WalletHome.tsx` | `scan()`에서 `importEnrollment` 제거, 선택 뒤 확인 단계. W04의 세 입력 칸 제거. W06(분실 휴대전화 교체·복구)의 같은 세 칸(`:1718-1730`)도 같은 방식으로 바꾼다(11장 질문 1) |
+| 네이티브(Android `OwnerTls.kt`, `OwnerWalletModule.kt`; iOS `OwnerWallet.mm`) | 빈 지문 모드: 서버 인증서를 CA로 검증하지 않고 leaf DER과 지문을 JS에 돌려준다. JS는 3.2의 확인을 마치기 전에 상태·등록서 외의 요청을 보내지 않는다. `ownerCertificate()` 추가(3.3) |
+| 앱 설정 | 등록 기관 공개키 목록(빌드 채널별) |
+| `boardSteps` | "보드 확인" 단계 문구 추가 |
+
+숨은 경로: `importEnrollment`를 쓰는 기존 시험(`test/App.test.tsx:78-79`)과 iOS 등록 픽스처(`scripts/ios/w0406-smoke/fixture/Registration.mm`, `run-registration.sh`)가 있다. 화면에서는 칸을 없애고, 함수와 시험용 QA 빌드 진입점(`OwnerRegistrationQA.h`)만 남긴다. 구현 PR에서 이 시험들이 새 흐름으로 옮겨지면 함수도 지운다.
+
+---
+
+## 7. 이전(migration)
+
+| 보드 상태 | 펌웨어를 올리지 않음 | 새 펌웨어 |
+|---|---|---|
+| 소유자 있음(예전 CA 발급 휴대전화 인증서) | 지금 그대로. 새 앱은 저장된 `Enrollment`로 연결한다 | 그대로. CA 체인이 통과하는 인증서도 받으므로 예전 휴대전화가 계속 들어온다. 소유자 고정 지문은 바뀌지 않는다 |
+| 소유자 없음, 예전 허가(`owner` 지정) | 그 휴대전화만 등록할 수 있다. 새 앱의 자기 서명 인증서는 CA 체인을 통과하지 못해 TLS가 실패한다. 새 앱은 "펌웨어 업데이트 필요"를 보인다 | 허가의 `owner`를 무시하고 SW4 창 안의 첫 휴대전화를 받는다 |
+| 새 허가(`owner` = 0)를 예전 펌웨어에 설치 | 설치가 거절된다(4.4) | 해당 없음 |
+
+순서: 펌웨어 먼저, 그다음 운영 도구, 그다음 앱. 예전 앱(입력 칸)은 새 펌웨어의 소유자 없는 보드에 CA 발급 인증서로 연결할 수 있지만 `0x86`을 쓰지 않으므로 지금과 같이 사용자가 등록서를 입력해야 한다. 이미 출고한 시험 보드 수와 그 상태는 확인 안 됨.
+
+---
+
+## 8. 시험 계획
+
+| 층 | 시험 | 통과 기준 |
+|---|---|---|
+| 펌웨어 host (`test_owner.c`) | 소유자 없는 보드에서 아무 키나 `REGISTER` 시작 가능, `peer != target` 거절, 진행 중 두 번째 시작 거절, 철회만 된 보드는 아무도 못 들어옴, 초기화 뒤 다시 누구나 | 모든 assert 통과 |
+| 펌웨어 host (`test_mbedtls_peer.c`) | 관리 프로필: CA 발급 owner 통과, 자기 서명 owner 통과, 자기 서명이지만 역할 없음·역할 terminal·두 장 체인·자기 서명 불일치·CertificateVerify 키 불일치 거절. 결제 프로필: 자기 서명 거절 | 각 경우 기대대로 |
+| 펌웨어 host (새) | 소유자 없는 세션에서 요청 0~255 중 허용 목록 외 전부 거절. SW4 창 밖에서 연 세션의 등록 시작 거절 | 허용 4종 외 0건 |
+| 펌웨어 host (`test_install*.c`) | `owner` 0 허가 수락, 예전 0 아닌 `owner` 허가 수락, `0x86` 답이 저장된 묶음과 바이트까지 같음, 초기화 뒤 `0x86` 없음(허가 없음) | 통과 |
+| 운영 도구 (`test_runtime_enrollment.py`) | 정책에 `owner`가 있으면 거절, 묶음의 `owner` 칸이 0 | 통과 |
+| 앱 (Jest) | `readBoardDocument`: 정상, 서명 위조, 다른 기관 키, 보드 인증서 불일치, 지문 불일치, 세대 ±1, 만료, `N54P`, `payer_role` 2 각각 거절. `scan()`이 입력 없이 `Ble.scanOwner`를 부른다(신고된 결함의 회귀 시험) | 통과 |
+| 앱 + 시뮬레이터 보드 | `scripts/simulate_user_app_mock_board.py`에 `0x86`을 더해 W04 전체 흐름 | 화면 6단계 통과 |
+| 실기 (발표 뒤, 별도 승인) | 키오스크 외 보드 1대, Android 실기 1대: SW4 → 찾기 → 확인 → SW1 → PIN×2 → 세대 1. 다른 휴대전화 동시 시도 1회 | 첫 휴대전화만 소유자 |
+
+---
+
+## 9. 바뀔 기존 시험 줄 (승인 필요)
+
+시험 기대값을 바꾸는 줄이다. 구현 PR에서 줄마다 바꾸기 전·후를 남긴다.
+
+### 9.1 버튼 이름 변경 (2026-12-02 사용자 승인)
+
+"개인 기기 찾기" → "하드월렛 기기 찾기", "Find personal boards" → "Find hardware wallets". 이름만 바꾼다. `git grep -n "개인 기기 찾기\|Find personal boards"`로 64줄, 22개 파일이다(앱 소스 14줄, 시험·스크립트 50줄).
+
+| 파일 | 줄 수 |
+|---|---|
+| `products/p02-user-app/src/wallet/WalletHome.tsx` | 7 |
+| `src/wallet/ChainWalletScreen.tsx` 3, `Bip48WalletScreen.tsx` 1, `WalletCustomNetworkScreen.tsx` 1, `WalletReadProfilesScreen.tsx` 1, `walletEnglish.ts` 1 | 7 |
+| `test/w04W06OwnerUi.test.tsx` 10, `boardReset.test.tsx` 4, `evmWalletUi.test.tsx`·`setupRoutes.test.tsx`·`w15AllowanceUi.test.tsx`·`w28EvmResumeUi.test.tsx`·`walletHomeWon.test.tsx` 각 1 | 19 |
+| `test/dapp-browser/WalletSendNative.swift` 8, `WalletConnectNative.swift` 1, `WalletReceiveNative.swift` 1, `w17AndroidDocuments.py` 1 | 11 |
+| `scripts/ios/w0406-smoke/SceneSmoke.swift` 15, `scripts/android/w04-smoke/permissions.py` 2 | 17 |
+| `scripts/simulate_user_app_walk.py`, `_entrance_walk.py`, `_mock_board.py` 각 1 | 3 |
+
+구현할 때 바꾼 줄마다 전·후를 [traveller-services.md](../traveller-services.md) 9장 1번에 "2026-12-02 사용자 승인"으로 적는다.
+
+### 9.2 등록 방식 변경으로 바뀔 줄 (승인 대기)
+
+| 파일 | 줄 | 바뀌는 이유 |
+|---|---|---|
+| `products/p01-device-firmware/test/test_owner.c` | 99, 160-161, 187, 200, 205, 208, 213, 216, 218, 220, 222, 225 | `nu54_owner_begin`의 인자 제거, `nu54_owner_session_pin`이 소유자 없을 때 `NULL` |
+| `test/owner_core_host_bridge.c` | 28 | 같은 인자 제거 |
+| `test/owner_registration_host.c` | 681 | 같은 인자 제거 |
+| `test/test_clock_sync.c` | 269 외 `grant_phone`·`policy.owner` 4줄 | 세션 고정 규칙 |
+| `test/test_pilot_session.c` | `policy.owner`를 쓰는 3줄 | 소유자 없는 세션의 고정 없음 |
+| `test/test_mbedtls_peer.c` | 133-151 부근 | 관리 프로필 `VERIFY_OPTIONAL`과 자기 서명 경우 추가 |
+| `test/test_runtime_enrollment.py` | 90 | 정책의 `owner` 제거 |
+| `test/test_operator_reset.py`, `test/run_bip48_node.py`, `test/run_wallet_chain_nodes.py`, `scripts/make_pilot_fixture.ts`, `scripts/wallet_chain_lab.py` | 정책 `"owner"` 각 1~3줄 | 정책 형식 |
+| `products/p02-user-app/test/App.test.tsx` | 9, 78-79 | `importEnrollment`가 숨은 경로로 바뀜 |
+| `products/p02-user-app/test/w04W06OwnerUi.test.tsx` | 입력 칸 testID 1줄과 등록 흐름 단언 | 칸 제거 |
+| `scripts/ios/w0406-smoke/SceneSmoke.swift`, `run-registration.sh`, `run-policy.sh`, `fixture/Registration.mm` | 등록서 칸 2+9+2+2줄 | 칸 제거 |
+| `scripts/android/w04-smoke/permissions.py` | 등록서 칸 2줄 | 칸 제거 |
+| `scripts/android/w10-smoke/isolated.py`, `scripts/ios/scene-smoke/fixtures/travel_board_owner.sh` | 정책 `"owner"` | 정책 형식 |
+
+줄 수는 이 문서를 쓸 때 `git grep`으로 센 값이다. 구현 중 더 나오면 같은 표에 더한다.
+
+---
+
+## 10. 예상 변경량
+
+추정이다. 줄 수는 시험 제외 순증가.
+
+| 제품 | 파일 | 추정 |
+|---|---|---|
+| P01 펌웨어 | `core/src/nu54_owner.c`·`.h`(인자 제거, 고정 규칙), `core/src/nu54_install.c`(0 `owner` 허용), `app/src/device_tls_v2.c`(관리 프로필 검증), `app/src/device_pilot.c`(`0x86`, 허용 목록, SW4 창 기록), `app/src/device_install.c`(묶음 읽기 접근자) | 약 120~180줄, 플래시 +400~600 B |
+| P01 운영 도구 | `scripts/enroll_board.py`, README 두 절 | 약 10줄 |
+| P02 앱 | `ownerWire.ts`, `ownerSession.ts`, `WalletHome.tsx`, `boardSteps.ts`, 앱 설정, Android `OwnerTls.kt`·`OwnerWalletModule.kt`, iOS `OwnerWallet.mm`, `NativeOwnerWallet.ts` | TS 약 200줄(칸 제거로 약 -60줄), 네이티브 각 약 80~120줄(인증서 양식 포함) |
+| 문서 | `spending-wallet-wire.md`(`0x86`), `board-secure-key-and-advertising.md` 6장 표의 "허가에 소유자로 적힌 휴대전화", `conformance-demo.md` W04, `spending-wallet-use-cases.md` S04 | 문단 단위 |
+| 시험 | 8장, 9장 | 새 시험 약 300줄, 기존 줄 변경은 9장 |
+
+---
+
+## 11. 소유자에게 묻는 것
+
+1. **W06(분실 휴대전화 교체·지갑 복구)의 같은 세 입력 칸도 이번에 없앨까?** 추천: 없앤다. 같은 `0x86`으로 원래 보드·새 보드의 등록서를 읽을 수 있고, 남겨 두면 같은 결함(검색 전 입력)이 그 화면에 남는다. 단점은 이번 PR의 범위가 W06 시험까지 넓어지는 것이다.
+2. **보드 바꿔치기(중계)에 대해 화면에 보드 ID 끝 6자리와 라벨 대조 안내를 둘까?** 추천: 안내만 둔다(입력·확인 버튼 없음). 결정 2의 "입력 없음"을 지키면서 사용자가 알아차릴 기회를 준다. 단점: 보드에 ID 라벨을 붙이는 출고 절차가 필요하다.
+3. **소유자가 없는 동안 누구에게나 허가 전체(가맹점 ID, 지급자 주소 등)를 주는 것을 받아들일까?** 추천: 받아들인다. 비밀이 아니고, SW4를 누를 수 있는 사람만 등록 창을 여는 데다, 등록서만 따로 만들면 저장 항목과 서명이 늘어난다. 원하지 않으면 보드가 서명 확인에 필요한 칸만 남긴 사본을 줄 수는 없으므로(서명이 묶음 전체에 걸린다) 운영자가 두 번째 문서를 서명해야 한다.
+4. **등록 시작을 SW4 창 안에서 연 세션으로 제한(4.3)하는 것을 확정할까?** 추천: 확정한다. 결정 2의 문장 그대로이고 대기 광고 3시간 동안의 노출을 120초로 줄인다. 단점은 늦게 연결한 앱이 SW4를 다시 눌러야 하는 것이다.
