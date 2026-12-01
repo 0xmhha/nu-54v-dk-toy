@@ -1,0 +1,128 @@
+{
+  "chainId": 8283,
+  "network": "StableNet testnet",
+  "sourceCommit": "8232eb8f0c6882d1e7e50fa5210e71ea31363a1b",
+  "seats": "keys (NU54_ALLOW_KEY_SEATS=true, testnet only, owner decision 2026-12-01)",
+  "roles": {
+    "deployer": "0x262c9c682d4ae5032822b7ace7565df93d4f9b3f",
+    "operator": "0x246ae7e5b14f096342b96a65e375524da80c101b",
+    "registry-admin": "0xecacd5f34ffb78f1e6ac4d4662cdf5390d024d34",
+    "token-owner": "0x5289961a877b28819b11bbcc550c527e52c7b1ed",
+    "kiosk": "0xf92a32ceb9d940057be7b76bf4e2eb76409f61a4",
+    "device": "0xa8edf32009d5a46ab40c30c7eb0fa1145855c3df",
+    "deploy-stablenet": "0xbd42ffcb4badc6fcbf316ea032bb2d7186d3f5c8",
+    "deploy-base": "0x11baadf139ac31c93f18116737471406a85d2e59",
+    "sponsor-stablenet": "0xa2c9b88db19fae37809041edb8c87275432b04e8",
+    "sponsor-base": "0x7bdd277b9eef89f686c69bcb90362ec5e95d4f97",
+    "usdc-owner-stablenet": "0xd85c745c595c07d8ad89f3ffd7a500d3c263bb07",
+    "usdt-owner-stablenet": "0xd083b06c343fc9543e8966887ce574dfc02a6bd6",
+    "krwc-owner-stablenet": "0x4aa8e418e68cd1692e57d6c9e168f4107f366ae5",
+    "krw-owner-stablenet": "0x383762b412823ec0c2047b9f15e054c85ed41854",
+    "v2-governor-stablenet": "0xab66c042163b6ce866c509a915a10ba7a3d5bad2",
+    "escrow-governor-stablenet": "0x93fbdb201e48de321528b3ce3420cbfd649a02bb",
+    "escrow-arbiter-stablenet": "0xcd97fa6b182c1f9de4788cb69f022a9bfb268958",
+    "sponsor-owner-stablenet": "0x3f848eb35c9ad90d81c920e799dd70a3b0412a3f",
+    "charge-quoter": "0xdb03d0409949ebec9ffd53614fc6bebdad78d625",
+    "charge-witness": "0xf607ed9ef0a51aef49c6f784b975e6c981cf4861",
+    "charge-signer-0": "0x051b7dac2558be7af10b2e284b33cc7c228c1b2d",
+    "charge-signer-1": "0x7605e351c4db79dbb695e4a54f2266b16d1a782d",
+    "charge-signer-2": "0x85ed1ae05877ff9c081c0cdac689f0a38e7f3a33",
+    "charge-pauser": "0xf4a3e7926ee812332fdad21b2f61c0e5ccb5f5c6",
+    "charge-treasury": "0x6a3407aa4c6ff4dc56bd7c68ac5e83b09b5e0b86",
+    "usdc-owner-base": "0xdba68a12744ec43a02aeba6f0a8996698c1a9a0c",
+    "usdt-owner-base": "0xab55073a4427299aa7eb6605a79a6082336518c8",
+    "krwc-owner-base": "0xee36eb95ca2e16b92143885c0a511acd140258a7",
+    "test-holder-stablenet": "0xf62b0bf2c5e411456b4cc5baeead2b337d597aa7",
+    "test-peer-stablenet": "0xdd6ff7bef8e96896f7a64e7ec4375b4aae9bdcd4"
+  },
+  "contracts": {
+    "GasSponsor": {
+      "address": "0x5e099a8ab344630237309b17f06bc20accf580e2",
+      "deployTx": "0x86055de651b190e06abc63702406925b44e61ba85d4d43a7945a88a9d056dcb9",
+      "block": 26466686,
+      "gasUsed": 1962775,
+      "deployer": "deploy-stablenet",
+      "step": "DeployGasSponsor.s.sol"
+    },
+    "OrderEscrow tUSDC": {
+      "address": "0x19470d31730d4e37026b83a699b668abec435acc",
+      "deployTx": "0xaf5e38b6c5fb12a1ed0b60997c287f7fb2822b2c49bc4adf4c215490f9281bce",
+      "block": 26466644,
+      "gasUsed": 4453607,
+      "deployer": "deploy-stablenet",
+      "step": "DeployOrderEscrow.s.sol"
+    },
+    "TestKRW3009": {
+      "address": "0x6cc9a40694b62d37708c498f4f767f13807765ea",
+      "deployTx": "0x1c3d5062b1422f57e49b8b72394b7627adb477b27366f83880a958499869abbd",
+      "block": 26466646,
+      "gasUsed": 1038197,
+      "deployer": "deploy-stablenet",
+      "step": "DeployOrderEscrow.s.sol"
+    },
+    "OrderEscrow tKRW": {
+      "address": "0x7f331e90121513ec0246331509bdc58a15668997",
+      "deployTx": "0x9116540c83cb9c2fd876f99f5ab3f713a6d4ba828dd79e7b82918a51c5a4d591",
+      "block": 26466649,
+      "gasUsed": 4453607,
+      "deployer": "deploy-stablenet",
+      "step": "DeployOrderEscrow.s.sol"
+    },
+    "SettlementV2": {
+      "address": "0xdcd7f913463070d5fc468f29b19c514cfc0f16d1",
+      "deployTx": "0xd49effa621bf6a274263518ea92be3964f699bb543be95d53e2174e1c355ac19",
+      "block": 26466610,
+      "gasUsed": 4698319,
+      "deployer": "deploy-stablenet",
+      "step": "DeploySettlementV2.s.sol"
+    },
+    "TestUSDC3009": {
+      "address": "0x31a89de62bcd75b32f8294c71afb657eb574c35d",
+      "deployTx": "0xcedbea51ae1ed5f8a5f16ec2b5eb2fc17af7e95ddc3e5c78f20aa63986d1bf58",
+      "block": 26466573,
+      "gasUsed": 1307813,
+      "deployer": "deploy-stablenet",
+      "step": "DeployTestTokens.s.sol"
+    },
+    "TestToken3009 tUSDT": {
+      "address": "0xdb97b4851b8f75632b877b8a5ffac4bea62961f0",
+      "deployTx": "0xcd67310c891fa5a942918192692d08e49ae09934f4a0624090a89fd34529eefb",
+      "block": 26466576,
+      "gasUsed": 809208,
+      "deployer": "deploy-stablenet",
+      "step": "DeployTestTokens.s.sol"
+    },
+    "TestToken3009 tKRWC": {
+      "address": "0x2a07e7fa9a302d3404f46d6c869e153c9d65d3d6",
+      "deployTx": "0x5c651998c9b76b6f8c09265007a15e346be62773287bbed2f3bff94f7e22ab60",
+      "block": 26466578,
+      "gasUsed": 809208,
+      "deployer": "deploy-stablenet",
+      "step": "DeployTestTokens.s.sol"
+    }
+  },
+  "sourceChain": {
+    "chainId": 11155111,
+    "contracts": {},
+    "status": "not deployed: 5a failed twice on Ethereum Sepolia (see runbook notes)"
+  },
+  "notDeployed": [
+    "WonPool",
+    "FixedRateProvider",
+    "ChargeDeposit (Ethereum Sepolia)"
+  ],
+  "gasByAccount": {
+    "deploy-stablenet": {
+      "transactions": 8,
+      "gasUsed": 19532734
+    },
+    "sponsor-owner-stablenet": {
+      "transactions": 6,
+      "gasUsed": 691865
+    },
+    "usdc-owner-stablenet": {
+      "transactions": 1,
+      "gasUsed": 45817
+    }
+  }
+}
