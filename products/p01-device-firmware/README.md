@@ -375,8 +375,10 @@ itself; it has to be off for as long as it is ahead. So the phone must compare i
 time before it sends. See
 [the design](../../docs/content/commercial/architecture/board-secure-key-and-advertising.md) for what a
 holder of the phone can and cannot do, and [the transport](../../packages/protocol/v2/transport.md) for
-what the phone must and must not do. The phone side is not built yet; until it is, a board that was
-without power takes a new grant from the operator as before. A board without an owner takes no time
+what the phone must and must not do. The phone side is built (`products/p02-user-app`,
+`src/wallet/boardClock.ts`) but tells no board the time until a release sets a source of network time;
+until then a board that was without power takes a new grant from the operator as before. A board
+without an owner takes no time
 command at all: if it restarted before its owner registered, the operator installs the grant again.
 
 For a new grant open SW4, take a fresh ticket and offer, and issue with a new `not_after` and a higher
