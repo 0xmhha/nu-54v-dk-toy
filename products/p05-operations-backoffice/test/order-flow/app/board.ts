@@ -25,6 +25,11 @@ export class Board {
   ahead = 0;
   generation = 0n;
   connected = false;
+  /** Sessions the phone opened, and writes the board refused because none was open. */
+  sessions = 0;
+  refusedWrites = 0;
+  /** The owner's certificate period ("FROM UNTIL") of the next sessions, in turn; always valid once none is left. */
+  periods: string[] = [];
   /** The next signature never reaches the phone: the link ends once the board signed. */
   dropAfterSigning = false;
   private deaf = false;
@@ -61,6 +66,7 @@ export class Board {
     else if (word === 'account') this.account = '0x' + rest[0];
     else if (word === 'owner-wait') this.waitsForOwner = rest[0] === '1';
     else if (word === 'clock') this.ahead = Number(BigInt(rest[1]) - BigInt(rest[0]));
+    else if (word === 'unwritten') this.refusedWrites++;
     const found = this.waiting.findIndex(item => item.words.includes(word));
     if (found >= 0) this.waiting.splice(found, 1)[0].resolve(line);
   }
@@ -124,12 +130,20 @@ export class Board {
     this.deaf = false;
     this.connected = true;
     this.sends.reset();
-    return await this.command(`connect ${epoch.toString('hex')} ${phone}`, 'open', 'denied') === 'open';
+    this.sessions++;
+    const period = this.periods.shift();
+    return await this.command(`connect ${epoch.toString('hex')} ${phone}${period ? ' ' + period : ''}`, 'open', 'denied') === 'open';
   }
-  data(base64: string) {
+  /**
+   * A write of the phone. Where the board refuses it, as it does once it ended the session, it fails as Android's
+   * RenterBleModule.kt reports the board's error number 3 (write not permitted, device_pilot.c receive_bytes).
+   */
+  async data(base64: string) {
     if (!this.connected) return;
     const {forward, prompt} = this.sends.phone(Buffer.from(base64, 'base64'));
-    if (forward.length) this.write('data ' + Buffer.from(forward).toString('hex'));
+    // A write the stand-in keeps for itself still asks the board whether it would take it.
+    const sent = forward.length ? 'data ' + Buffer.from(forward).toString('hex') : 'data';
+    if (await this.command(sent, 'written', 'unwritten') !== 'written') throw Object.assign(new Error('status 3'), {code: 'WRITE_FAILED'});
     if (prompt) this.prompted();
   }
   disconnect() { if (this.connected) { this.connected = false; this.write('close'); } }

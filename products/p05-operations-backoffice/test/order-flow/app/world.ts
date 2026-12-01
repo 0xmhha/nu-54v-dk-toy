@@ -122,7 +122,7 @@ export const renterBle = {
   async scanOwner() { for (const run of scans) run(JSON.stringify({address: 'board-1', name: 'NU54DK', rssi: -40})); },
   async stopScan() {},
   async connectOwner() { return 247; },
-  async writeFragment(chunk: string) { board.data(chunk); },
+  async writeFragment(chunk: string) { await board.data(chunk); },
   async disconnect() { board.disconnect(); },
   onFragment: (run: (chunk: string) => void) => listen(board.sounds.fragment, run),
   onDisconnect: (run: () => void) => listen(board.sounds.lost, run),

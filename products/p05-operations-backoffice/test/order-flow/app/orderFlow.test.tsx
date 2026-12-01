@@ -25,6 +25,7 @@ import {BoardLife, type BoardLifeScreen} from '../../../../p02-user-app/src/wall
 import {returnRecord} from '../../../../p02-user-app/src/wallet/boardReturn';
 import {sendRecord} from '../../../../p02-user-app/src/wallet/boardSend';
 import {OwnerSession} from '../../../../p02-user-app/src/wallet/ownerSession';
+import {phoneClock} from '../../../../p02-user-app/src/wallet/boardClock';
 import {readEvmReceiveBalance} from '../../../../p02-user-app/src/wallet/evmTransfer';
 import {decodeWalletStorage} from '../../../../p02-user-app/src/wallet/profile';
 import {defaultReadState, readProfiles, walletReadRpc} from '../../../../p02-user-app/src/wallet/readProfiles';
@@ -609,6 +610,30 @@ flow('40 requests in a row to the board', async () => {
   for (let n = 0; n < 40; n++) await withBoard('board-1', session => session.status());
   const entry = await paidOrder();
   await cancelled(entry.order.id);
+});
+
+flow('a session the board ends after taking the time, and the request in a new one', async () => {
+  // The owner's certificate is not valid yet at the board's time: the board lets the owner in to tell the time and
+  // then ends the session without a word (transport.md, "The `clock` command"). The phone learns it when the board
+  // refuses its next write, and opens one new session, where the certificate is valid, for the time and the request.
+  const from = now() + 3600, sessions = board.sessions, refused = board.refusedWrites;
+  board.periods.push(`${from} ${from + 86_400}`);
+  phoneClock.network = async () => Date.now();
+  try {
+    const session = new OwnerSession(renterBle as never, ownerWallet as never, enrollment(), true);
+    try {
+      await session.connect('board-1');
+      same('state', (await session.status()).state, 'active');
+      check('the time told in the new session', session.timeTold);
+    } finally {
+      session.close();
+    }
+  } finally {
+    phoneClock.network = undefined;
+    board.periods.length = 0;
+  }
+  same('writes the board refused', board.refusedWrites - refused, 1);
+  same('sessions', board.sessions - sessions, 2);
 });
 
 flow('140 nearby requests at the kiosk', async () => {

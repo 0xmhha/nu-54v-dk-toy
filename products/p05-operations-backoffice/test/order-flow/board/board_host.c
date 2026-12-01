@@ -15,7 +15,10 @@
  *   authority POINT              the pinned installation authority (P-256, uncompressed)
  *   connect EPOCH PEER [FROM UNTIL]  a TLS session of the phone with this SPKI SHA-256, whose
  *                                certificates are valid in this period (always, if not given)
- *   data HEX                     bytes the phone wrote; the first one of a session is the route
+ *   data [HEX]                   bytes the phone wrote; the first one of a session is the route.
+ *                                Answers "written" first, or "unwritten" where the board refuses the
+ *                                write: no session, as after the board ended one. Without HEX, a
+ *                                write whose bytes ../app/boardSend.ts keeps
  *   close                        the Bluetooth link ended
  *   press | refuse | wrongpin    SW1 and the PIN, SW2, SW1 and a wrong PIN
  *   digest HEX                   the wallet key's signature; only for requests the firmware does not
@@ -559,16 +562,21 @@ static void ended(void)
 	if (!connection) say("ended");
 }
 
+/* receive_bytes: the board answers each write before it reads it. A write that reaches no session is
+ * refused with a Bluetooth error (write not permitted), which is how the phone learns that the board
+ * ended the session: its bytes, the middle of a TLS stream, start none ("unwritten"). Here a session
+ * starts only with `connect`, so one whose first byte is not the route is refused as well. */
 static void receive(uint8_t *data, size_t length)
 {
 	const uint8_t *bytes = data;
-	if (!connection || !length) return; /* the phone is not told; its request runs out */
+	if (!connection || !length) { say("unwritten"); return; }
 	if (!wire_length && !link.received && !bound) {
-		if (bytes[0] != NU54_V2_MANAGEMENT) { reset_link(); ended(); return; }
+		if (bytes[0] != NU54_V2_MANAGEMENT) { reset_link(); say("unwritten"); ended(); return; }
 		bound = true;
 		++bytes;
 		--length;
 	}
+	say("written");
 	if (stream(bytes, length)) { reset_link(); ended(); }
 }
 
@@ -662,7 +670,9 @@ static void command(char *line)
 	} else if (!strcmp(word, "connect")) { start(arguments[0], arguments[1], arguments[2], arguments[3]); return; }
 	else if (!strcmp(word, "data")) {
 		static uint8_t bytes[4096];
-		receive(bytes, unhex(arguments[0], bytes, sizeof(bytes)));
+		/* Bytes that ../app/boardSend.ts keeps: only whether the board would take the write. */
+		if (!arguments[0]) say(connection ? "written" : "unwritten");
+		else receive(bytes, unhex(arguments[0], bytes, sizeof(bytes)));
 		return;
 	} else if (!strcmp(word, "close")) reset_link();
 	else if (!strcmp(word, "press")) button(true, true);
