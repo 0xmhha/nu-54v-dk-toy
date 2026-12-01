@@ -1,0 +1,57 @@
+// Downloads the modules the release test resolves into the Gradle home this build uses.
+// The release test reads that home as a read-only cache from a Gradle home of its own. A module missing
+// there is fetched by the test itself, and one request Maven Central refuses with 429 disables that
+// repository for the rest of the test's build. Even a refused lookup Gradle otherwise ignores, such as the
+// jar next to a plugin marker POM, then fails the next module the test still has to download, including
+// modules hosted on Google's repository, because the Android projects list Maven Central first.
+// Usage, in products/<app>/android: ./gradlew -I ../../../scripts/android/fetch_dependencies.init.gradle nu54FetchDependencies
+// The names are the configurations the release test resolves in the Android projects (Gradle 9.4.1,
+// AGP 9.2). One left out is not an error: the test then downloads it, as before.
+def fetched = ~/^((release|custom)(Compile|Runtime|AnnotationProcessor|LintChecks)Classpath|kotlinCompilerClasspath|kotlinCompilerPluginClasspath(Release|Custom)|kotlinBuildToolsApiClasspath|lintChecks|lintPublish|androidLintTool|psbtQrArtifact|_internal_prefab_binary)$/
+
+// AGP resolves aapt2 in a configuration it does not register: com.android.tools.build:aapt2:<AGP>-<build>:<os>,
+// with the build number from a resource in the AGP jar. Returns null when that cannot be found.
+def aapt2 = { project ->
+    def android = project.extensions.findByName('android')
+    def loader = android?.getClass()?.classLoader
+    def resource = loader?.getResource('com/android/build/gradle/internal/res/aapt2_version.properties')
+    if (resource == null) return null
+    def properties = new Properties()
+    resource.withInputStream { properties.load(it) }
+    def agp = loader.loadClass('com.android.Version').getField('ANDROID_GRADLE_PLUGIN_VERSION').get(null)
+    def os = System.getProperty('os.name').toLowerCase()
+    def classifier = os.contains('mac') ? 'osx' : os.contains('win') ? 'windows' : 'linux'
+    def configuration = project.configurations.detachedConfiguration(
+        project.dependencies.create("com.android.tools.build:aapt2:${agp}-${properties.aapt2Version}:${classifier}"))
+    configuration.transitive = false
+    configuration
+}
+
+allprojects {
+    tasks.register('nu54FetchDependencies') {
+        doLast {
+            def failures = []
+            def configurations = project.configurations.findAll { it.canBeResolved && it.name ==~ fetched }
+            def tool = aapt2(project)
+            if (tool != null) configurations << tool
+            configurations.each { configuration ->
+                // Lenient: without the attributes Android tasks add, a configuration can match no variant
+                // or several. That is not a download and is skipped; a failed request is reported.
+                def view = configuration.incoming.artifactView { lenient = true }
+                view.files.files
+                view.artifacts.failures.each { failure ->
+                    def causes = []
+                    for (def cause = failure; cause != null && !causes.contains(cause); cause = cause.cause) {
+                        causes << cause
+                    }
+                    if (causes.any { it.message =~ /Could not (GET|HEAD|download|get resource|resolve)|disabled due to earlier error|offline mode/ }) {
+                        failures << "${configuration.name}: ${failure.message}"
+                    }
+                }
+            }
+            if (!failures.isEmpty()) {
+                throw new GradleException('Could not fetch dependencies:\n' + failures.unique().join('\n'))
+            }
+        }
+    }
+}
