@@ -199,7 +199,7 @@ jest.mock('../src/wallet/ownerSession.ts', () => ({OwnerSession: class {
   connect = async () => { if (!mockBoardNear) throw new Error('BOARD_NOT_FOUND'); };
   close = () => {};
   status = async () => ({generation: mockBoardGeneration});
-  spendingStatus = async () => ({account: jest.requireActual('@nu54/protocol').addressOfPrivateKey(mockBoardKey), perPayment: 30_000_000n, daily: 100_000_000n, pinWait: 0, orderOpen: false, leftToday: 95_500_000n});
+  spendingStatus = async () => ({account: jest.requireActual('@nu54/protocol').addressOfPrivateKey(mockBoardKey), perPayment: 30_000_000n, daily: 100_000_000n, pinWait: 0, orderOpen: false, leftToday: 95_500_000n, returnAddress: '0x' + 'cd'.repeat(20)});
   proveAccount = async (account: string, challenge: Uint8Array) => {
     mockProofs.push(account);
     return {account, signature: mockHex(mockSign(mockProofDigest(account, challenge), mockBoardKey), false)};

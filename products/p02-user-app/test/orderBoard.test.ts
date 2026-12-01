@@ -148,7 +148,7 @@ test('the request and the accepted signature match the vectors shared with the f
 });
 
 test('one order is sent as the firmware expects it and the board signature is verified', async () => {
-  const b = board(), shown = jest.fn();
+  const b = board({home}), shown = jest.fn();
   expect(await approve(b, shown)).toMatch(/^[0-9a-f]{128}(1b|1c)$/);
   expect(shown).toHaveBeenCalledTimes(1);
   const [sent] = prepared(b);
@@ -158,7 +158,7 @@ test('one order is sent as the firmware expects it and the board signature is ve
 });
 
 test('a lost reply is read back without a second press or a second signature', async () => {
-  const b = board({loseReply: true});
+  const b = board({home, loseReply: true});
   await expect(approve(b)).rejects.toThrow('OWNER_DISCONNECTED');
   const shown = jest.fn();
   const recovered = await approve(b, shown);
@@ -170,7 +170,7 @@ test('a lost reply is read back without a second press or a second signature', a
 
 test('a request the board never answered is asked again with the same id and deadline', async () => {
   jest.useFakeTimers({now: now * 1000});
-  const b = board({press: 'ignore'});
+  const b = board({home, press: 'ignore'});
   const session = await connect(b);
   const first = session.approveOrder(payment, confirmer, request, () => {});
   const failed = expect(first).rejects.toThrow('OWNER_DISCONNECTED');
@@ -188,7 +188,7 @@ test('a request the board never answered is asked again with the same id and dea
 
 test('a board that gives no answer by the quote deadline ends the session without a signature', async () => {
   jest.useFakeTimers({now: now * 1000});
-  const b = board({press: 'ignore'});
+  const b = board({home, press: 'ignore'});
   const session = await connect(b);
   const waiting = expect(session.approveOrder(payment, confirmer, request, () => {})).rejects.toThrow('OWNER_DISCONNECTED');
   await jest.advanceTimersByTimeAsync((quote.expiresAt - now) * 1000 + 100);
@@ -199,7 +199,7 @@ test('a board that gives no answer by the quote deadline ends the session withou
 
 test('the same order under another request id makes the board drop the link, as after a refusal or a cancel', async () => {
   for (const press of ['refuse', 'approve'] as const) {
-    const b = board({press});
+    const b = board({home, press});
     await approve(b).catch(() => {});
     const session = await connect(b);
     await expect(session.approveOrder(payment, confirmer, new Uint8Array(16).fill(0xd), () => {})).rejects.toThrow('OWNER_DISCONNECTED');
@@ -208,13 +208,13 @@ test('the same order under another request id makes the board drop the link, as 
 });
 
 test('an order over the daily total is dropped by the board even if its status was stale', async () => {
-  const b = board({spent: 99_000_000n, blindDaily: true});
+  const b = board({home, spent: 99_000_000n, blindDaily: true});
   await expect(approve(b)).rejects.toThrow('OWNER_DISCONNECTED');
   expect(b.prompts).toBe(0);
 });
 
 test('an approved order counts today once, also when it is read back', async () => {
-  const b = board({loseReply: true});
+  const b = board({home, loseReply: true});
   await approve(b).catch(() => {});
   expect(b.spent).toBe(4_500_000n);
   await approve(b);
@@ -222,7 +222,7 @@ test('an approved order counts today once, also when it is read back', async () 
 });
 
 test('a refusal is final for this request', async () => {
-  const b = board({press: 'refuse'});
+  const b = board({home, press: 'refuse'});
   await expect(approve(b)).rejects.toThrow('PAYMENT_REFUSED');
   b.press = 'approve';
   await expect(approve(b)).rejects.toThrow('PAYMENT_REFUSED');
@@ -250,7 +250,7 @@ test('a released board is not read as a usable one', async () => {
 });
 
 test('a signature for another phone key is rejected', async () => {
-  await expect(approve(board({press: 'other-phone'}))).rejects.toThrow('ORDER_LOCK_MISMATCH');
+  await expect(approve(board({home, press: 'other-phone'}))).rejects.toThrow('ORDER_LOCK_MISMATCH');
 });
 
 test('an expired quote is not sent', async () => {

@@ -151,7 +151,7 @@ beforeEach(() => {
   mockOrder = order; mockOffline = false; mockClaimed = true; mockRelay = undefined; mockList = []; mockQuoteRefused = false; mockQuotes = 0; mockLockError = '';
   mockLockReply = () => ({status: 'ok', value: {submitted: mockSale}});
   mockWallet = {mode: 'personal', enrollment: {device: 'pinned'}, verified: {network: '8283', address: payer, generation: generation.toString(), boardFingerprint: 'pinned'}};
-  mockStatus.mockReset().mockResolvedValue({account: payer, perPayment: 30_000_000n, daily: 100_000_000n, pinWait: 0, orderOpen: false, leftToday: 95_500_000n});
+  mockStatus.mockReset().mockResolvedValue({account: payer, perPayment: 30_000_000n, daily: 100_000_000n, pinWait: 0, orderOpen: false, leftToday: 95_500_000n, returnAddress: '0x' + 'cd'.repeat(20)});
   mockProtect.mockClear();
   mockAsk.mockClear();
   mockApprove.mockReset().mockImplementation(async (payment, phone, _request, onBoard) => {
@@ -424,7 +424,7 @@ test.each([
   ['in a PIN wait', {pinWait: 90}, '약 2분 남았습니다'],
   ['another account', {account: '0x' + '9'.repeat(40)}, '내 보드 계정의 주문이 아닙니다'],
 ])('the board is not asked when it is %s', async (_name, change, text) => {
-  mockStatus.mockResolvedValue({account: payer, perPayment: 30_000_000n, daily: 100_000_000n, pinWait: 0, orderOpen: false, leftToday: 95_500_000n, ...change});
+  mockStatus.mockResolvedValue({account: payer, perPayment: 30_000_000n, daily: 100_000_000n, pinWait: 0, orderOpen: false, leftToday: 95_500_000n, returnAddress: '0x' + 'cd'.repeat(20), ...change});
   await toConfirm();
   await press('내 보드 확인');
   expect(screen()).toContain(text);

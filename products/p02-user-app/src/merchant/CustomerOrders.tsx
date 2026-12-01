@@ -2032,7 +2032,8 @@ export function CustomerOrders({
       request: entry.request, handle, pinWait: board.pinWait,
       view: {perPayment: show(perPayment), left: show(left), balance: balance === undefined ? undefined : show(balance)},
       block: board.account !== payment.payer ? 'wrong-account' : policy.token && held && held.decimals !== policy.token.decimals ? 'token' : amount > perPayment ? 'over-limit' :
-        amount > left ? 'over-daily' : board.pinWait > 0 ? 'pin-wait' : balance !== undefined && balance < amount ? 'balance' : undefined,
+        amount > left ? 'over-daily' : board.pinWait > 0 ? 'pin-wait' : balance !== undefined && balance < amount ? 'balance' :
+        !board.returnAddress ? 'no-return' : undefined,
     });
   }
 
@@ -2203,7 +2204,7 @@ export function CustomerOrders({
       }
       if (reviewed.confirmer) {
         const reason = error instanceof Error ? error.message : '';
-        const blocked = ({ORDER_OVER_LIMIT: 'over-limit', ORDER_OVER_DAILY: 'over-daily', ORDER_PIN_WAIT: 'pin-wait', PIN_LOCKED: 'pin-wait', PAYMENT_BOARD_BINDING: 'board-unready',
+        const blocked = ({ORDER_OVER_LIMIT: 'over-limit', ORDER_OVER_DAILY: 'over-daily', ORDER_PIN_WAIT: 'pin-wait', PIN_LOCKED: 'pin-wait', ORDER_NO_RETURN_ADDRESS: 'no-return', PAYMENT_BOARD_BINDING: 'board-unready',
           PAYMENT_WALLET_BINDING: 'wrong-account', ORDER_KEY_LOST: 'key-lost', ORDER_KEY_UNREADABLE: 'key-lost'} as Record<string, OrderBlock>)[reason];
         if (reviewed.quote.expiresAt <= now()) await keepPayment({...activeReview, boardStarted, reviewStop: 'expired'});
         else if (blocked) setOrderBoard(shown => ({...(shown?.request === reviewed.request ? shown : undefined), request: reviewed.request, block: blocked}));
