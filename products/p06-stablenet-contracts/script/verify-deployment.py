@@ -6,7 +6,7 @@ slots masked on both sides), then reads the seats back and compares them with th
 seat change is nominated or waiting, that the gas sponsor's setup has ended, and that each escrow is the one the
 sponsor serves. It sends nothing and needs no key: `cast` and an RPC endpoint only.
 
-The record is the draft deployments/<chainId>.json the deployment run fills (script/anvil-rehearsal.sh writes the
+The record is deployments/8283-v2.json, which the deployment run fills (script/anvil-rehearsal.sh writes the
 same shape): "roles" maps the keystore names (deploy-stablenet, v2-governor-stablenet, ...) to addresses, and
 "contracts" maps labels ("SettlementV2", "OrderEscrow tUSDC", ...) to {"address", "block"}; "sourceChain" holds the
 deposit contract of the top-up pair.

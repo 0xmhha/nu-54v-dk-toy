@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Rehearse the StableNet testnet deployment on two local Anvil chains, through the same wrapper and scripts.
 #
-# Two Anvil chains stand in for StableNet (chain id 8283) and the top-up source chain (Base Sepolia, 84532). Every
+# Two Anvil chains stand in for StableNet (chain id 8283) and the top-up source chain (Ethereum Sepolia, 11155111). Every
 # step runs script/testnet-forge.sh exactly as the testnet run does, with role keystores, in the testnet order:
 #   1. DeployTestTokens (tUSDC, tUSDT, tKRWC)       deploy-stablenet
 #   2. DeploySettlementV2                           deploy-stablenet
@@ -21,7 +21,7 @@
 # Usage:
 #   script/anvil-rehearsal.sh <work dir>
 # Needs anvil, cast and forge of the pinned Foundry release on PATH. Leaves both chains running and prints their
-# process ids; <work dir>/record-8283.json is the draft deployment record and <work dir>/gas-by-account.json the gas
+# process ids; <work dir>/8283-v2.json is the draft deployment record and <work dir>/gas-by-account.json the gas
 # each account spent. Ports: NU54_REHEARSAL_PORT (StableNet, default 18283) and NU54_REHEARSAL_SOURCE_PORT (18532).
 set -euo pipefail
 
@@ -35,7 +35,9 @@ rpc="http://127.0.0.1:$port"
 source_rpc="http://127.0.0.1:$source_port"
 mnemonic="test test test test test test test test test test test junk" # Anvil's public development mnemonic
 
-# Role keystores, in Anvil account order. Seat names follow the testnet keystore names (nu54-<role>).
+# Role keystores, in Anvil account order. Seat names follow the testnet keystore names (nu54-<role>). The source
+# chain was Base Sepolia when the *-base keys were made; the owner moved it to Ethereum Sepolia on 2026-12-02 and
+# kept the key names, so the *-base keys act on chain 11155111.
 roles=(
   deploy-stablenet sponsor-stablenet
   usdc-owner-stablenet usdt-owner-stablenet krwc-owner-stablenet krw-owner-stablenet
@@ -52,12 +54,12 @@ for p in "$port" "$source_port"; do
 done
 anvil --chain-id 8283 --port "$port" --accounts 40 --balance 1000000 >"$work/anvil-8283.log" 2>&1 &
 echo $! >"$work/anvil-8283.pid"
-anvil --chain-id 84532 --port "$source_port" --accounts 40 --balance 1000000 >"$work/anvil-84532.log" 2>&1 &
-echo $! >"$work/anvil-84532.pid"
+anvil --chain-id 11155111 --port "$source_port" --accounts 40 --balance 1000000 >"$work/anvil-11155111.log" 2>&1 &
+echo $! >"$work/anvil-11155111.pid"
 for url in "$rpc" "$source_rpc"; do
   for _ in $(seq 50); do cast chain-id --rpc-url "$url" >/dev/null 2>&1 && break; sleep 0.2; done
 done
-[[ "$(cast chain-id --rpc-url "$rpc")" == 8283 && "$(cast chain-id --rpc-url "$source_rpc")" == 84532 ]]
+[[ "$(cast chain-id --rpc-url "$rpc")" == 8283 && "$(cast chain-id --rpc-url "$source_rpc")" == 11155111 ]]
 
 # Keystores and the password stand-in.
 home="$work/nu54-home"
@@ -187,7 +189,7 @@ source = {"TestUSDC3009": "$source_usdc", "ChargeDeposit": "$deposit"}
 names = {line.split("=")[1].strip().lower(): line.split("=")[0][len("NU54_ADDR_"):].lower().replace("_", "-")
          for line in open(os.path.join(work, "nu54-home/testnet-accounts.env"))}
 gas, record = {}, {"chainId": 8283, "network": "Anvil rehearsal of the StableNet testnet", "seats": "keys",
-                   "roles": {v: k for k, v in names.items()}, "contracts": {}, "sourceChain": {"chainId": 84532, "contracts": {}}}
+                   "roles": {v: k for k, v in names.items()}, "contracts": {}, "sourceChain": {"chainId": 11155111, "contracts": {}}}
 for path in sorted(glob.glob(os.path.join(work, "broadcast/*/run-latest.json"))):
     step = os.path.basename(os.path.dirname(path))
     run = json.load(open(path))
@@ -205,9 +207,9 @@ for path in sorted(glob.glob(os.path.join(work, "broadcast/*/run-latest.json")))
             target[label] = {"address": tx["contractAddress"], "deployTx": tx["hash"],
                              "block": int(receipt["blockNumber"], 16), "gasUsed": int(receipt["gasUsed"], 16),
                              "deployer": who, "step": step}
-json.dump(record, open(os.path.join(work, "record-8283.json"), "w"), indent=2)
+json.dump(record, open(os.path.join(work, "8283-v2.json"), "w"), indent=2)
 json.dump(gas, open(os.path.join(work, "gas-by-account.json"), "w"), indent=2)
 PY
-echo "draft record: $work/record-8283.json"
+echo "draft record: $work/8283-v2.json"
 echo "gas by account: $work/gas-by-account.json"
-echo "chains: $rpc (pid $(cat "$work/anvil-8283.pid")), $source_rpc (pid $(cat "$work/anvil-84532.pid"))"
+echo "chains: $rpc (pid $(cat "$work/anvil-8283.pid")), $source_rpc (pid $(cat "$work/anvil-11155111.pid"))"

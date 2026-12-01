@@ -1,7 +1,7 @@
 # StableNet 시험망 배포 절차서 (결제·주문·가스·충전 계약)
 
-2026-12-01 작성. 대상 커밋은 이 문서를 담은 `main` 커밋이다. 같은 날 같은 스크립트, 같은 순서, 같은 래퍼(`script/testnet-forge.sh`)로
-로컬 Anvil(체인 번호 8283과 84532)에서 끝까지 배포해 보았고 결과는 8장에 있다. 이 문서는 그 리허설에서 실제로 쓴 명령을
+2026-12-01 작성, 2026-12-02 충전 출발 체인을 Ethereum Sepolia로 바꿈. 대상 커밋은 이 문서를 담은 `main` 커밋이다. 같은 날 같은 스크립트, 같은 순서, 같은 래퍼(`script/testnet-forge.sh`)로
+로컬 Anvil(체인 번호 8283과 11155111)에서 끝까지 배포해 보았고 결과는 8장에 있다. 이 문서는 그 리허설에서 실제로 쓴 명령을
 시험망 계정 이름으로 옮긴 것이다. 공개망에서는 아직 아무것도 보내지 않았다.
 
 ## 1. 정해진 것과 이 문서가 정한 기본값
@@ -16,8 +16,13 @@
 - **자리 키는 배포 계정과 다르고, 자리마다 따로다(기본값, 바꿀 수 있음).** 스크립트는 한 주소가 두 계약의 자리를 맡으면
   `one address holds two seats`로 멈춘다(허용하는 겹침은 한 운영자의 두 escrow가 governor와 arbiter를 같이 쓰는 것뿐). 키 모드에서도
   이 검사는 남는다. 키 모드는 배포 계정이 다른 계약의 자리를 갖는 것만 허용하는데, 이 문서는 그것도 쓰지 않는다.
-- **원화 토큰은 `tKRW`(`TestKRW3009`, 2자리)다(이 문서의 판단, 소유자 확인 필요).** 원화 주문 escrow와 충전 풀이 모두 `tKRW`를 쓴다.
+- **원화 토큰은 `tKRW`(`TestKRW3009`, 2자리)다(2026-12-01 소유자 확인, KRWC는 나중).** 원화 주문 escrow와 충전 풀이 모두 `tKRW`를 쓴다.
   근거와 KRWC(`WKRC`, `0x…1000`)를 쓰려면 필요한 것은 2장에 있다.
+- **충전의 출발 체인은 Ethereum Sepolia(11155111)다(2026-12-02 소유자 결정).** Base Sepolia는 수도꼭지를 구하기 어려워 바꿨다.
+  키는 새로 만들지 않고 `-base`로 끝나는 기존 키(`nu54-deploy-base`, `nu54-sponsor-base`, `nu54-{usdc,usdt,krwc}-owner-base`)를
+  Sepolia에서 그대로 쓴다. 이름의 `base`는 만들 때의 체인 이름일 뿐이다. 계약과 스크립트에는 Base를 가정한 곳이 없다(8장 끝).
+- **그 밖에 정해진 값(2026-12-01~02 소유자 결정).** 원화 토큰은 `tKRW`, 출발 체인의 달러는 우리 `TestUSDC3009`(`DeployTestTokens`,
+  Circle USDC 아님), 충전 환율 `140000`(1 USDC = 1,400.00원), 새 기록 파일은 `deployments/8283-v2.json`이고 v1 `8283.json`은 그대로 둔다.
 - **SeatCheck는 배포하지 않는다.** 키 자리에서는 스크립트가 자리 확인을 하지 않는다(`DeployChecks._seat`). 다중 서명으로 옮길 때 배포한다.
 - `NU54_V2_DIRECT=false`. 직접 결제는 별도 시험 프로필이고 SDK의 시범 프로필은 거절한다([SettlementV2](../settlement-v2.md)).
 
@@ -63,12 +68,12 @@ escrow 배포 입력(기존 자산을 받는 길)을 스크립트에 더하는 �
 | `nu54-sponsor-owner-stablenet` | GasSponsor owner. 설정(행위 → 중계자 → `endSetup`)을 보낸다 | 6건, 691,853 gas | 32.9(상한 46.8). **60** |
 | `nu54-charge-quoter` | 견적 서명. 두 체인에서 같은 키 | 없음(서명만) | 0 |
 | `nu54-charge-witness` | 입금 확인 서명. 두 체인 같은 키 | 없음(서명만) | 0 |
-| `nu54-charge-pauser` | 정지·한도 낮추기. 두 체인 같은 키 | 정지할 때 | KRWC 20, Base ETH 소량 |
+| `nu54-charge-pauser` | 정지·한도 낮추기. 두 체인 같은 키 | 정지할 때 | KRWC 20, Sepolia ETH 0.02(입금함) |
 | `nu54-charge-signer-0`, `-1`, `-2` | 셋 중 둘의 서명. 두 체인 같은 키 | 없음(서명만, 제출은 누구나) | 0 |
 | `nu54-charge-treasury` | 국고(비상 출구·남은 돈의 수령). 두 체인 같은 주소 | 없음 | 0 |
-| `nu54-deploy-base` (있음) | Base Sepolia 배포 송신자 | 4건(시험 토큰 포함), 8,514,413 gas | Base ETH. 가스 가격을 확인 못 함 |
-| `nu54-sponsor-base` (있음) | ChargeDeposit 중계자 | 0건 | Base ETH, 운영 중 |
-| `nu54-usdc-owner-base`, `-usdt-`, `-krwc-` | Base의 시험 토큰을 직접 배포할 때만(9장 2번) | 0건 | Base ETH 소량 |
+| `nu54-deploy-base` (있음) | Sepolia 배포 송신자 | 4건(시험 토큰 3 포함), 8,514,413 gas | Sepolia ETH 0.01(입금함). 2026-12-02 관측 11 wei면 0.0000001 ETH. 0.01은 평균 1.17 gwei까지 버틴다 |
+| `nu54-sponsor-base` (있음) | ChargeDeposit 중계자 | 0건 | Sepolia ETH 0.01(입금함). 입금 1건 약 325,000 gas |
+| `nu54-usdc-owner-base`, `-usdt-`, `-krwc-` | Sepolia의 tUSDC, tUSDT, tKRWC owner | 0건 | Sepolia ETH 0.01씩(입금함). 발행할 때 |
 
 `charge-*` 키는 체인이 둘이라 이름에 체인을 붙이지 않았다. 입금 계약과 풀이 같은 키를 확인하기 때문이다.
 
@@ -93,10 +98,17 @@ for v in DEPLOY_STABLENET SPONSOR_STABLENET USDC_OWNER_STABLENET USDT_OWNER_STAB
   a="NU54_ADDR_$v"; echo "$v ${!a} $(cast balance "${!a}" --ether --rpc-url $RPC)"
 done
 cast nonce $NU54_ADDR_DEPLOY_STABLENET --rpc-url $RPC   # 기록해 둔다
+SRPC=https://ethereum-sepolia-rpc.publicnode.com
+cast chain-id --rpc-url $SRPC                      # 11155111
+cast gas-price --rpc-url $SRPC; cast base-fee --rpc-url $SRPC
+for v in DEPLOY_BASE SPONSOR_BASE CHARGE_PAUSER USDC_OWNER_BASE USDT_OWNER_BASE KRWC_OWNER_BASE; do
+  a="NU54_ADDR_$v"; echo "$v ${!a} $(cast balance "${!a}" --ether --rpc-url $SRPC)"
+done
 ```
 
 통과 기준: 체인 번호 8283, 모든 주소가 서로 다름(겹치면 스크립트가 멈춘다), `deploy-stablenet` 1,800 WKRC 이상,
-`sponsor-owner-stablenet` 60 이상, `usdc-owner-stablenet` 5 이상, `broadcast/`가 비어 있음.
+`sponsor-owner-stablenet` 60 이상, `usdc-owner-stablenet` 5 이상, Sepolia 체인 번호 11155111과 `deploy-base` 잔액이
+`8,514,413 × (2 × base + tip)`보다 큼(0.01 ETH면 약 1.1 gwei까지), `broadcast/`가 비어 있음.
 base fee가 20,000 gwei보다 크게 올랐으면 `24,673,305 × (2 × base + tip)`로 필요한 양을 다시 잰다.
 
 ---
@@ -133,20 +145,25 @@ NU54_SPONSOR_OWNER=$NU54_ADDR_SPONSOR_OWNER_STABLENET NU54_SPONSOR_RELAY=$NU54_A
 NU54_ORDER_ESCROW=$ESCROW_USD NU54_ORDER_ESCROWS=$ESCROW_WON \
 script/testnet-forge.sh script/DeployGasSponsor.s.sol deploy-stablenet sponsor-owner-stablenet
 
-# 5. 충전 입금 계약 (Base Sepolia). 이 순간부터 7번까지 deploy-stablenet으로 아무것도 보내지 않는다
+# 5a. Sepolia 시험 토큰. owner를 -base 키로 꼭 다시 준다(위에서 export한 StableNet owner가 그대로 들어가면 안 된다)
+NU54_RPC_URL=$SRPC NU54_USDC_OWNER=$NU54_ADDR_USDC_OWNER_BASE NU54_USDT_OWNER=$NU54_ADDR_USDT_OWNER_BASE \
+NU54_KRWC_OWNER=$NU54_ADDR_KRWC_OWNER_BASE script/testnet-forge.sh script/DeployTestTokens.s.sol deploy-base
+export SOURCE_USDC=0x…                              # 로그의 tUSDC (Sepolia)
+
+# 5b. 충전 입금 계약 (Sepolia). 이 순간부터 6번까지 deploy-stablenet으로 아무것도 보내지 않는다
 export NU54_CHARGE_QUOTER=$NU54_ADDR_CHARGE_QUOTER NU54_CHARGE_WITNESS=$NU54_ADDR_CHARGE_WITNESS
 export NU54_CHARGE_PAUSER=$NU54_ADDR_CHARGE_PAUSER NU54_CHARGE_SIGNER_0=$NU54_ADDR_CHARGE_SIGNER_0
 export NU54_CHARGE_SIGNER_1=$NU54_ADDR_CHARGE_SIGNER_1 NU54_CHARGE_SIGNER_2=$NU54_ADDR_CHARGE_SIGNER_2
 export NU54_CHARGE_TREASURY=$NU54_ADDR_CHARGE_TREASURY
-export NU54_CHARGE_RATE=140000 NU54_CHARGE_MIN_WON=100000   # 1 USDC = 1,400.00원, 최소 1,000원 (0.01원 단위, 9장 3번)
+export NU54_CHARGE_RATE=140000 NU54_CHARGE_MIN_WON=100000   # 1 USDC = 1,400.00원(결정), 최소 1,000원 (0.01원 단위)
 export NU54_CHARGE_POOL_DEPLOYER=$NU54_ADDR_DEPLOY_STABLENET
 export NU54_CHARGE_POOL_NONCE=$(cast nonce $NU54_ADDR_DEPLOY_STABLENET --rpc-url $RPC)
-NU54_RPC_URL=<Base Sepolia RPC> NU54_CHARGE_DEPLOYER=$NU54_ADDR_DEPLOY_BASE NU54_CHARGE_RELAY=$NU54_ADDR_SPONSOR_BASE \
-NU54_CHARGE_USDC=<Base의 USDC, 9장 2번> NU54_CHARGE_WON=$KRW NU54_CHARGE_MAX_WON=30000000 \
+NU54_RPC_URL=$SRPC NU54_CHARGE_DEPLOYER=$NU54_ADDR_DEPLOY_BASE NU54_CHARGE_RELAY=$NU54_ADDR_SPONSOR_BASE \
+NU54_CHARGE_USDC=$SOURCE_USDC NU54_CHARGE_WON=$KRW NU54_CHARGE_MAX_WON=30000000 \
 script/testnet-forge.sh script/DeployCharge.s.sol deploy-base
 # deployments/charge-deposit.json이 생긴다. 고치지 않는다
 
-# 6. 충전 풀과 고정 환율 (StableNet). 5번 파일을 읽고, nonce가 다르면 만들지 않고 멈춘다
+# 6. 충전 풀과 고정 환율 (StableNet). 5b의 파일을 읽고, nonce가 다르면 만들지 않고 멈춘다
 NU54_CHARGE_DEPLOYER=$NU54_ADDR_DEPLOY_STABLENET NU54_CHARGE_RELAY=$NU54_ADDR_SPONSOR_STABLENET \
 NU54_CHARGE_ASSET=$KRW NU54_CHARGE_ASSET_DECIMALS=2 NU54_CHARGE_ASSET_IS_COIN=false \
 NU54_CHARGE_LIMITS=30000000,100000000,300000000,5000000,50000000 NU54_CHARGE_RATE_NAME="USDC/KRW fixed" \
@@ -154,7 +171,8 @@ script/testnet-forge.sh script/DeployCharge.s.sol deploy-stablenet
 ```
 
 한도는 0.01원 단위로 1건 300,000원, 계정 하루 1,000,000원, 풀 하루 3,000,000원, 빠른 경로 1건 50,000원, 빠른 경로 하루 500,000원이다
-(`traveller-exchange.md` 1장). 5번의 `--simulate`는 Base에서 돌리고, 6번의 `--simulate`는 5번을 실제로 보낸 뒤에만 의미가 있다.
+(`traveller-exchange.md` 1장). 5a·5b의 `--simulate`는 Sepolia에서 돌리고, 6번의 `--simulate`는 5b를 실제로 보낸 뒤에만 의미가 있다. 1~4번과 6번은
+`foundry.toml`의 StableNet RPC(`https://api.test.stablenet.network/`)로 가고, 4장의 `RPC`, `SRPC` 변수를 같은 셸에서 쓴다.
 
 배포 뒤 운영 준비(배포의 일부는 아니다): `krw-owner-stablenet`이 풀에 `tKRW`를 발행하고(`mint(address,uint256)`, 5,000,000원은
 500,000,000단위), `escrow-governor-stablenet`이 가맹점을 escrow마다 `configureMerchant`로 등록하고, `v2-governor-stablenet`이
@@ -165,12 +183,12 @@ SettlementV2의 가맹점과 지급자를 등록한다. `cast send`에는 `testn
 
 ## 6. 배포 뒤 확인과 기록
 
-1. `broadcast/<스크립트>/8283/run-latest.json`(5번은 `84532`)에서 계약 주소, 거래, 블록, gasUsed를 모아 새 기록을 만든다. 모양은
+1. `broadcast/<스크립트>/8283/run-latest.json`(5a·5b는 `11155111`)에서 계약 주소, 거래, 블록, gasUsed를 모아 새 기록을 만든다. 모양은
    리허설이 만든 초안과 같다(`roles`는 keystore 이름 → 주소, `contracts`는 이름 → `address`·`block`, 입금 계약은 `sourceChain`).
-   지금의 `8283.json`은 v1 기록이다. 덮어쓸지 새 파일로 둘지는 9장 5번이다.
+   기록 파일은 `deployments/8283-v2.json`이다. v1 기록 `8283.json`은 고치지 않는다.
 2. 읽기만 하는 확인을 돌린다. 키가 필요 없다.
    ```bash
-   python3 script/verify-deployment.py --record <새 기록> --rpc-url $RPC --source-rpc-url <Base Sepolia RPC>
+   python3 script/verify-deployment.py --record deployments/8283-v2.json --rpc-url $RPC --source-rpc-url $SRPC
    ```
    통과 기준은 `0 failed`다. 확인하는 것: 체인 번호, 계약마다 체인의 코드가 이 커밋의 빌드와 같음(immutable 칸 제외), 토큰 owner,
    governor·arbiter·owner가 기록과 같음, 지명된 governor·owner 없음, 예약만 되고 적용·취소·만료되지 않은 변경 없음(배포 블록부터의
@@ -194,8 +212,8 @@ SettlementV2의 가맹점과 지급자를 등록한다. `cast send`에는 `testn
 - **4번 설정이 반만 들어감**: `setupOpen()`이 참이면 출력된 순서의 남은 호출을 `sponsor-owner-stablenet`이 보낸다. 중계자가 이미
   대납 호출로 설정을 닫았으면 남은 행위는 `scheduleActions` 뒤 24시간에 적용한다(행위를 먼저 넣으므로 이 경우는 중계자 등록과
   `endSetup()` 사이뿐이다).
-- **6번이 `the pool nonce was used`로 멈춤**: 5번과 6번 사이에 `deploy-stablenet`이 거래를 보냈다. 입금 계약을 지금 nonce로 다시
-  배포하고(5번), 옛 입금 계약은 `charge-pauser`가 `pauseDeposits()`로 멈추고 기록에서 뺀다.
+- **6번이 `the pool nonce was used`로 멈춤**: 5b와 6번 사이에 `deploy-stablenet`이 거래를 보냈다. 입금 계약을 지금 nonce로 다시
+  배포하고(5b), 옛 입금 계약은 `charge-pauser`가 `pauseDeposits()`로 멈추고 기록에서 뺀다.
 - **자리 주소를 잘못 넣음**: 즉시 바꾸는 함수가 없다. governor는 `nominateGovernor` 뒤 24시간, arbiter는 `scheduleArbiter` 뒤
   24시간이다. 시험망에서는 그 계약부터 다시 배포하는 편이 빠르다.
 - **자리 키가 샘**: 키 자리에는 정족수가 없다. 새 키로 지명·예약하고 24시간을 기다린다. 샌 키도 같은 시간에 예약할 수 있으므로
@@ -219,8 +237,8 @@ SettlementV2의 가맹점과 지급자를 등록한다. `cast send`에는 `testn
 | 3. tUSDC 신뢰 등록 | usdc-owner-stablenet | 1 | 45,805 |
 | 4. GasSponsor | deploy-stablenet | 1 | 1,963,329 |
 | 4. 설정 6건(행위 4, 중계자 1, endSetup) | sponsor-owner-stablenet | 6 | 691,853 |
-| 5. Base 시험 토큰 | deploy-base | 3 | 2,927,153 |
-| 5. ChargeDeposit | deploy-base | 1 | 5,587,260 |
+| 5a. Sepolia 시험 토큰 | deploy-base | 3 | 2,927,153 |
+| 5b. ChargeDeposit | deploy-base | 1 | 5,587,260 |
 | 6. WonPool, FixedRateProvider | deploy-stablenet | 2 | 5,134,837 |
 
 결과: StableNet 대역에 계약 10개, 출발 체인 대역에 3개가 배포됐고 `verify-deployment.py` 확인 65개가 모두 통과했다. 같은 스크립트를
@@ -250,27 +268,31 @@ gasUsed만 옮겼다. StableNet의 가스 규칙이 Prague와 같다고 가정�
 | `refundUndelivered` | 92,295 |
 | 반납(`transferWithAuthorization`) | 82,260 |
 | 풀 지급 `pay` | 첫 건 458,082, 이후 약 389,300 |
-| Base 입금 / 완료 / 서명 환불 / 스스로 환불 (`sponsor-base`, 마지막은 지급자) | 290,772~324,972 / 46,797 / 85,654 / 71,731 |
+| 출발 체인 입금 / 완료 / 서명 환불 / 스스로 환불 (`sponsor-base`, 마지막은 지급자) | 290,772~324,972 / 46,797 / 85,654 / 71,731 |
 
 `scripts/test_order_flow.py --token krwc`(KRWC 매장, `0x…1000`에 코인 대역)도 21개 흐름이 모두 통과했다. 이 시험은 자기 Anvil에 계약을
 직접 배포한다: 키 owner, 중계자를 행위보다 먼저 등록, 자리·`NU54_SYSTEM_*` 검사 없음, SettlementV2와 충전 계약 없음. 그래서 스크립트
 배포를 대신하지 못하고 KRWC escrow 경로만 덮는다.
 
+### 출발 체인을 Sepolia로 바꾼 리허설 (2026-12-02)
+
+두 번째 Anvil을 체인 번호 11155111로 두고 1~6번을 다시 돌렸다. 7단계가 모두 통과했고, 계약 주소와 계정별 gasUsed는 위 표와 같으며,
+인계 파일의 출발 체인 번호는 11155111, 풀 nonce는 8이고, `verify-deployment.py`는 0 failed였다. 위 시나리오 1,298개는 출발 체인을
+84532로 둔 첫 리허설에서 돌린 것이고 이번에는 다시 돌리지 않았다.
+
+Base를 가정한 곳을 찾아보았다. `ChargeDeposit`은 설정의 `chainId`가 배포한 체인과 같은지만 보고(`WrongChain`), 체인 번호를 고정하지
+않는다. `DeployCharge`는 8283이면 풀, 아니면 입금 단계를 고르고, `DeployTestTokens`는 11155111을 받는다. L1 수수료를 다루는 코드는
+계약·배포 스크립트·`verify-deployment.py`에 없다. 저장소에서 84532를 고정한 곳은 보드 펌웨어의 서명 정책(Base에서만 L1 수수료
+한도를 요구하고 11155111도 받는다)과 프로토콜 시험 벡터다. 충전 서버와 환전 페이지의 체인 설정은 이 문서의 범위 밖이라 보지 않았다.
+
+참고: 아직 병합하지 않은 앱의 잔액·내역 작업(`feat/user-app-account-assets`)은 KRWC만 읽고 `tKRW`는 읽지 않는다.
+
 ---
 
-## 9. 배포 전에 소유자가 정하거나 넣을 것
+## 9. 정해진 것과 남은 것
 
-1. **자리 키 만들기와 입금.** 3장 표의 새 keystore 15개(`usdc-owner`부터 `charge-treasury`까지)를 기존 방식으로 만들고 주소를
-   `testnet-accounts.env`에 넣는다. 입금은 `deploy-stablenet` 1,800 WKRC 이상(수도꼭지 하루 2,000이라 하루치), `sponsor-owner-stablenet`
-   60, 나머지 자리는 3장 표의 값. 수도꼭지는 주소마다 하루 2,000 WKRC다.
-2. **Base의 USDC.** 입금 계약은 6자리이고 `receiveWithAuthorization`이 있는 토큰이면 받는다. 시험 토큰을 직접 배포하면(리허설 방식)
-   `DeployTestTokens`가 셋을 만들고 owner 키 셋(`nu54-usdc-owner-base` 등)이 더 필요하다. Circle의 Base Sepolia USDC를 쓰면 키는
-   필요 없고 수도꼭지로 얻는다. Circle 토큰은 이 리허설에서 시험하지 않았다.
-3. **충전 값.** 고정 환율(`NU54_CHARGE_RATE`, 0.01원 단위로 1 USDC의 값, 리허설은 140000), 최소·최대(1,000원, 300,000원)와 한도 다섯은
-   `traveller-exchange.md` 1장의 값으로 넣었다. 환율만 1장에 숫자가 없다.
-4. **KRWC 매장.** 오늘은 `tKRW`만 배포한다(2장). KRWC 원화 매장을 시험망에 둘지, 둔다면 escrow 배포 입력을 스크립트에 더하는 작업을
-   다음 단계로 할지 정한다. 참고: 아직 병합하지 않은 앱의 잔액·내역 작업(`feat/user-app-account-assets`)은 KRWC만 읽고 `tKRW`는 읽지 않는다.
-5. **기록 파일.** 지금 `8283.json`은 v1(PaymentSettlement 등) 기록이다. 새 배포를 같은 파일에 합칠지, v1을 옛 기록으로 남기고 새 파일을
-   둘지 정한다. `verify-deployment.py`는 리허설 초안 모양을 읽는다.
-6. **Base Sepolia RPC 주소.** 저장소에 적지 않았다. 5번 단계에 `NU54_RPC_URL`로 준다.
-7. **오늘 밤 fee.** 3장의 KRWC 수치는 2026-10-01 관측값이다. 4장 점검에서 base fee와 tip을 다시 읽는다.
+2026-12-01~02에 소유자가 정했다: 원화 토큰 `tKRW`(KRWC는 나중), 출발 체인 Ethereum Sepolia와 그 체인의 우리 `TestUSDC3009`,
+충전 환율 140000, 새 기록 파일 `deployments/8283-v2.json`, 자리 키 18개 생성과 입금(StableNet 배포 계정과 중계자 4,000 KRWC, 나머지
+2,000), Sepolia의 `-base` 키 입금. 최소·최대 금액과 한도 다섯은 `traveller-exchange.md` 1장의 값을 쓴다.
+
+남은 것은 배포 직전에 4장 점검으로 확인할 값뿐이다: 오늘 fee(3장의 KRWC 수치는 2026-10-01 관측값), Sepolia 가스 가격과 잔액.
