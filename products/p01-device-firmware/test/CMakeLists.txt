@@ -477,6 +477,11 @@ target_include_directories(test_adv_schedule PRIVATE ../core/include)
 target_compile_options(test_adv_schedule PRIVATE -Wall -Wextra -Werror)
 add_test(NAME adv_schedule COMMAND test_adv_schedule)
 
+add_executable(test_owned_links test_owned_links.c ../core/src/nu54_adv_schedule.c)
+target_include_directories(test_owned_links PRIVATE ../core/include)
+target_compile_options(test_owned_links PRIVATE -Wall -Wextra -Werror)
+add_test(NAME owned_links COMMAND test_owned_links)
+
 # The advertising and connection code of the board itself, over a fake controller.
 add_custom_command(OUTPUT ${CMAKE_CURRENT_BINARY_DIR}/board_links.h
   COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/extract_c.py ${CMAKE_CURRENT_BINARY_DIR}/board_links.h
