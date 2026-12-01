@@ -56,6 +56,8 @@ export type BoardLifeProps = {
   /** The last time the board account proved itself over a connection, and how to note it. */
   seenBoard?: {account: string; generation: number; at: number};
   seen: (account: string, generation: number, limits?: SpendingStatus) => void;
+  /** The board's status read again after a change, for 내 보드; it says nothing about the account's proof. */
+  statusRead?: (limits: SpendingStatus) => void;
   /** Shown instead of anything read from a server, a chain or the phone's records (design review only). */
   fixture?: {balance?: Balance; open?: number; record?: ReturnRecord; request?: PendingReset; send?: SendRecord; others?: OtherAsset[]};
   /** The store of this phone's registration; these pages read it themselves unless it is given (design review).
@@ -318,8 +320,13 @@ function ReturnAddressPage(props: BoardLifeProps) {
     } catch { props.say('주소 형식이 맞지 않습니다. 원래 지갑에서 주소를 다시 복사하세요.'); }
   };
   const store = (handle: string) => props.work(async () => {
-    await props.withBoard(handle, session => session.setReturnAddress(BigInt(board.generation), board.account, checked,
-      () => props.wait({flow: 'address', step: 'approve', note: pinNote})));
+    const limits = await props.withBoard(handle, async session => {
+      await session.setReturnAddress(BigInt(board.generation), board.account, checked,
+        () => props.wait({flow: 'address', step: 'approve', note: pinNote}));
+      // 내 보드 shows the status it read last, from before the address: read it again. The address is stored either way.
+      return session.spendingStatus(BigInt(board.generation)).catch(() => undefined);
+    });
+    if (limits) props.statusRead?.(limits);
     await props.commit(head => head.spendingBoard ? {...head, spendingBoard: {...head.spendingBoard, returnAddress: checked}} : head);
     props.say('보드에 반납받을 주소를 저장했습니다.');
   }, boardFailure);

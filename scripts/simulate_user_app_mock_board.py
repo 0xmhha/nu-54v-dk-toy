@@ -155,7 +155,31 @@ class MockWalk(Walk):
 
     def no_seed_session_ended(self):
         """The firmware's way: the session ends without a word and the link stays (device_pilot.c reset_link)."""
-        self.read_fails("26-no-seed-session-ended", {"op": 0x82, "kind": "end"}, "보드의 답을 받지 못했습니다", 40)
+        self.read_fails("26-no-seed-session-ended", {"op": 0x82, "kind": "end"}, "이 보드는 체인별 계정을 지원하지 않습니다", 60)
+
+    def no_seed_connection_lost(self):
+        """0x82 unanswered and the board out of reach for the next session: a connection failure, not "not supported"."""
+        mock({"op": 0x82, "kind": "end"})
+        try:
+            self.accounts_page()
+            self.choose("보드 연결해 체인 읽기")
+            self.step("around", change={"board": False})
+            started = time.monotonic()
+            self.sees("보드의 답을 받지 못했습니다", 60)
+            self.results.append(("27-no-seed-connection-lost", round(time.monotonic() - started)))
+            self.shot("27-no-seed-connection-lost")
+            self.absent("이 보드는 체인별 계정을 지원하지 않습니다")
+        finally:
+            self.step("around", change={"board": True})
+            mock()
+            self.leave_page()
+
+    def address_refreshed(self):
+        """내 보드 right after the return address was stored at the registration: no status read in between."""
+        self.tap("설정")
+        self.tap("내 보드")
+        self.sees("반납받을 주소 저장됨", 20)
+        self.shot("03-board-page-after-address")
 
     def board_page_status(self, name, pin_wait, text):
         """The status (0x7f) read again with this pinWait, then 내 보드 as it shows it."""
@@ -222,7 +246,7 @@ class MockWalk(Walk):
         self.step("board", change={"answer": "wrongpin"})
         started = time.monotonic()
         self.choose("보드에서 PIN 바꾸기")
-        self.sees("보드의 답을 받지 못했습니다", 150)
+        self.sees("보드가 PIN을 바꾸지 않았습니다", 170)
         self.results.append(("38-pin-change-wrong-pin", round(time.monotonic() - started)))
         self.shot("38-pin-change-wrong-pin")
         self.step("board", change={"answer": "press"})
@@ -246,8 +270,8 @@ class MockWalk(Walk):
     def flows(self):
         if self.pre_seed:
             return (self.agree, self.connect, self.pre_seed_board)
-        return (self.agree, self.connect, self.chains_correct, self.proof_unanswered, self.add_refused, self.add_account,
-                self.chains_wrong_chain_id, self.accounts_gap, self.no_seed_link_lost, self.no_seed_session_ended,
+        return (self.agree, self.connect, self.address_refreshed, self.chains_correct, self.proof_unanswered, self.add_refused, self.add_account,
+                self.chains_wrong_chain_id, self.accounts_gap, self.no_seed_link_lost, self.no_seed_session_ended, self.no_seed_connection_lost,
                 self.pin_wait, self.pin_locked, self.pin_change, self.pin_change_wrong)
 
 

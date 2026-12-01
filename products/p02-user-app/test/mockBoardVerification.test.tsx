@@ -68,6 +68,8 @@ type Answer = Uint8Array | Error | ((asked: Uint8Array) => Uint8Array | Error);
 /** The challenges the session draws, in the order of the proofs asked for: each is a fixture challenge, in two halves. */
 let challenges: Uint8Array[] = [];
 let asked: Uint8Array[] = [];
+/** New sessions the phone opened to the same board, and whether the next one fails to open. */
+let reopened = 0, reopenFails = false;
 function boardSession(answers: Record<number, Answer | Answer[]>) {
   const session = Object.create(OwnerSession.prototype) as OwnerSession;
   const queue = new Map(Object.entries(answers).map(([op, answer]) => [Number(op), Array.isArray(answer) ? [...answer] : [answer]]));
@@ -75,6 +77,8 @@ function boardSession(answers: Record<number, Answer | Answer[]>) {
   Object.assign(session, {
     profile: {version: 2, device, boardSPKI, ca: 'AAAA', certificateChain: ['AAAA']},
     opened: Date.now(),
+    handle: 'board',
+    reopen: async () => { reopened++; if (reopenFails) throw new Error('OWNER_DISCONNECTED'); },
     status: async () => ({state: 'active', generation, device, owner, root: 0, profile: 0, backedUp: false}),
     identity: async () => ({fingerprint: owner}),
     native: {randomBytes: async () => {
@@ -99,7 +103,7 @@ const challengeOf = (code: number, index: number) => hexToBytes(proofOf(code, in
 const base: WalletStorage = {version: 2, exercised: false, mode: 'personal',
   verified: {boardFingerprint: device, address: payer, generation: Number(generation), network: '8283'},
   spendingBoard: {device, account: payer, generation: Number(generation), testedAt: now, returnAddress: home}};
-let tree: Renderer.ReactTestRenderer | undefined, message = '', waits: string[] = [];
+let tree: Renderer.ReactTestRenderer | undefined, message = '', waits: string[] = [], statusRead: ReturnType<typeof readSpendingStatus>[] = [];
 const text = () => JSON.stringify(tree?.toJSON() ?? '');
 const flush = () => Renderer.act(async () => { for (let i = 0; i < 60; i++) await Promise.resolve(); });
 const button = (label: string) => tree!.root.findAll(node => node.props.label === label && typeof node.props.run === 'function')[0];
@@ -111,16 +115,17 @@ const press = async (label: string) => {
 const qrs = () => tree!.root.findAll(node => (node.type as unknown) === 'Image' && /QR/.test(node.props.accessibilityLabel ?? '')).map(node => node.props.accessibilityLabel);
 const shares = () => tree!.root.findAll(node => typeof node.props.run === 'function' && /공유|복사/.test(node.props.label ?? '')).map(node => node.props.label);
 
-async function open(screen: BoardLifeProps['screen'], session: OwnerSession, spending?: ReturnType<typeof readSpendingStatus>) {
-  let stored = base;
+async function open(screen: BoardLifeProps['screen'], session: OwnerSession, spending?: ReturnType<typeof readSpendingStatus>, start: WalletStorage = base) {
+  let stored = start;
   message = '';
   waits = [];
+  statusRead = [];
   const props: BoardLifeProps = {screen, stored, native: null, hasEnrollment: true, found: [{address: 'board', name: 'NU54'}], busy: false,
     ...(spending ? {spending} : {}),
     fixture: {balance: {units: 0n, latest: 0n, text: '0.00 TestUSDC'} as never, open: 0},
     scan() {}, go() {}, orders() {}, say: value => { message = value; }, wait: wait => { if (wait?.note) waits.push(wait.note); }, copy() {}, seen() {},
     work: (run, failure) => { run().catch(error => { message = failure(error); }); },
-    withBoard: async (_handle, run) => run(session as never),
+    withBoard: async (_handle, run) => run(session as never), statusRead: limits => { statusRead.push(limits); },
     commit: async change => { stored = decodeWalletStorage(JSON.stringify(change(stored))); }};
   if (tree) await Renderer.act(async () => { tree!.unmount(); });
   await Renderer.act(async () => { tree = Renderer.create(<BoardLife {...props} />); });
@@ -130,7 +135,7 @@ async function open(screen: BoardLifeProps['screen'], session: OwnerSession, spe
 beforeEach(() => {
   jest.useFakeTimers({now: now * 1000, doNotFake: ['nextTick', 'setImmediate', 'queueMicrotask']});
   Object.defineProperty(Platform, 'OS', {value: 'android', configurable: true});
-  challenges = []; asked = [];
+  challenges = []; asked = []; reopened = 0; reopenFails = false;
 });
 afterEach(async () => { if (tree) await Renderer.act(async () => { tree!.unmount(); }); tree = undefined; jest.useRealTimers(); });
 
@@ -215,18 +220,34 @@ describe('체인과 계정 with the board seed (#84, #85)', () => {
   });
   test('E15 a reply of another operation (0x84 bytes to 0x82): refused', () => failsWith({0x82: accountsReply()}, 'SEED_CHAINS'));
 
-  test('E16 0x82 on a board of earlier firmware: the session ends at once, the page says it is not supported', async () => {
-    await open('accounts', boardSession({0x82: new Error('OWNER_DISCONNECTED')}));
+  // A board of earlier firmware ends the session on 0x82 without a word and keeps the link (device_pilot.c reset_link):
+  // the phone sees its reply timeout. It opens a new session, asks the status (op 3) and 0x82 once more.
+  const silent = () => { jest.setSystemTime(Date.now() + 8_500); return new Error('OWNER_DISCONNECTED'); };
+  test('E16 0x82 unanswered on a board of earlier firmware (link lost at once): status answers, 0x82 again not, so not supported', async () => {
+    await open('accounts', boardSession({0x82: [new Error('OWNER_DISCONNECTED'), new Error('OWNER_DISCONNECTED')]}));
     await press('보드 연결해 체인 읽기');
     expect(text()).toContain('이 보드는 체인별 계정을 지원하지 않습니다');
     expect(message).toContain('받기, 결제, 반납은 그대로 쓸 수 있습니다');
+    expect([reopened, asked.filter(bytes => bytes[0] === 0x82).length]).toEqual([1, 2]);
     expect(button('보드 연결해 다시 확인')).toBeDefined();
   });
-  test('E17 0x82 dropped after 3 s or more: a lost link, not "not supported"', async () => {
-    await open('accounts', boardSession({0x82: () => { jest.setSystemTime(Date.now() + 3_500); return new Error('OWNER_DISCONNECTED'); }}));
+  test('E17 0x82 unanswered for the whole reply time (the firmware\'s silent session end): not supported', async () => {
+    await open('accounts', boardSession({0x82: [silent, silent]}));
+    await press('보드 연결해 체인 읽기');
+    expect(text()).toContain('이 보드는 체인별 계정을 지원하지 않습니다');
+    expect(reopened).toBe(1);
+  });
+  test('E17b no new session opens after 0x82: a connection failure, not "not supported"', async () => {
+    reopenFails = true;
+    await open('accounts', boardSession({0x82: silent}));
     await press('보드 연결해 체인 읽기');
     expect(text()).not.toContain('이 보드는 체인별 계정을 지원하지 않습니다');
     expect(message).toBe(boardFailure(new Error('OWNER_DISCONNECTED')));
+  });
+  test('E17c 0x82 answered in the new session (the first link was lost): the chains are read', async () => {
+    await open('accounts', boardSession({0x82: [new Error('OWNER_DISCONNECTED'), chainsReply()], 0x84: accountsReply()}));
+    await press('보드 연결해 체인 읽기');
+    expect([text().includes('계정 3개 · Signet BTC'), message, reopened]).toEqual([true, '', 1]);
   });
   test('E18 a chain code this app does not know (9) is left out, not shown', async () => {
     const later = concat(Uint8Array.of(0x82, 4), chainsReply().subarray(2), Uint8Array.of(9, 1), new Uint8Array(20), Uint8Array.of(0, 8));
@@ -277,8 +298,8 @@ describe('체인과 계정 with the board seed (#84, #85)', () => {
     });
     test('A04 the add answer and the proof name different keys: refused as an address', async () => {
       challenges = [challengeOf(1, 1)];
-      const other = entryBytes({...entryOf(rowOf(1, 1)), publicKey: hexToBytes(rowOf(1, 0).publicKey)});
-      await open('accounts', add(concat(Uint8Array.of(0x83), other), proofReply(1, 1)));
+      const otherKey = entryBytes({...entryOf(rowOf(1, 1)), publicKey: hexToBytes(rowOf(1, 0).publicKey)});
+      await open('accounts', add(concat(Uint8Array.of(0x83), otherKey), proofReply(1, 1)));
       await press('보드 연결해 체인 읽기');
       await press('StableNet 테스트넷');
       await press('보드에서 1번 계정 열기');
@@ -312,7 +333,7 @@ describe('the PIN lock in the status bytes (#79)', () => {
       const spending = await boardPage(wait);
       expect(spending.pinWait).toBe(wait);
       expect(text()).toContain(`PIN 입력 대기 중 · ${shown}`);
-      expect(text()).not.toContain('PIN 잠김');
+      expect(text()).not.toContain('PIN 잠김 ·');
     }
     await boardPage(0);
     expect(text()).not.toContain('PIN 입력 대기 중 ·');
@@ -330,10 +351,10 @@ describe('the PIN lock in the status bytes (#79)', () => {
   });
   test('P04 the LED guide lists the patterns the PIN lock added (P_PIN_LOCKED "1초씩 세 번", P_PIN_CLEAR "짧게 한 번 뒤 0.3초")', async () => {
     await boardPage(pinLocked);
-    // Reported, not asserted as a pass: see the finding. The list has the wait pattern but not the lock one.
     const guide = text();
     expect(guide).toContain('아주 짧게 다섯 번');
-    expect({lock: guide.includes('1초씩 세 번'), clear: guide.includes('0.3초')}).toEqual({lock: false, clear: false});
+    expect({lock: guide.includes('"PIN 잠김"') && guide.includes('1초씩 세 번'), clear: guide.includes('PIN 처음부터') && guide.includes('짧게 한 번 뒤 0.3초')})
+      .toEqual({lock: true, clear: true});
   });
   test('P05 the payment review of a locked board and of a waiting one', async () => {
     const actions = new Proxy({}, {get: () => () => {}}) as never;
@@ -365,11 +386,19 @@ describe('the PIN lock in the status bytes (#79)', () => {
     // s changed: another signer, refused as the return signature.
     const otherS = flip(returnReply(), 70);
     await expect(boardSession({0x7f: statusBytes(pinLocked), 0x7b: otherS}).signReturn(generation, transfer, () => {})).rejects.toThrow('RETURN_SIGNATURE');
-    // r changed to an x with no point: the recovery itself throws, and the page shows the text of a lost answer, not
-    // RETURN_SIGNATURE (see the finding). Nothing is sent either way.
+    // r changed to an x with no curve point: the recovery cannot even run, and that too is a return signature refused.
     const otherR = flip(returnReply(), 30);
     const error = await boardSession({0x7f: statusBytes(pinLocked), 0x7b: otherR}).signReturn(generation, transfer, () => {}).catch(caught => caught as Error);
-    expect([(error as Error).message === 'RETURN_SIGNATURE', boardFailure(error)]).toEqual([false, '보드의 답을 받지 못했습니다. 다시 연결해 상태를 확인하세요.']);
+    expect([(error as Error).message, boardFailure(error)]).toEqual(['RETURN_SIGNATURE', boardFailure(new Error('RETURN_SIGNATURE'))]);
+  });
+  test('P06b a send (0x80) whose signature has an r with no curve point: SEND_SIGNATURE', async () => {
+    const to = '0x' + 'f1'.repeat(20), sendTransfer = {...transfer, to};
+    const digest = walletReturnDigestFor(orderTokenName, {token: transfer.token, from: payer, to, amount: transfer.amount, validBefore: BigInt(transfer.validBefore), nonce: transfer.nonce});
+    const signature = secp256k1.sign(digest, payerKey);
+    const reply = concat(Uint8Array.of(0x80), hexToBytes(to), signature.toCompactRawBytes(), Uint8Array.of(27 + signature.recovery));
+    const sending = concat(statusBytes(0), Uint8Array.of(1));
+    await expect(boardSession({0x7f: sending, 0x80: reply}).signSend(generation, sendTransfer, () => {})).resolves.toMatch(/^[0-9a-f]{130}$/);
+    await expect(boardSession({0x7f: sending, 0x80: flip(reply, 30)}).signSend(generation, sendTransfer, () => {})).rejects.toThrow('SEND_SIGNATURE');
   });
   test('P07 a locked board: PIN change, reset, return address and send stop in the app; nothing is sent', async () => {
     for (const wait of [pinLocked, pinLockedReturned]) {
@@ -401,10 +430,31 @@ describe('the PIN lock in the status bytes (#79)', () => {
     await press('보드에서 PIN 바꾸기');
     expect(message).toBe('보드에서 거절했습니다. 바뀐 것은 없습니다.');
   });
-  test('C03 PIN change with a weak or wrong PIN: the board ends the session without an answer', async () => {
-    await open('pin', boardSession({0x7f: statusBytes(0), 0x8a: new Error('OWNER_DISCONNECTED')}), readSpendingStatus(statusBytes(0)));
+  // A wrong current PIN, a weak new PIN or two new PINs that differ: the board ends the session without an answer
+  // (device_pilot.c spending_button). The phone reads the status in a new session and says what it can.
+  const pinSilent = (after: number) => boardSession({0x7f: [statusBytes(0), statusBytes(after)], 0x8a: new Error('OWNER_DISCONNECTED')});
+  test('C03 PIN change ended silently, no wait after it: the likely causes, not "no answer"', async () => {
+    await open('pin', pinSilent(0), readSpendingStatus(statusBytes(0)));
     await press('보드에서 PIN 바꾸기');
-    // What the owner reads: no word of the weak PIN or the wrong old PIN (see the finding).
+    expect(message).toBe(boardFailure(new Error('PIN_NOT_CHANGED')));
+    expect(message).toContain('지금 PIN이 틀렸거나');
+    expect(message).toContain('보드가 받지 않는 숫자');
+    expect([reopened, asked.filter(bytes => bytes[0] === 0x7f).length]).toEqual([1, 2]);
+  });
+  test('C03b PIN change ended silently, a PIN wait after it: the wrong PIN is named by the wait', async () => {
+    await open('pin', pinSilent(60), readSpendingStatus(statusBytes(0)));
+    await press('보드에서 PIN 바꾸기');
+    expect(message).toBe(boardFailure(new Error('ORDER_PIN_WAIT')));
+  });
+  test('C03c PIN change ended silently, locked after it: the lock is said', async () => {
+    await open('pin', pinSilent(pinLocked), readSpendingStatus(statusBytes(0)));
+    await press('보드에서 PIN 바꾸기');
+    expect(message).toBe(boardFailure(new Error('PIN_LOCKED')));
+  });
+  test('C03d PIN change ended silently and the board cannot be reached again: the connection failure stands', async () => {
+    reopenFails = true;
+    await open('pin', pinSilent(0), readSpendingStatus(statusBytes(0)));
+    await press('보드에서 PIN 바꾸기');
     expect(message).toBe('보드의 답을 받지 못했습니다. 다시 연결해 상태를 확인하세요.');
   });
   test('C04 PIN change on a board whose status says locked: the page offers only the return', async () => {
@@ -418,6 +468,22 @@ describe('the PIN lock in the status bytes (#79)', () => {
     expect(message).toBe(boardFailure(new Error('BOARD_REPLY')));
   });
 
+  test('R02 after the return address is stored, 내 보드 gets the status read again (address saved)', async () => {
+    const withoutAddress: WalletStorage = {...base, spendingBoard: {...base.spendingBoard!, returnAddress: undefined}};
+    const session = boardSession({0x7f: [statusBytes(0, ''), statusBytes(0)], 0x7a: concat(Uint8Array.of(0x7a), hexToBytes(home))});
+    await open('return-address', session, readSpendingStatus(statusBytes(0, '')), withoutAddress);
+    for (const label of ['원래 지갑 주소', '원래 지갑 주소 다시'])
+      await Renderer.act(async () => { tree!.root.findAll(node => node.props.accessibilityLabel === label && typeof node.props.onChangeText === 'function')[0].props.onChangeText(home); });
+    await press('주소 확인');
+    await press('보드에 저장');
+    expect(message).toBe('보드에 반납받을 주소를 저장했습니다.');
+    expect(statusRead.map(limits => limits.returnAddress)).toEqual([home]);
+    if (tree) await Renderer.act(async () => { tree!.unmount(); });
+    await Renderer.act(async () => {
+      tree = Renderer.create(<BoardPage t={value => value} connected spending={statusRead[0]} amount={units => `${units}`} actions={[]} back={() => {}} />);
+    });
+    expect(text()).toContain('반납받을 주소 저장됨');
+  });
   test('R01 status bytes the app must not read: a third state byte, a 72nd byte other than 1, an empty account', () => {
     const bad = [flip(statusBytes(0), 1).map((value, i) => i === 1 ? 2 : value), concat(statusBytes(0), Uint8Array.of(2)),
       concat(Uint8Array.of(0x7f, 0), new Uint8Array(69))];
