@@ -15,8 +15,8 @@ import {readPublicSignet, signetIndexer} from './signetIndexer.ts';
 // the NativeCoinAdapter system contract at 0x…1000; a reverted move leaves no log, and fees leave none either. The rule
 // is the one indexer-go (stable-platform, Apache-2.0) applies in x/stablenet/accounting.go `nativeTransfer`: the log's
 // address is the adapter, it has three topics with the Transfer signature, 32 bytes of data, and a value of zero is
-// skipped. Rewritten here in TypeScript; no code was copied. Base Sepolia's coin (ETH) has no such log, so on Base only
-// token transfers are listed.
+// skipped. Rewritten here in TypeScript; no code was copied. Ethereum Sepolia's coin (ETH) has no such log, so on Ethereum
+// Sepolia only token transfers are listed.
 
 export type AssetToken = {
   symbol: string; decimals: number;
@@ -39,7 +39,7 @@ export type HistoryChain = {
 export const historyChains: Record<1 | 2, HistoryChain> = {
   1: {chain: '8283', genesis: readProfiles.stable.anchor, label: 'StableNet 테스트넷', coin: {symbol: stableNetCoin.label, decimals: 18},
     coinLog: stableNetCoin.asset, span: 10_000, minSpan: 50, calls: 24},
-  2: {chain: '84532', genesis: readProfiles.base.anchor, label: 'Base Sepolia', coin: {symbol: 'ETH', decimals: 18},
+  2: {chain: '11155111', genesis: readProfiles.eth.anchor, label: 'Ethereum Sepolia', coin: {symbol: 'ETH', decimals: 18},
     span: 2_000, minSpan: 50, calls: 24},
 };
 

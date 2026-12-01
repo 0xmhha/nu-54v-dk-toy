@@ -37,7 +37,7 @@ type BtcRead = {kind: 'btc'; amount?: string; point?: string; balanceError?: str
 /** The tokens one account is read for: the coin first, then the store's token and the listed and added ones. */
 async function accountTokens(props: BoardLifeProps, code: 1 | 2) {
   const policy = await credential().then(value => value.policy, () => undefined);
-  const id = code === 1 ? 'stable' : 'base';
+  const id = code === 1 ? 'stable' : 'eth';
   const row = networkRows(props.stored.walletRead, {store: policy?.rpc}).find(item => item.key === id)!;
   const listed = tokensOf(row, props.stored.verified, props.stored.walletRead, code === 1 && policy ? [storeToken(policy)] : [], code === 1 ? props.listed : []);
   const tokens: AssetToken[] = [{symbol: historyChains[code].coin.symbol, decimals: historyChains[code].coin.decimals}];

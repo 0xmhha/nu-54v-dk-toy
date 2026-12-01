@@ -36,9 +36,9 @@ describe('the wire of the board seed', () => {
   test('the chain list is the firmware table, and the app checks it against its own', () => {
     const chains = checkSeedChains(readSeedChains(hexToBytes(vectors.chainsReply)));
     expect(chains.map(chain => [chain.code, chain.label, String(chain.chainId), chain.active])).toEqual([
-      [1, 'StableNet 테스트넷', '8283', 2], [2, 'Base Sepolia', '84532', 2], [3, 'Bitcoin Signet', '0', 3]]);
+      [1, 'StableNet 테스트넷', '8283', 2], [2, 'Ethereum Sepolia', '11155111', 2], [3, 'Bitcoin Signet', '0', 3]]);
     const reply = hexToBytes(vectors.chainsReply);
-    const otherChain = reply.slice(); flip(otherChain, 2 + 24 + 9); // Base Sepolia's chainId
+    const otherChain = reply.slice(); flip(otherChain, 2 + 24 + 9); // Ethereum Sepolia's chainId
     const otherCoin = reply.slice(); otherCoin[2 + 48 + 17] = 0; // Bitcoin coin type 1 → 0
     for (const bad of [otherChain, otherCoin]) expect(() => checkSeedChains(readSeedChains(bad))).toThrow('SEED_CHAIN_TABLE');
     const noFirst = reply.slice(); noFirst[2 + 22] = 0; // a wallet always has StableNet 0
@@ -104,7 +104,7 @@ describe('the proof of an address', () => {
     for (const proof of vectors.proofs) {
       const entry = entryOf(accountOf(proof.code, proof.index));
       const challenge = hexToBytes(proof.challenge);
-      const digest = proof.code === 3 ? bitcoinProofDigest(challenge) : accountProofDigestOn(proof.code === 1 ? 8283n : 84532n, seedAddress(entry), challenge);
+      const digest = proof.code === 3 ? bitcoinProofDigest(challenge) : accountProofDigestOn(proof.code === 1 ? 8283n : 11155111n, seedAddress(entry), challenge);
       expect(bytesToHex(digest, false)).toBe(proof.digest);
       const statement = seedStatement(entry, challenge, hexToBytes(proof.signature));
       expect([statement.length, bytesToHex(statement, false)]).toEqual([203, proof.statement]);
@@ -144,7 +144,7 @@ describe('the proof of an address', () => {
       const stranger = p256.sign(sha256(hexToBytes(proof.statement)), hexToBytes('5d'.repeat(32))).toCompactRawBytes();
       expect(() => verifySeedProof(read(proofReply(proof, stranger)), hexToBytes(proof.challenge), boardSPKI)).toThrow('SEED_BOARD_SIGNATURE');
     }
-    // StableNet's proof of account 0 does not pass as Base Sepolia's: the chainId is in the digest.
+    // StableNet's proof of account 0 does not pass as Ethereum Sepolia's: the chainId is in the digest.
     const stable = vectors.proofs.find(row => row.code === 1 && row.index === 0)!;
     const asBase = concat(Uint8Array.of(0x85, 2), proofReply(stable).subarray(2));
     expect(() => verifySeedProof(readSeedAccountProof(asBase, 2, 0), hexToBytes(stable.challenge), boardSPKI)).toThrow('SEED_ACCOUNT_SIGNATURE');

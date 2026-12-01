@@ -36,7 +36,7 @@ export function seedFailure(error: unknown): string {
 function chainNotes(chain: SeedChainState) {
   const notes: string[] = [];
   if (chain.code === 1) notes.push('0번은 결제와 반납에 쓰는 보드 계정이고 받기 화면의 주소와 같습니다.');
-  if (chain.code === 2) notes.push('Base Sepolia의 계정은 같은 번호의 StableNet 계정과 주소가 같습니다. 두 체인은 서명에 들어가는 체인 ID로 구분합니다.');
+  if (chain.code === 2) notes.push('Ethereum Sepolia의 계정은 같은 번호의 StableNet 계정과 주소가 같습니다. 두 체인은 서명에 들어가는 체인 ID로 구분합니다.');
   if (chain.code === 3) notes.push('tb1로 시작하는 주소는 Bitcoin 시험 네트워크 모두에서 같습니다. 이 앱은 Signet만 읽습니다.');
   return notes;
 }
