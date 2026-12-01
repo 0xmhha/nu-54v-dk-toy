@@ -379,10 +379,27 @@ jobs:
             refresh="--refresh-dependencies"
             sleep 30
           done
+      - name: Fetch the release test's dependencies ahead of it
+        # The release test reads this cache from a Gradle home of its own and downloads what is missing.
+        # There, Gradle also looks up the jar next to each plugin marker POM again; when Maven Central refuses
+        # that lookup with 429, Gradle ignores the error but disables Central for the rest of the build, and
+        # the first module still to download fails (runs 46388101702, 46573840612, 46582273441). With the
+        # modules here, the test needs nothing more from Central. A failure here only means the test
+        # downloads the rest itself, as before. Without --refresh-dependencies: a refused request is not
+        # cached, and a refresh would ask again for every module.
+        run: |
+          cd "products/${{ matrix.product == 'p02' && 'p02-user-app' || 'p04-merchant-kiosk' }}/android"
+          for attempt in 1 2; do
+            if ./gradlew --no-daemon -I ../../../scripts/android/fetch_dependencies.init.gradle nu54FetchDependencies \
+                > "$RUNNER_TEMP/gradle-dependencies.log" 2>&1; then break; fi
+            grep -A 8 -m 1 "What went wrong" "$RUNNER_TEMP/gradle-dependencies.log" || tail -n 20 "$RUNNER_TEMP/gradle-dependencies.log"
+            [ "$attempt" -eq 2 ] || sleep 60
+          done
       - name: Test release signing (once more after a repository refused requests)
-        # The test builds in a Gradle home of its own that reads the cached downloads but asks Maven Central
-        # for the rest, so a rate limit there can still end it. Only such a failure is tried again, once,
-        # after a pause; any other failure ends the job at once.
+        # The test builds in a Gradle home of its own that reads the cached downloads. It asks the repositories
+        # only for plugin marker jars, which do not exist, and for anything the step above could not fetch, so
+        # a rate limit can still end it. Only such a failure is tried again, once, after a pause; any
+        # other failure ends the job at once.
         env:
           PRODUCT: ${{ matrix.product }}
           NU54_ANDROID_EVIDENCE_DIR: ${{ runner.temp }}/android-evidence
