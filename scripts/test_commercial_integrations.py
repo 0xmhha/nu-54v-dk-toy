@@ -330,6 +330,8 @@ def unit_settlement(suite):
         "TestPostgresOperatorAccessRequiresTwoIdentities", "TestPostgresLegacyCashoutDispatchFence",
         "TestLoopbackPayoutApprovalAndFinalizedRotation", "TestLoopbackManagedRentalFinalWithdrawal",
         "TestLoopbackManagedRentalFinalWithdrawal/LegacyCashOutChangedAmount",
+        "TestLoopbackReserveWithdrawalsAreWatched", "TestLoopbackOrderEscrow/RefusedRefundIsCredited",
+        "TestLoopbackSharedContractChangesAreWatchedForEachBranch",
     }
     if suite.pilot_output is None:
         settlement_required.update({
@@ -384,6 +386,7 @@ def unit_chainview(suite):
         "TestAnvilActualReceiptsAndDivergentFork/explorer-operations",
         "TestAnvilActualReceiptsAndDivergentFork/explorer-boundary",
         "TestAnvilActualReceiptsAndDivergentFork/read-revision",
+        "TestPostgresOrderEscrowCreditedFacts", "TestAnvilOrderEscrowCreditedFacts",
     }, {**suite.env, "P07_CHAINVIEW_TEST_URL": suite.dsn("chainview")})
 
 

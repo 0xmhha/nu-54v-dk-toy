@@ -1727,6 +1727,36 @@
       "introducedVersion": 129,
       "basisRef": "docs/content/commercial/architecture/contract-governance.md",
       "periodRef": "p05-deployment-policy:commercial-record-retention"
+    },
+    {
+      "table": "ledger.payout_reserve_withdrawal",
+      "columns": [
+        "contract",
+        "tx_hash",
+        "log_index",
+        "block_number",
+        "block_hash",
+        "merchant_id",
+        "branch_id",
+        "recipient",
+        "amount",
+        "ready_at",
+        "lapses_at",
+        "cancel_call",
+        "seen_at",
+        "state",
+        "closed_by",
+        "closed_tx",
+        "note",
+        "updated_at"
+      ],
+      "purpose": "Record each refund reserve withdrawal requested on a watched payout contract and what became of it, for the operator alert, the prepared governor cancel and the audit.",
+      "retentionTrigger": "payout contract audit retention end",
+      "disposal": "dispose with the payout audit records; it holds public chain data and an unsigned call only",
+      "owner": "p05",
+      "introducedVersion": 130,
+      "basisRef": "docs/content/commercial/architecture/contract-governance.md",
+      "periodRef": "p05-deployment-policy:commercial-record-retention"
     }
   ]
 }

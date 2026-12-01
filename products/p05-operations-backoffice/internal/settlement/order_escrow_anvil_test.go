@@ -1804,6 +1804,12 @@ func TestLoopbackOrderEscrow(t *testing.T) {
 		fixtureExec(t, db, "UPDATE ledger.payer_enrollment SET payer_role=1 WHERE branch_id=$1", base.Branch)
 	})
 
+	// Locked now, while the chain is near the wall clock; RefusedRefundIsCredited closes it at the end.
+	var refusing seededOrder
+	t.Run("OrderForARefusedRefund", func(t *testing.T) {
+		refusing = lockOrder(customer)
+	})
+
 	warp := func(d time.Duration) {
 		t.Helper()
 		head, err := client.HeaderByNumber(ctx, nil)
@@ -1970,6 +1976,102 @@ func TestLoopbackOrderEscrow(t *testing.T) {
 		if err := db.QueryRow(ctx, `SELECT count(*) FROM (SELECT sale_id FROM ledger.posting WHERE branch_id=$1 GROUP BY sale_id
 			HAVING sum(CASE side WHEN 'debit' THEN amount ELSE -amount END)<>0) x`, base.Branch).Scan(&unbalanced); err != nil || unbalanced != 0 {
 			t.Fatalf("unbalanced orders: %d %v", unbalanced, err)
+		}
+	})
+
+	// It runs before ReturnUsedLongAgo: that case mines 20,010 blocks at once, and the indexer reads at most 32 blocks a
+	// poll, so a case after it would wait on that backlog instead of on its own transaction.
+	// The buyer's token account refuses transfers, so the store's cancel can only close the order through
+	// closeOrCredit, which someone else sends. The server books the cancel as the outcome, raises an alert for the
+	// credit, and the money waits in the contract until the buyer takes it.
+	t.Run("RefusedRefundIsCredited", func(t *testing.T) {
+		if refusing.Sale == "" {
+			t.Skip("needs OrderForARefusedRefund")
+		}
+		payer := refusing.Quote.Args.Payer
+		for _, funded := range []common.Address{payer, crypto.PubkeyToAddress(mustKey(t, 131).PublicKey)} {
+			if err := client.Client().CallContext(ctx, nil, "anvil_setBalance", funded, "0x56BC75E2D63100000"); err != nil {
+				t.Fatal(err)
+			}
+		}
+		board, _ := bind.NewKeyedTransactorWithChainID(mustKey(t, byte(boardFor(refusing, payers))), big.NewInt(8283))
+		outside, _ := bind.NewKeyedTransactorWithChainID(mustKey(t, 131), big.NewInt(8283))
+		board.Context, outside.Context = ctx, ctx
+		send := func(tx *types.Transaction, err error) *types.Transaction {
+			t.Helper()
+			if err != nil {
+				t.Fatal(err)
+			}
+			if receipt, err := bind.WaitMined(ctx, client, tx); err != nil || receipt.Status != 1 {
+				t.Fatalf("transaction reverted: %v", err)
+			}
+			return tx
+		}
+		send(escrow.token.SetRefusalMode(board, true))
+		send(escrow.token.SetTrustOptOut(board, target.Contract, true))
+		digest, err := orderescrow.ActionDigest(orderescrow.Cancel, target.Contract, refusing.Quote.Args.MerchantId, refusing.Quote.Args.OrderId, 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		signature, _ := fixtureSigner(101).SignDigest(ctx, digest)
+		codec, err := escrowabi.OrderescrowMetaData.GetAbi()
+		if err != nil {
+			t.Fatal(err)
+		}
+		cancelCall, err := codec.Pack("cancel", refusing.Quote.Args.MerchantId, refusing.Quote.Args.OrderId, signature)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := escrow.contract.Cancel(outside, refusing.Quote.Args.MerchantId, refusing.Quote.Args.OrderId, signature); err == nil {
+			t.Fatal("the direct cancel went through to a refusing account")
+		}
+		closed := send(escrow.contract.CloseOrCredit(outside, cancelCall))
+		view.sync(closed.Hash())
+		logs := captureLog(t)
+		fixtureExec(t, db, "UPDATE ledger.order_escrow SET check_at=now()+interval '1 hour' WHERE sale_id<>$1", refusing.Sale)
+		fixtureExec(t, db, "UPDATE ledger.order_escrow SET check_at=now() WHERE sale_id=$1", refusing.Sale)
+		if moved, err := w.stepFollow(ctx, []string{base.Branch}); !moved || err != nil {
+			t.Fatal(moved, err)
+		}
+		if done := stage(refusing, customer, "paid", "refunded", "finalized"); done.Escrow.Refund != "store" {
+			t.Fatalf("credited refund: %+v", done.Escrow)
+		}
+		alert := fmt.Sprintf("ALERT: order %s of sale %s closed with its %s units credited to %s in %s, not transferred",
+			common.Hash(refusing.Quote.Args.OrderId).Hex(), refusing.Sale, escrowAmount, lower(payer), target.Contract.Hex())
+		if text, _ := logs.since(0); strings.Count(text, alert) != 1 {
+			t.Fatalf("credit alert missing or repeated:\n%s", text)
+		}
+		var booked []string
+		rows, err := db.Query(ctx, "SELECT kind FROM ledger.order_escrow_event WHERE sale_id=$1 ORDER BY kind", refusing.Sale)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for rows.Next() {
+			var kind string
+			if err := rows.Scan(&kind); err != nil {
+				t.Fatal(err)
+			}
+			booked = append(booked, kind)
+		}
+		rows.Close()
+		if strings.Join(booked, ",") != "cancelled" {
+			t.Fatalf("the credit was booked as an order event: %v", booked)
+		}
+		// Reading the order again books nothing new and does not alert twice.
+		fixtureExec(t, db, "UPDATE ledger.order_escrow SET check_at=now() WHERE sale_id=$1", refusing.Sale)
+		_, _ = w.stepFollow(ctx, []string{base.Branch})
+		if text, _ := logs.since(0); strings.Count(text, alert) > 1 {
+			t.Fatalf("a settled order alerted again:\n%s", text)
+		}
+		if held, err := escrow.contract.Claimable(nil, payer); err != nil || held.Cmp(amount) != 0 {
+			t.Fatalf("the contract holds %v for the buyer: %v", held, err)
+		}
+		before := balance(payer)
+		send(escrow.token.SetRefusalMode(board, false))
+		send(escrow.token.SetTrustOptOut(board, target.Contract, false))
+		send(escrow.contract.WithdrawClaimable(outside, payer))
+		if got := new(big.Int).Sub(balance(payer), before); got.Cmp(amount) != 0 {
+			t.Fatalf("the buyer received %v of the credit", got)
 		}
 	})
 
