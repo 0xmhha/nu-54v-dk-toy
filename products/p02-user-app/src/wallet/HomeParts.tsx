@@ -68,9 +68,9 @@ export function HomeTasks({t, orders, open, account, tasks}: {t: Say; orders: Op
 // Every pattern the spending firmware plays (p01 app/led-patterns.json): all four LEDs act as one lamp.
 const signals: [string, string][] = [
   ['대기', '꺼짐'], ['연결 창 열림', '2초마다 짧게 한 번'], ['승인 대기', boardSteps.approve.led!], ['누름 접수', '0.6초 켜짐'],
-  ['PIN 입력 시작', '길게 두 번'], ['PIN 숫자 올림', '짧게 한 번'], ['PIN 다음 자리', '0.5초 한 번'],
+  ['PIN 입력 시작', '길게 두 번'], ['PIN 숫자 올림', '짧게 한 번'], ['PIN 다음 자리', '0.5초 한 번'], ['PIN 처음부터', '짧게 한 번 뒤 0.3초'],
   ['서명 완료', '느리게 깜박임(0.5초 간격, 최대 30초)'], ['거절, 실패 또는 초기화 취소', '짧게 세 번'],
-  ['PIN 입력 대기 중', '아주 짧게 다섯 번'], ['초기화 확인 대기', '아주 빠르게 깜박임(0.08초 간격)'], ['초기화 완료', '1.5초씩 두 번'],
+  ['PIN 입력 대기 중', '아주 짧게 다섯 번'], ['PIN 잠김', '1초씩 세 번'], ['초기화 확인 대기', '아주 빠르게 깜박임(0.08초 간격)'], ['초기화 완료', '1.5초씩 두 번'],
 ];
 
 /** 내 보드: state, limits, setup, LED signals and the entries for deposit, return and reset. */

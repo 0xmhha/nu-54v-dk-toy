@@ -1813,7 +1813,8 @@ export function WalletHome({rental, orders, permission, honorExistingRental, onP
         commit={async change => {
           const next = await commit(change);
           if (!next.verified) { setStatus(undefined); setSeenBoard(undefined); setSpending(undefined); setVerifiedIdleLock(undefined); setPolicyHandle(''); }
-        }} seenBoard={seenBoard} seen={(account, generation, limits) => { setSeenBoard({account, generation, at: Date.now()}); if (limits) setSpending(limits); }} />}
+        }} seenBoard={seenBoard} seen={(account, generation, limits) => { setSeenBoard({account, generation, at: Date.now()}); if (limits) setSpending(limits); }}
+        statusRead={setSpending} />}
       {stored && screen === 'profiles' && <>
         {tabbed && <FirstSteps t={t} connect={connectInstalledBoard} disabled={!native} />}
         {/* Event visitors try a payment on the operator's rental board without creating their own wallet. */}

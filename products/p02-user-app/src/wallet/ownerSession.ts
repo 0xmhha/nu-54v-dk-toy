@@ -73,6 +73,15 @@ type Counts = Pick<PaymentToken,'decimals'|'boardDecimals'>;
  */
 const holders = new WeakMap<object, OwnerSession>();
 
+/** The signer of a 65-byte signature, or '' when none can be recovered from it (an r that is no curve point). */
+function signerOf(digest:Uint8Array,signature:Uint8Array):string {
+  try {
+    return recoverSigner(digest,signature);
+  } catch {
+    return '';
+  }
+}
+
 export class OwnerSession {
   private link?: V2Link;
   private epoch?: Uint8Array;
@@ -133,6 +142,8 @@ export class OwnerSession {
   private refused = false;
   /** The board answered about the time on this link and nothing was asked since: where to reach it again. */
   private answered?: string;
+  /** The board this session's links go to. */
+  private handle?: string;
 
   constructor(private readonly ble: NativeBLE, private readonly native: NativeTLS, private readonly profile: Enrollment,
     /**
@@ -327,6 +338,7 @@ export class OwnerSession {
   }
 
   private async open(handle: string): Promise<void> {
+    this.handle = handle;
     this.life++;
     this.stage = 'none';
     this.refused = false;
@@ -587,16 +599,40 @@ export class OwnerSession {
   async seedWallet(generation:bigint):Promise<{chains:SeedChainState[]; entries:SeedEntry[]}> {
     await this.seedOwner(generation);
     const asked=Date.now();
-    const {reply}=await this.invoke(Uint8Array.of(seedChainsOperation),ownerTtl,8).catch(error=>{
-      if(error instanceof Error&&error.message==='OWNER_DISCONNECTED'&&Date.now()-asked<3000) throw new Error('BOARD_NO_SEED');
-      throw error;
-    });
+    const {reply}=await this.invoke(Uint8Array.of(seedChainsOperation),ownerTtl,8).catch(error=>this.withoutSeed(error,asked));
     const chains=checkSeedChains(readSeedChains(reply.payload));
     const entries=readSeedAccounts((await this.invoke(Uint8Array.of(seedAccountsOperation),ownerTtl,8)).reply.payload);
     // The list and the counts are two answers of one board; they must tell the same.
     for(const entry of entries) if(!isSeedChain(entry.code)) throw new Error('SEED_ACCOUNTS');
     for(const chain of chains) if(entries.filter(entry=>entry.code===chain.code).length!==chain.active) throw new Error('SEED_ACCOUNTS');
     return {chains,entries};
+  }
+
+  /**
+   * Why 0x82 got no answer. The firmware ends the session on a request it does not know and says nothing: it keeps the
+   * Bluetooth link and sends no TLS close (device_pilot.c reset_link), so the phone sees only its reply timeout. A new
+   * session is opened and asked the owner status (op 3), which every firmware answers, and then 0x82 once more. A board
+   * that answers the status and again not 0x82 has no seed: BOARD_NO_SEED. A board that answers 0x82 now was a lost
+   * link, and its answer is used. When no new session opens or the status gets no answer, the first error stands: a
+   * connection failure, not a board without the seed.
+   */
+  private async withoutSeed(error:unknown,asked:number):Promise<{reply:V2Request}> {
+    const handle=this.handle;
+    if(!(error instanceof Error)||error.message!=='OWNER_DISCONNECTED'||this.closed||this.taken) throw error;
+    // Without a board to ask again, a link that ended at once is read as before: no seed.
+    if(!handle) throw Date.now()-asked<3000?new Error('BOARD_NO_SEED'):error;
+    try {
+      await this.reopen(handle);
+      await this.status();
+    } catch {
+      throw error;
+    }
+    try {
+      return await this.invoke(Uint8Array.of(seedChainsOperation),ownerTtl,8);
+    } catch (again) {
+      if(again instanceof Error&&again.message==='OWNER_DISCONNECTED'&&!this.closed&&!this.taken) throw new Error('BOARD_NO_SEED');
+      throw again;
+    }
   }
 
   /**
@@ -650,8 +686,29 @@ export class OwnerSession {
   /** The board takes the old PIN and a new one twice, all on its buttons; nothing of the PIN travels. */
   async changePin(generation:bigint,account:string,onBoard:()=>void) {
     await this.readyForAction(generation,account);
-    const reply=await this.spendingAction(Uint8Array.of(pinChangeOperation),onBoard);
+    const reply=await this.spendingAction(Uint8Array.of(pinChangeOperation),onBoard).catch(error=>this.pinNotChanged(error,generation));
     if(reply.length!==1) throw new Error('BOARD_REPLY');
+  }
+
+  /**
+   * A PIN change the board ended without an answer. The firmware ends the session silently on a wrong current PIN, on
+   * a new PIN it refuses (0000, 1234, 9876) and on two new PINs that differ (device_pilot.c spending_button), and the
+   * phone cannot see that before its reply timeout: any write to a session that is still in the PIN entry would end it.
+   * A new session reads the status: a PIN wait or a lock says it was the wrong PIN; otherwise PIN_NOT_CHANGED names the
+   * likely causes. When the board cannot be reached again, the first error stands.
+   */
+  private async pinNotChanged(error:unknown,generation:bigint):Promise<Uint8Array> {
+    const handle=this.handle;
+    if(!(error instanceof Error)||error.message!=='OWNER_DISCONNECTED'||!handle||this.closed||this.taken) throw error;
+    let board:SpendingStatus;
+    try {
+      await this.reopen(handle);
+      board=await this.spendingStatus(generation);
+    } catch {
+      throw error;
+    }
+    if(pinIsLocked(board.pinWait)) throw new Error('PIN_LOCKED');
+    throw new Error(board.pinWait>0?'ORDER_PIN_WAIT':'PIN_NOT_CHANGED');
   }
 
   /** Stores where returned money goes. The board takes it once per wallet. */
@@ -680,7 +737,7 @@ export class OwnerSession {
     const digest=walletReturnDigestFor(tokenName,{token:transfer.token,from:transfer.payer,to:transfer.to,amount:transfer.amount,
       validBefore:BigInt(transfer.validBefore),nonce:transfer.nonce});
     if(reply.length!==86||bytesToHex(reply.subarray(1,21),true)!==transfer.to||
-        recoverSigner(digest,reply.subarray(21))!==transfer.payer) throw new Error('SEND_SIGNATURE');
+        signerOf(digest,reply.subarray(21))!==transfer.payer) throw new Error('SEND_SIGNATURE');
     return bytesToHex(reply.subarray(21),false);
   }
 
@@ -699,7 +756,7 @@ export class OwnerSession {
     const digest=walletReturnDigestFor(tokenName,{token:transfer.token,from:transfer.payer,to:transfer.to,amount:transfer.amount,
       validBefore:BigInt(transfer.validBefore),nonce:transfer.nonce});
     if(reply.length!==86||bytesToHex(reply.subarray(1,21),true)!==transfer.to||
-        recoverSigner(digest,reply.subarray(21))!==transfer.payer) throw new Error('RETURN_SIGNATURE');
+        signerOf(digest,reply.subarray(21))!==transfer.payer) throw new Error('RETURN_SIGNATURE');
     return bytesToHex(reply.subarray(21),false);
   }
 
