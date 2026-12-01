@@ -804,6 +804,9 @@ export class OwnerSession {
     const remaining=payment.deadline-Number(time());
     // The board refuses an order with more than this left.
     if(remaining<=0||remaining>120) throw new Error('PAYMENT_BOARD_BINDING');
+    // The firmware pays nothing before a return address is stored (device_pilot.c order_request) and says so only by
+    // ending the session: the phone stops here and asks for the address first.
+    if(!board.returnAddress) throw new Error('ORDER_NO_RETURN_ADDRESS');
     onBoard();
     const {reply}=await this.invoke(orderBoardRequest(confirmer,payment.bytes),remaining,remaining,'pay.prepare',
       {id:original,expires:BigInt(payment.deadline)});

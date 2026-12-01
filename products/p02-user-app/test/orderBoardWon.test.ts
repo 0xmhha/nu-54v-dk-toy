@@ -139,13 +139,13 @@ afterEach(() => jest.restoreAllMocks());
 
 const won = 'NU54 Test KRW', dollar = 'NU54 Test USD';
 test('an order signed as won is accepted as won only', async () => {
-  expect(await approve(board(), won)).toMatch(/^[0-9a-f]{128}(1b|1c)$/);
-  await expect(approve(board())).rejects.toThrow('ORDER_LOCK_MISMATCH');
+  expect(await approve(board({home}), won)).toMatch(/^[0-9a-f]{128}(1b|1c)$/);
+  await expect(approve(board({home}))).rejects.toThrow('ORDER_LOCK_MISMATCH');
   boardName = dollar;
-  await expect(approve(board(), won)).rejects.toThrow('ORDER_LOCK_MISMATCH');
+  await expect(approve(board({home}), won)).rejects.toThrow('ORDER_LOCK_MISMATCH');
 });
 test('a lost answer is read back as won', async () => {
-  const b = board({loseReply: true});
+  const b = board({home, loseReply: true});
   await expect(approve(b, won)).rejects.toThrow('OWNER_DISCONNECTED');
   expect(await approve(b, won)).toBe(bytesToHex(b.records[0].answer!, false));
   expect(b.prompts).toBe(1);
@@ -177,7 +177,7 @@ test('the limits of a board are read in the units it counts in', async () => {
   boardName = coin.name; unit = 10n ** 16n;
   for (const [left, amount, says] of [[100_000_000n, 300_000n * wei, 'ok'], [100_000_000n, 300_000n * wei + unit, 'ORDER_OVER_LIMIT'],
     [650_000n, 6_500n * wei, 'ok'], [649_999n, 6_500n * wei, 'ORDER_OVER_DAILY']] as const) {
-    const b = board({daily: left});
+    const b = board({home, daily: left});
     expect(await pay(b, amount).then(() => 'ok', error => error.message)).toBe(says);
     expect(b.prompts).toBe(says === 'ok' ? 1 : 0);
   }
@@ -203,7 +203,7 @@ test('a return and a transfer of the coin reach the board in its units', async (
 test('a board that signed another name is refused, whatever the amount', async () => {
   for (const name of ['KRWC', won, dollar]) {
     boardName = name; unit = 10n ** 16n;
-    await expect(pay(board(), 6_500n * wei)).rejects.toThrow('ORDER_LOCK_MISMATCH');
+    await expect(pay(board({home}), 6_500n * wei)).rejects.toThrow('ORDER_LOCK_MISMATCH');
     const transfer = {token: stableToken, payer, to: home, amount: 34_200n * wei, validBefore: now + 170, nonce: '7'.repeat(64)};
     const back = await connect(board({home}), true), send = await connect(board({sends: true}), true);
     await expect(back.signReturn(generation, transfer, () => {}, coin.name, coin)).rejects.toThrow('RETURN_SIGNATURE');

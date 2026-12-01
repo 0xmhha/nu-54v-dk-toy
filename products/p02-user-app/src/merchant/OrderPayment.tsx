@@ -14,7 +14,7 @@ import {pinIsLocked} from '../wallet/ownerWire.ts';
 /** A board whose PIN is locked for good pays nothing any more (ownerWire.ts pinLocked). */
 const pinLockedDetail = 'PIN을 10번 틀려 보드의 PIN이 잠겨 결제할 수 없습니다. 내 보드에서 남은 돈을 반납받을 주소로 보내세요.';
 
-export type OrderBlock = 'no-board' | 'wrong-account' | 'unsupported' | 'answered' | 'board-unready' | 'over-limit' | 'over-daily' | 'pin-wait' | 'token' | 'balance' | 'expired' | 'key-lost' | 'clock';
+export type OrderBlock = 'no-board' | 'no-return' | 'wrong-account' | 'unsupported' | 'answered' | 'board-unready' | 'over-limit' | 'over-daily' | 'pin-wait' | 'token' | 'balance' | 'expired' | 'key-lost' | 'clock';
 export type OrderBoard = {perPayment: string; left: string; balance?: string};
 export type OrderPaymentView = {store: string; amount: string} & (
   | {kind: 'confirm'; deadline?: number; spent?: boolean; items: {label: string; amount: string}[]; block?: OrderBlock; pinWait?: number;
@@ -41,6 +41,8 @@ export const phoneClockOff = '휴대전화 시각이 맞지 않는 것 같으니
 
 const blocks: Record<OrderBlock, {title: string; detail: string; next?: [string, 'openBoard' | 'again' | 'findBoard']}> = {
   'no-board': {title: '연결된 보드가 없습니다', detail: '이 휴대전화에 내 보드를 연결하면 결제할 수 있습니다.', next: ['보드 연결하기', 'openBoard']},
+  // The board pays nothing before a return address is stored (firmware device_pilot.c order_request).
+  'no-return': {title: '반납받을 주소를 먼저 저장하세요', detail: '보드는 반납받을 주소가 저장되기 전에는 결제를 승인하지 않습니다. 내 보드의 보드 설정에서 반납받을 주소를 저장한 뒤 다시 결제하세요. 빠져나간 돈은 없습니다.', next: ['내 보드 열기', 'openBoard']},
   'wrong-account': {title: '내 보드 계정의 주문이 아닙니다', detail: '이 주문은 다른 계정으로 만들어졌습니다. 키오스크에서 주문을 취소하고 다시 시작하세요.'},
   'board-unready': {title: '보드가 아직 결제할 수 없습니다', detail: '보드 전원과 등록 상태를 확인한 뒤 다시 찾으세요.', next: ['보드 다시 찾기', 'findBoard']},
   'unsupported': {title: '이 매장에서는 아직 결제할 수 없는 주문입니다', detail: '이 매장에서는 아직 구독, 여행 예약, 대여 보드 결제를 받지 않습니다. 빠져나간 돈은 없습니다.'},

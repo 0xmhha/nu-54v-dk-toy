@@ -95,7 +95,7 @@ beforeEach(() => {
   mockState = undefined;
   mockOrder = mockIssued;
   mockWallet = {mode: 'personal', enrollment: {device: 'pinned'}, verified: {network: '8283', address: payer, generation: generation.toString(), boardFingerprint: 'pinned'}};
-  mockStatus.mockReset().mockResolvedValue({account: payer, perPayment: 30_000_000n, daily: 100_000_000n, pinWait: 0, orderOpen: false, leftToday: 95_500_000n});
+  mockStatus.mockReset().mockResolvedValue({account: payer, perPayment: 30_000_000n, daily: 100_000_000n, pinWait: 0, orderOpen: false, leftToday: 95_500_000n, returnAddress: '0x' + 'cd'.repeat(20)});
   mockApprove.mockReset().mockImplementation(async (payment, phone, _request, onBoard) => {
     onBoard();
     return boardSignature(phone, undefined, Buffer.from((payment as {bytes: Uint8Array}).bytes).toString('hex'));
