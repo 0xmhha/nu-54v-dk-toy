@@ -334,7 +334,7 @@ P05의 감시 작업은 `ChangeScheduled`를 읽는다. 관리 쪽 기록(`ledge
 | 다른 사람이 배포한 같은 코드의 TestUSDC3009를 SettlementV2 자산으로 받았다 | 자산의 owner가 `NU54_USDC_OWNER`이고 `NU54_SYSTEM_TOKENS`에 든 토큰이어야 한다. escrow의 달러 토큰은 owner를 배포 전에 확인하고, SettlementV2의 자산과 같아야 한다 |
 | 충전 풀 단계가 운영자의 두 입력(자기 키와 `NU54_CHARGE_DEPOSIT_KEYS`)을 비교해, 같은 틀린 견적 키를 두 곳에 넣으면 통과했다 | 입금 단계가 입금 계약을 체인에서 다시 읽어 `deployments/charge-deposit.json`에 쓴다. 풀 단계는 입금 계약 주소·체인·풀 주소를 이 파일에서 읽고, 키·금고·환율·최소 금액·풀 배포 계정과 nonce·원화 자산이 다르면 멈춘다. 사람이 다시 입력하는 값이 없다 |
 
-`NU54_ALLOW_KEY_SEATS=true`(로컬·시험 실행)는 키 자리를 받고, 자리 확인을 하지 않고, 앞 단계 계약을 생략하게 하고, 배포 계정이 다른 계약의 자리를 갖는 것을 허용한다. 공개 시험망 배포에는 주지 않는다.
+`NU54_ALLOW_KEY_SEATS=true`(로컬·시험 실행)는 키 자리를 받고, 자리 확인을 하지 않고, 앞 단계 계약을 생략하게 하고, 배포 계정이 다른 계약의 자리를 갖는 것을 허용한다. 공개 시험망 배포에는 주지 않는다. 2026-12-01 소유자 결정으로 StableNet 시험망 배포에 한해 이 값을 주고 자리마다 따로 둔 키를 쓴다([시험망 배포 절차서](../../../../products/p06-stablenet-contracts/deployments/stablenet-testnet-runbook.md)). 운영망은 다중 서명이다.
 
 ---
 

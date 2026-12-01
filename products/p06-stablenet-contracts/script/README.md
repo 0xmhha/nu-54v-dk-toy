@@ -58,6 +58,10 @@ keystore 파일과 Keychain 항목을 잃으면 그 계정의 WKRC와 역할을 
 
 ### 배포 순서
 
+StableNet 시험망에서 키 자리로 배포하는 명령, 점검, 확인은 [시험망 배포 절차서](../deployments/stablenet-testnet-runbook.md)에 있다.
+`anvil-rehearsal.sh <작업 폴더>`는 같은 순서를 로컬 Anvil 두 체인에서 `testnet-forge.sh`로 돌리고, `verify-deployment.py`는 배포한
+계약을 기록과 이 checkout의 빌드에 대해 읽기만 하며 확인한다.
+
 1. `DeployTestTokens.s.sol`로 시험 토큰 셋을 배포한다. 로그의 tUSDC, tUSDT, tKRWC 주소를 이후 단계의
    `NU54_SYSTEM_TOKENS`에 쉼표로 넣는다.
 2. `DeploySeatCheck.s.sol`로 `SeatCheck`를 배포하고 주소를 `NU54_SEAT_CHECK`에 둔다.

@@ -2,6 +2,8 @@
 
 체인별 배포 기록을 `<chainId>.json`으로 둔다. 이 폴더의 값이 컨트랙트 주소의 원본이다. `docs/content` 아래 문서는 줄인 주소만 쓰고 여기를 가리킨다.
 
+결제·주문·가스·충전 계약의 시험망 배포 절차, 2026-12-01 Anvil 리허설 결과, 배포 전에 정할 것은 [StableNet 시험망 배포 절차서](stablenet-testnet-runbook.md)에 있다.
+
 충전 계약을 배포하면 `script/DeployCharge.s.sol`의 입금 단계가 입금 계약에서 다시 읽은 값을 `charge-deposit.json`에 쓰고, StableNet의 풀 단계가 그 파일을 읽는다([배포 스크립트](../script/README.md)).
 
 ## StableNet 테스트넷 (8283)
