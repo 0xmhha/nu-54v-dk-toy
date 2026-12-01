@@ -11,6 +11,9 @@ test:
 	python3 -B ../../scripts/test_legal_notices.py
 	node --test ../../scripts/test-jest-isolation.test.cjs
 	node ../../scripts/test-jest.cjs --runInBand
+	# The emulator simulation's own checks: what a run binds and walks, and its stand-in for the phone's requests.
+	python3 -B ../../scripts/test_simulate_user_app_entrance.py
+	node ../../scripts/test-jest.cjs --runInBand --config ../p05-operations-backoffice/test/order-flow/simulator/checks.jest.config.cjs
 
 lint:
 	python3 -B ../../scripts/legal_notices.py --check --app p02-user-app
