@@ -19,6 +19,8 @@ import type {PhoneReplacementCheckpoint, SigningReservation} from './profile.ts'
 import {validateRecovery, type RecoveryContext, type RecoveryTrust} from './recoveryProof.ts';
 import {readOwnerIdleLock, ownerIdleLockOperation, readOwnerLimits, ownerLimitChange, ownerLimitChangeApplied, ownerLimitInitialize, ownerFinalityReconcile, ownerFinalityReplacement, ownerFinalityEnrollment, ownerSetActivate, ownerSetCaps, ownerSetChange, ownerSetOps, readOwnerLimitSet, type OwnerLimits} from './ownerLimitsWire.ts';
 import {accountProofOperation, operatorResetOperation, OWNER_GATT, pinChangeOperation, pinIsLocked, resetNonceOperation, resetOperation, returnOperation, sendOperation, setReturnOperation, ownerBegin, ownerProof, readAccountProof, readOwnerAddress, readSpendingStatus, readStatus, spendingStatusOperation, validateChallenge, type Enrollment, type OwnerStatus, type SpendingStatus} from './ownerWire.ts';
+import {boardDocumentOperation, enrollmentFromDocument, readBoardDocument, readStatusOf} from './ownerWire.ts';
+import {checkOwnerCertificate} from './ownerCertificate.ts';
 import {readSeedAccountAdded, readSeedAccountProof, readSeedAccounts, readSeedChains, seedAccountAdd, seedAccountProofRequest, seedAccountsOperation, seedChainsOperation, type SeedChainCode, type SeedEntry} from './ownerWire.ts';
 import {checkSeedChains, isSeedChain, verifySeedProof, type SeedChainState, type VerifiedSeedAccount} from './seedAccounts.ts';
 
@@ -27,7 +29,8 @@ import type {DappScope} from './dapp/gate.ts';
 import {readRunningFirmware,runningFirmwareRequest,type RunningFirmware} from './firmwareStatusWire.ts';
 import {firmwarePowerRequest,readFirmwareInputPower,type FirmwareInputPower} from './firmwarePowerWire.ts';
 
-type TLSNotice = {out: string; clear: string; epoch: string; peer: string; closed?: boolean};
+/** `leaf`: the board's certificate (DER, base64), which the native side reports only in a session it did not pin. */
+type TLSNotice = {out: string; clear: string; epoch: string; peer: string; leaf?: string; closed?: boolean};
 export type OwnerDisplayBinding = {type:'nu54-owner-display-v1'; operation:number; session:string; request:string; expires:string};
 export type OwnerApprovalProgress = {
   device: string; owner: string; generation: bigint; request: string; expires: bigint;
@@ -144,6 +147,42 @@ export class OwnerSession {
   private answered?: string;
   /** The board this session's links go to. */
   private handle?: string;
+  /** The TLS peer of a session that was not pinned (discover): what the board's document must name. */
+  private seen?: {leaf: Uint8Array; fingerprint: string};
+
+  /**
+   * A session with a board the phone does not know yet (board-held-enrollment.md 3.2 and 6): its TLS is not pinned
+   * and checks no CA, and the phone presents the certificate it signed itself (ownerCertificate.ts). Such a session
+   * asks the board for its status and its document and nothing else (request), then `discover` says whether the
+   * operator vouches for that board; every later session is pinned to it.
+   */
+  static async discovery(ble: NativeBLE, native: NativeTLS): Promise<OwnerSession> {
+    const [certificate, identity] = await Promise.all([native.ownerCertificate(), native.publicIdentity()]);
+    checkOwnerCertificate(certificate, fromBase64(identity));
+    return new OwnerSession(ble, native, {version: 2, device: '', boardSPKI: '', ca: '', certificateChain: [certificate]});
+  }
+
+  /** The session pins no board: it was made by `discovery`. */
+  private get discovering() {
+    return !this.profile.boardSPKI;
+  }
+
+  /**
+   * Opens the unpinned session and checks the board on the other end against its own document: the operator's
+   * signed grant (readBoardDocument). Gives what the phone keeps of that board and the board's status. A board with
+   * another phone as its owner is refused before its document is asked for, unless `replacing` (a lost phone).
+   */
+  async discover(handle: string, authorities: readonly string[], replacing = false): Promise<{enrollment: Enrollment; status: OwnerStatus}> {
+    if (!this.discovering) throw new Error('OWNER_SESSION_STATE');
+    await this.connect(handle);
+    const seen = this.seen;
+    if (!seen) throw new Error('OWNER_TLS_PIN');
+    const status = readStatusOf((await this.invoke(Uint8Array.of(3), ownerTtl, 10)).reply.payload);
+    if (!replacing && status.state === 'active' && status.owner !== (await this.identity()).fingerprint) throw new Error('OWNER_ALREADY_BOUND');
+    const {reply} = await this.invoke(Uint8Array.of(boardDocumentOperation), briefTtl, 10);
+    const document = readBoardDocument(reply.payload, {authorities, peer: seen, status, now: time()});
+    return {enrollment: enrollmentFromDocument(document, status, this.profile.certificateChain[0]), status};
+  }
 
   constructor(private readonly ble: NativeBLE, private readonly native: NativeTLS, private readonly profile: Enrollment,
     /**
@@ -402,7 +441,10 @@ export class OwnerSession {
     }
     if (data.epoch && !this.link) {
       const epoch = fromBase64(data.epoch);
-      if (data.peer !== this.profile.boardSPKI || epoch.length !== 16 || !epoch.some(Boolean)) throw new Error('OWNER_TLS_PIN');
+      const discovering = this.discovering;
+      if ((discovering ? !/^[0-9a-f]{64}$/.test(data.peer) || !data.leaf : data.peer !== this.profile.boardSPKI) ||
+          epoch.length !== 16 || !epoch.some(Boolean)) throw new Error('OWNER_TLS_PIN');
+      if (discovering) this.seen = {leaf: fromBase64(data.leaf!), fingerprint: data.peer};
       this.epoch = epoch.slice();
       this.link = new V2Link('management','owner',epoch,hexToBytes(data.peer),new V2Journal(16));
       const notify = this.ready;
@@ -494,6 +536,9 @@ export class OwnerSession {
     command:V2Request['command'], fixed?:{id:Uint8Array;expires:bigint},
     display?:(binding:OwnerDisplayBinding)=>void, progress?:(active:boolean)=>void) {
     if (!this.link || this.ended || this.pending) throw new Error('OWNER_SESSION_STATE');
+    // A board nobody vouched for yet is asked for its status and its document alone.
+    if (this.discovering && (command !== 'manage' || (payload[0] !== 3 && payload[0] !== boardDocumentOperation) || payload.length !== 1))
+      throw new Error('BOARD_NOT_CHECKED');
     const id = fixed?.id ?? fromBase64(await this.native.randomBytes(16));
     const expires = fixed?.expires ?? time()+BigInt(ttl);
     if (this.ended || this.pending) throw new Error('OWNER_SESSION_STATE');

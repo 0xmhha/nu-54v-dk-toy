@@ -43,6 +43,49 @@ static NSData *spki(SecKeyRef publicKey) {
   [encoded appendData:point];
   return encoded;
 }
+// The owner certificate's fixed parts (ownerCertificateTemplate in src/wallet/ownerCertificate.ts):
+// TBS = head, serial (16), middle, SPKI (91), tail. board-held-enrollment.md 3.3.
+static const uint8_t certificateHead[] = {0x30,0x82,0x01,0x17,0xa0,0x03,0x02,0x01,0x02,0x02,0x10};
+static const uint8_t certificateMiddle[] = {0x30,0x0a,0x06,0x08,0x2a,0x86,0x48,0xce,0x3d,0x04,0x03,0x02,
+  0x30,0x15,0x31,0x13,0x30,0x11,0x06,0x03,0x55,0x04,0x03,0x0c,0x0a,0x4e,0x55,0x35,0x34,0x20,0x6f,0x77,0x6e,0x65,0x72,
+  0x30,0x20,0x17,0x0d,0x32,0x35,0x30,0x31,0x30,0x31,0x30,0x30,0x30,0x30,0x30,0x30,0x5a,
+  0x18,0x0f,0x32,0x30,0x39,0x39,0x31,0x32,0x33,0x31,0x32,0x33,0x35,0x39,0x35,0x39,0x5a,
+  0x30,0x15,0x31,0x13,0x30,0x11,0x06,0x03,0x55,0x04,0x03,0x0c,0x0a,0x4e,0x55,0x35,0x34,0x20,0x6f,0x77,0x6e,0x65,0x72};
+static const uint8_t certificateTail[] = {0xa3,0x47,0x30,0x45,
+  0x30,0x0e,0x06,0x03,0x55,0x1d,0x0f,0x01,0x01,0xff,0x04,0x04,0x03,0x02,0x07,0x80,
+  0x30,0x13,0x06,0x03,0x55,0x1d,0x25,0x04,0x0c,0x30,0x0a,0x06,0x08,0x2b,0x06,0x01,0x05,0x05,0x07,0x03,0x02,
+  0x30,0x1e,0x06,0x03,0x55,0x1d,0x11,0x04,0x17,0x30,0x15,0x86,0x13,0x75,0x72,0x6e,0x3a,0x6e,0x75,0x35,0x34,0x3a,
+  0x72,0x6f,0x6c,0x65,0x3a,0x6f,0x77,0x6e,0x65,0x72};
+static const uint8_t signatureAlgorithm[] = {0x30,0x0a,0x06,0x08,0x2a,0x86,0x48,0xce,0x3d,0x04,0x03,0x02};
+
+/* The owner certificate the phone signs itself: only the key's SPKI and the serial made from it vary, so the key
+ * signs this form and no data from outside. */
+static NSData *ownerCertificate(SecKeyRef key) {
+  id publicKey=CFBridgingRelease(SecKeyCopyPublicKey(key));
+  NSData *identity=spki((__bridge SecKeyRef)publicKey);
+  if (identity.length!=91) return nil;
+  NSMutableData *serial=[[sha(identity) subdataWithRange:NSMakeRange(0,16)] mutableCopy];
+  uint8_t *top=static_cast<uint8_t *>(serial.mutableBytes);
+  top[0]=(uint8_t)((top[0]&0x7f)|0x40);
+  NSMutableData *tbs=[NSMutableData dataWithBytes:certificateHead length:sizeof(certificateHead)];
+  [tbs appendData:serial];
+  [tbs appendBytes:certificateMiddle length:sizeof(certificateMiddle)];
+  [tbs appendData:identity];
+  [tbs appendBytes:certificateTail length:sizeof(certificateTail)];
+  NSData *signature=CFBridgingRelease(SecKeyCreateSignature(key,kSecKeyAlgorithmECDSASignatureMessageX962SHA256,
+      (__bridge CFDataRef)tbs,nullptr));
+  if (signature.length<8 || signature.length>72) return nil;
+  NSUInteger length=tbs.length+sizeof(signatureAlgorithm)+3+signature.length;
+  const uint8_t outer[]={0x30,0x82,(uint8_t)(length>>8),(uint8_t)length};
+  const uint8_t bits[]={0x03,(uint8_t)(signature.length+1),0x00};
+  NSMutableData *certificate=[NSMutableData dataWithBytes:outer length:sizeof(outer)];
+  [certificate appendData:tbs];
+  [certificate appendBytes:signatureAlgorithm length:sizeof(signatureAlgorithm)];
+  [certificate appendBytes:bits length:sizeof(bits)];
+  [certificate appendData:signature];
+  return certificate;
+}
+
 static CFTypeRef retainedOwnerKey() CF_RETURNS_RETAINED {
 #if defined(NU54_OWNER_REGISTRATION_QA)
   if (NU54OwnerRegistrationQA()) return NU54RegistrationTestKey();
@@ -112,6 +155,10 @@ static CFTypeRef retainedOwnerKey() CF_RETURNS_RETAINED {
   nw_connection_t _relay;
   NSMutableData *_beforeRelay;
   NSString *_pin;
+  // A session with a board the phone does not know yet: no CA, no pin; the peer is reported (startTls).
+  BOOL _discovery;
+  NSString *_seenPeer;
+  NSData *_seenLeaf;
   NSData *_epoch;
   NSUInteger _session;
   NSUInteger _relayQueued;
@@ -242,10 +289,19 @@ static const NSUInteger walletProfileLimit = 32768;
     else [self unavailable:reject];
   });
 }
+- (void)ownerCertificate:(RCTPromiseResolveBlock)resolve reject:(RCTPromiseRejectBlock)reject {
+  dispatch_async(_work,^{
+    id key=CFBridgingRelease(retainedOwnerKey());
+    NSData *certificate=key ? ownerCertificate((__bridge SecKeyRef)key) : nil;
+    if (certificate.length) resolve([certificate base64EncodedStringWithOptions:0]);
+    else [self unavailable:reject];
+  });
+}
 - (void)signChallenge:(NSString *)record resolve:(RCTPromiseResolveBlock)resolve reject:(RCTPromiseRejectBlock)reject {
   dispatch_async(_work,^{
     NSData *data=bytes(record);
-    if (!self->_epoch || data.length!=130) { [self unavailable:reject]; return; }
+    // A board the phone has not checked yet gets no registration signature.
+    if (!self->_epoch || self->_discovery || data.length!=130) { [self unavailable:reject]; return; }
     const uint8_t *raw=static_cast<const uint8_t *>(data.bytes);
     if (raw[0]!=1 || raw[1]<1 || raw[1]>5) { [self unavailable:reject]; return; }
     id key=CFBridgingRelease(retainedOwnerKey());
@@ -396,7 +452,8 @@ static const NSUInteger walletProfileLimit = 32768;
 - (NSString *)message:(NSData *)cipher clear:(NSData *)clear error:(BOOL)error {
   NSDictionary *event=@{@"out":[cipher base64EncodedStringWithOptions:0] ?: @"",
     @"clear":[clear base64EncodedStringWithOptions:0] ?: @"",
-    @"epoch":[_epoch base64EncodedStringWithOptions:0] ?: @"", @"peer":_epoch ? _pin : @"",
+    @"epoch":[_epoch base64EncodedStringWithOptions:0] ?: @"", @"peer":_epoch ? (_discovery ? _seenPeer ?: @"" : _pin) : @"",
+    @"leaf":_epoch && _discovery ? [_seenLeaf base64EncodedStringWithOptions:0] ?: @"" : @"",
     @"closed":@(error)};
   return [[NSString alloc] initWithData:[NSJSONSerialization dataWithJSONObject:event options:0 error:nil] encoding:NSUTF8StringEncoding];
 }
@@ -406,6 +463,7 @@ static const NSUInteger walletProfileLimit = 32768;
   if (_relay) nw_connection_cancel(_relay);
   if (_client) nw_connection_cancel(_client);
   _listener=nil; _relay=nil; _client=nil; _epoch=nil; _pin=nil; _beforeRelay=nil;
+  _discovery=NO; _seenPeer=nil; _seenLeaf=nil;
   _relayQueued=0; _clearQueued=0;
 }
 - (void)abort:(NSUInteger)token {
@@ -448,9 +506,12 @@ static const NSUInteger walletProfileLimit = 32768;
          resolve:(RCTPromiseResolveBlock)resolve reject:(RCTPromiseRejectBlock)reject {
   dispatch_async(_work,^{
     [self stop];
-    if (boardSPKI.length!=64 || [boardSPKI rangeOfCharacterFromSet:[[NSCharacterSet characterSetWithCharactersInString:@"0123456789abcdef"] invertedSet]].location!=NSNotFound ||
+    // Empty pin and CA: a board the phone does not know yet (board-held-enrollment.md 3.2). Its certificate is
+    // reported, and the app checks it against the board's grant signed by the enrollment authority.
+    BOOL discovery=boardSPKI.length==0 && caDer.length==0;
+    if ((!discovery && (boardSPKI.length!=64 || [boardSPKI rangeOfCharacterFromSet:[[NSCharacterSet characterSetWithCharactersInString:@"0123456789abcdef"] invertedSet]].location!=NSNotFound)) ||
         clientChain.count<1 || clientChain.count>4) { [self unavailable:reject]; return; }
-    NSData *rootData=bytes(caDer);
+    NSData *rootData=discovery ? nil : bytes(caDer);
     id ca=rootData ? CFBridgingRelease(SecCertificateCreateWithData(nullptr,(__bridge CFDataRef)rootData)) : nil;
     id key=CFBridgingRelease(retainedOwnerKey());
     NSMutableArray *certs=[NSMutableArray array];
@@ -461,11 +522,12 @@ static const NSUInteger walletProfileLimit = 32768;
       [certs addObject:crt];
     }
     id identity=key ? CFBridgingRelease(SecIdentityCreate(nullptr,(__bridge SecCertificateRef)certs[0],(__bridge SecKeyRef)key)) : nil;
-    if (!ca || !identity) { [self unavailable:reject]; return; }
+    if ((!ca && !discovery) || !identity) { [self unavailable:reject]; return; }
     NSArray *additional=[certs subarrayWithRange:NSMakeRange(1,certs.count-1)];
     sec_identity_t signer=sec_identity_create_with_certificates((__bridge SecIdentityRef)identity,(__bridge CFArrayRef)additional);
     if (!signer) { [self unavailable:reject]; return; }
     self->_pin=[boardSPKI copy];
+    self->_discovery=discovery;
     self->_beforeRelay=[NSMutableData new];
     NSUInteger token=self->_session;
     __weak OwnerWallet *weakSelf=self;
@@ -502,6 +564,19 @@ static const NSUInteger walletProfileLimit = 32768;
           id checked=CFBridgingRelease(sec_trust_copy_ref(trust));
           if (!checked) { complete(false); return; }
           SecTrustRef check=(__bridge SecTrustRef)checked;
+          if (discovery) {
+            // No CA and no pin: the leaf and its key are reported and checked by the app against the board's grant.
+            NSArray *chain=CFBridgingRelease(SecTrustCopyCertificateChain(check));
+            id leaf=chain.firstObject;
+            id key=leaf ? CFBridgingRelease(SecCertificateCopyKey((__bridge SecCertificateRef)leaf)) : nil;
+            NSData *encoded=key ? spki((__bridge SecKeyRef)key) : nil;
+            OwnerWallet *owner=weakSelf;
+            if (!owner || token!=owner->_session || !encoded) { complete(false); return; }
+            owner->_seenLeaf=CFBridgingRelease(SecCertificateCopyData((__bridge SecCertificateRef)leaf));
+            owner->_seenPeer=hex(sha(encoded));
+            complete(owner->_seenLeaf.length>0);
+            return;
+          }
           id policy=CFBridgingRelease(SecPolicyCreateSSL(true,nullptr));
           bool okay=SecTrustSetPolicies(check,(__bridge CFTypeRef)policy)==errSecSuccess &&
                     SecTrustSetAnchorCertificates(check,(__bridge CFArrayRef)@[ca])==errSecSuccess &&
