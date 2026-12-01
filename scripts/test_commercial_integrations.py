@@ -385,6 +385,7 @@ def unit_chainview(suite):
         "TestAnvilActualReceiptsAndDivergentFork/explorer-operations",
         "TestAnvilActualReceiptsAndDivergentFork/explorer-boundary",
         "TestAnvilActualReceiptsAndDivergentFork/read-revision",
+        "TestPostgresOrderEscrowCreditedFacts", "TestAnvilOrderEscrowCreditedFacts",
     }, {**suite.env, "P07_CHAINVIEW_TEST_URL": suite.dsn("chainview")})
 
 

@@ -83,7 +83,7 @@ Escrow facts are not in `active_evidence`, so the public, explorer, finance and 
 
 The day of a fact is the time of the block that contains it. An order locked on one day and released on the next is in both days.
 
-Run the local fixture with `sh products/p07-indexer/test/chainview-anvil.sh -run '^TestAnvilOrderEscrowFacts$' -v` and `P07_CHAINVIEW_TEST_URL` set to a disposable database migrated through 019. It covers receipt, dispute, batch claim, cancellation, a lock removed by a reorganization and absence.
+Run the local fixture with `sh products/p07-indexer/test/chainview-anvil.sh -run '^TestAnvilOrderEscrowFacts$' -v` and `P07_CHAINVIEW_TEST_URL` set to a disposable database migrated through 019. It covers receipt, dispute, batch claim, cancellation, a lock removed by a reorganization and absence. `TestAnvilOrderEscrowCreditedFacts` (database migrated through 021) closes a claim and a store cancel with `closeOrCredit` while the store's and the buyer's token accounts refuse transfers, and checks each `credited` fact after its outcome against what the contract holds; the later `withdrawClaimable` is not an order fact. `TestPostgresOrderEscrowCreditedFacts` checks the stored credits, the scoped order and transaction reads, the finance day without them, the column rules, replay comparison and the held stream. The commercial gate requires both.
 
 ## Requested absence proofs
 
