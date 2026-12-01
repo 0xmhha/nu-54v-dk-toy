@@ -81,7 +81,7 @@ export P05_ESCROW_RESOLVER=0x<arbiter> P05_ESCROW_RESOLVER_SIGNER=/opt/nu54/reso
 {"branchId": "<uuid>", "idempotencyKey": "<uuid>", "decisionId": "<uuid>"}
 ```
 
-`TestLoopbackOrderEscrow` runs the whole path on Anvil with the real indexer. It needs a database with the P05 and P07 migrations.
+`TestLoopbackOrderEscrow` runs the whole path on Anvil with the real indexer. It needs a database with the P05 and P07 migrations. Its `RefusedRefundIsCredited` case closes a store cancel with `closeOrCredit` while the buyer's token account refuses transfers: the server books the cancel, logs one `ALERT` for the credited amount and books nothing for the credit, and the buyer later receives it with `withdrawClaimable`.
 
 ```sh
 P05_SETTLEMENT_TEST_DATABASE_URL="host=<socket dir> dbname=nu54_settlement_escrow" \
