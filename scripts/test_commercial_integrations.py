@@ -331,6 +331,7 @@ def unit_settlement(suite):
         "TestLoopbackPayoutApprovalAndFinalizedRotation", "TestLoopbackManagedRentalFinalWithdrawal",
         "TestLoopbackManagedRentalFinalWithdrawal/LegacyCashOutChangedAmount",
         "TestLoopbackReserveWithdrawalsAreWatched", "TestLoopbackOrderEscrow/RefusedRefundIsCredited",
+        "TestLoopbackSharedContractChangesAreWatchedForEachBranch",
     }
     if suite.pilot_output is None:
         settlement_required.update({

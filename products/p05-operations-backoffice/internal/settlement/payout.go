@@ -297,8 +297,10 @@ func rotationArguments(merchant [32]byte, signer, beneficiary common.Address) ([
 	return abi.Arguments{{Type: words}, {Type: address}, {Type: address}}.Pack(merchant, signer, beneficiary)
 }
 
-// watch records every change scheduled on the branch's contract, for its merchant or for the governor seat, that no
-// approved request prepared. cancelUnknown then stops the merchant's ones.
+// watch records every change scheduled on the branch's contract, for a configured branch's merchant or for the
+// governor seat, that no approved request prepared. cancelUnknown then stops the merchants' ones. The cursor belongs to
+// the contract, so the first branch that reads a range records it for every branch whose merchant uses that contract;
+// a branch read later would not see those blocks again.
 func (w *PayoutWorker) watch(ctx context.Context, branch string, profile commerce.Profile) error {
 	final, err := w.Client.HeaderByNumber(ctx, big.NewInt(int64(rpc.FinalizedBlockNumber)))
 	if err != nil || final == nil {
@@ -322,23 +324,30 @@ func (w *PayoutWorker) watch(ctx context.Context, branch string, profile commerc
 	if err != nil {
 		return err
 	}
-	logs, err := contract.FilterChangeScheduled(&bind.FilterOpts{Context: ctx, Start: from, End: &to}, nil, nil,
-		[][32]byte{profile.MerchantID, {}})
+	logs, err := contract.FilterChangeScheduled(&bind.FilterOpts{Context: ctx, Start: from, End: &to}, nil, nil, nil)
 	if err != nil {
 		return err
 	}
 	defer logs.Close()
 	for logs.Next() {
 		event := logs.Event
+		owner := branch // the governor seat's changes stay with the branch that reads them, as before
+		if event.Subject != ([32]byte{}) {
+			mapped := w.branchOf(profile.Contract, event.Subject)
+			if mapped == nil {
+				continue // a merchant no configured branch uses
+			}
+			owner = *mapped
+		}
 		var fresh bool
-		if err := w.Store.db.QueryRow(ctx, "SELECT ledger.note_unknown_payout_change($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)", branch,
+		if err := w.Store.db.QueryRow(ctx, "SELECT ledger.note_unknown_payout_change($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)", owner,
 			profile.Contract.Bytes(), event.ChangeId[:], event.Kind[:], event.Subject[:], event.Arguments, event.Raw.TxHash.Bytes(),
 			time.Unix(int64(event.ReadyAt), 0), time.Unix(int64(event.LapsesAt), 0), rotationKind[:]).Scan(&fresh); err != nil {
 			return err
 		}
 		if fresh {
 			log.Printf("ALERT: change %x scheduled on %s for branch %s without an approved request; it takes effect at %s unless cancelled",
-				event.ChangeId, profile.Contract.Hex(), branch, time.Unix(int64(event.ReadyAt), 0).UTC().Format(time.RFC3339))
+				event.ChangeId, profile.Contract.Hex(), owner, time.Unix(int64(event.ReadyAt), 0).UTC().Format(time.RFC3339))
 		}
 	}
 	if err := logs.Error(); err != nil {
