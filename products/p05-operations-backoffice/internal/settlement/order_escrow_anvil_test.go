@@ -1979,21 +1979,8 @@ func TestLoopbackOrderEscrow(t *testing.T) {
 		}
 	})
 
-	t.Run("ReturnUsedLongAgo", func(t *testing.T) {
-		if oldReturn == nil {
-			t.Skip("needs OwnBoardPaysAndReturns")
-		}
-		oldReturn(t)
-	})
-
-	t.Run("RentedPayerQuoteRefused", func(t *testing.T) {
-		fixtureExec(t, db, "UPDATE ledger.payer_enrollment SET payer_role=2 WHERE branch_id=$1 AND actor_id=$2", base.Branch, actors[stranger])
-		order, claim := reserve(stranger)
-		opened := call(terminal, newPilotCommand(t, db, order.Branch, order.Sale, "order.status", map[string]string{}, false), nil).Order
-		refused(terminal, newPilotCommand(t, db, order.Branch, order.Sale, "quote.issue", map[string]string{
-			"claimDigest": claim, "orderRevision": strconv.FormatInt(opened.Revision, 10)}, true), nil, 400, service.Capability)
-	})
-
+	// It runs before ReturnUsedLongAgo: that case mines 20,010 blocks at once, and the indexer reads at most 32 blocks a
+	// poll, so a case after it would wait on that backlog instead of on its own transaction.
 	// The buyer's token account refuses transfers, so the store's cancel can only close the order through
 	// closeOrCredit, which someone else sends. The server books the cancel as the outcome, raises an alert for the
 	// credit, and the money waits in the contract until the buyer takes it.
@@ -2081,10 +2068,26 @@ func TestLoopbackOrderEscrow(t *testing.T) {
 		}
 		before := balance(payer)
 		send(escrow.token.SetRefusalMode(board, false))
+		send(escrow.token.SetTrustOptOut(board, target.Contract, false))
 		send(escrow.contract.WithdrawClaimable(outside, payer))
 		if got := new(big.Int).Sub(balance(payer), before); got.Cmp(amount) != 0 {
 			t.Fatalf("the buyer received %v of the credit", got)
 		}
+	})
+
+	t.Run("ReturnUsedLongAgo", func(t *testing.T) {
+		if oldReturn == nil {
+			t.Skip("needs OwnBoardPaysAndReturns")
+		}
+		oldReturn(t)
+	})
+
+	t.Run("RentedPayerQuoteRefused", func(t *testing.T) {
+		fixtureExec(t, db, "UPDATE ledger.payer_enrollment SET payer_role=2 WHERE branch_id=$1 AND actor_id=$2", base.Branch, actors[stranger])
+		order, claim := reserve(stranger)
+		opened := call(terminal, newPilotCommand(t, db, order.Branch, order.Sale, "order.status", map[string]string{}, false), nil).Order
+		refused(terminal, newPilotCommand(t, db, order.Branch, order.Sale, "quote.issue", map[string]string{
+			"claimDigest": claim, "orderRevision": strconv.FormatInt(opened.Revision, 10)}, true), nil, 400, service.Capability)
 	})
 }
 
