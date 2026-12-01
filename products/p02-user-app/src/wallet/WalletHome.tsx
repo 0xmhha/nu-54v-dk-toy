@@ -2000,7 +2000,7 @@ export function WalletHome({rental, orders, permission, honorExistingRental, onP
             '보드 ID 끝 6자리가 보드 라벨과 같은지 보고, 보드에서 SW1을 누른 뒤 PIN을 두 번 입력하세요.'].map((step, index) =>
             <Text key={step} style={styles.body}>{`${index + 1}. ${t(step)}`}</Text>)}
         </Card> : <>
-        {!stored.verified && <Text style={styles.body}>{language === 'ko' ? '입력할 것은 없습니다. 보드의 SW4를 길게 누른 뒤 아래에서 보드를 찾으세요. 앱이 운영자가 발급한 보드인지 스스로 확인합니다. 이 보드에는 화면이 없습니다. 보드 버튼으로 승인하고 PIN을 입력합니다.' : 'There is nothing to type. Hold SW4 on the board, then find it below. The app itself checks that the operator issued the board. The board has no screen. Approve and enter the PIN with the board buttons.'}</Text>}
+        {!stored.verified && <Text style={styles.body}>{language === 'ko' ? '입력할 것은 없습니다. 앱이 운영자 서명으로 보드를 스스로 확인하므로 독립 설치 기록의 값을 옮겨 적지 않습니다. 보드의 SW4를 길게 누른 뒤 아래에서 보드를 찾으세요. 이 보드에는 화면이 없습니다. 보드 버튼으로 승인하고 PIN을 입력합니다.' : 'There is nothing to type. The app itself checks the board by the operator signature, so no values are copied from the independent installation records. Hold SW4 on the board, then find it below. The board has no screen. Approve and enter the PIN with the board buttons.'}</Text>}
         </>)}
         <Action title={t('휴대전화의 등록 공개키 보기')} variant="row" disabled={!native || busy} run={() => work(async () => {
           if (!native) throw new Error('SECURE_IDENTITY_REQUIRED');
