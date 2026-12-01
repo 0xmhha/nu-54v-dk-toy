@@ -28,7 +28,8 @@ import (
 // for the operators, who send them from the multisig, and it confirms each by reading the chain.
 //
 // It also watches the contract. A change scheduled for its merchant that no approved request prepared is cancelled
-// with the merchant's current signer before it can take effect.
+// with the merchant's current signer before it can take effect. A refund reserve withdrawal is only recorded and
+// alerted (payout_reserve.go); a person decides whether the governor cancels it.
 type PayoutWorker struct {
 	Store  *Store
 	Client *ethclient.Client
@@ -76,6 +77,9 @@ func (w *PayoutWorker) Step(ctx context.Context) (bool, error) {
 		}
 		digest := profile.Digest()
 		if err := w.watch(ctx, branch, profile); err != nil {
+			return false, err
+		}
+		if err := w.followReserves(ctx, profile.Contract); err != nil {
 			return false, err
 		}
 		if moved, err := w.cancelUnknown(ctx, branch, profile); err != nil || moved {
@@ -338,6 +342,10 @@ func (w *PayoutWorker) watch(ctx context.Context, branch string, profile commerc
 		}
 	}
 	if err := logs.Error(); err != nil {
+		return err
+	}
+	// Refund reserve withdrawals of any merchant on the contract, over the same blocks.
+	if err := w.watchReserves(ctx, profile.Contract, from, to); err != nil {
 		return err
 	}
 	_, err = w.Store.db.Exec(ctx, "SELECT ledger.advance_payout_watch($1,$2)", profile.Contract.Bytes(), final.Number.Int64()+1)

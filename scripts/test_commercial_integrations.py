@@ -330,6 +330,7 @@ def unit_settlement(suite):
         "TestPostgresOperatorAccessRequiresTwoIdentities", "TestPostgresLegacyCashoutDispatchFence",
         "TestLoopbackPayoutApprovalAndFinalizedRotation", "TestLoopbackManagedRentalFinalWithdrawal",
         "TestLoopbackManagedRentalFinalWithdrawal/LegacyCashOutChangedAmount",
+        "TestLoopbackReserveWithdrawalsAreWatched",
     }
     if suite.pilot_output is None:
         settlement_required.update({

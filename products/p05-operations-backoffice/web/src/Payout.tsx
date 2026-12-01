@@ -30,7 +30,70 @@ type PayoutState = {
   txHash?: string;
   phase?: "review" | "frozen" | "signed" | "active" | "held";
   onChain?: { schedule?: GovernorCall; cutover?: GovernorCall };
+  reserveWithdrawals?: ReserveWithdrawal[];
 };
+/** A refund reserve withdrawal the server saw on the contract. It never cancels one by itself. */
+type ReserveWithdrawal = {
+  contract: string;
+  merchantId: string;
+  recipient: string;
+  amount: string;
+  readyAt: string;
+  lapsesAt: string;
+  state: "waiting" | "due" | "ready" | "withdrawn" | "cancelled" | "replaced" | "lapsed" | "gone";
+  txHash: string;
+  seenAt: string;
+  note?: string;
+  cancel?: GovernorCall;
+};
+const reserveStates: Record<ReserveWithdrawal["state"], string> = {
+  waiting: "대기 중",
+  due: "하루 안에 인출 가능",
+  ready: "지금 누구나 인출 가능",
+  withdrawn: "인출됨",
+  cancelled: "취소됨",
+  replaced: "새 요청으로 대체됨",
+  lapsed: "기한 지나 소멸",
+  gone: "체인에서 사라짐",
+};
+
+function ReserveWithdrawalsView({ items }: { items: ReserveWithdrawal[] }) {
+  return (
+    <section aria-label="환불 적립금 인출 요청">
+      <h2>환불 적립금 인출 요청</h2>
+      <p>
+        수령 주소가 요청한 인출은 7일 뒤부터 3일 동안 누구나 보낼 수 있습니다. 서버는 알리기만 하고 취소하지
+        않습니다. 예상하지 않은 요청이면 사람이 아래 취소 거래를 관리 다중 서명에서 보냅니다.
+      </p>
+      {items.map((item) => (
+        <article key={item.txHash}>
+          <h3>
+            {item.amount} 단위 · {reserveStates[item.state]}
+          </h3>
+          <dl>
+            <dt>받는 주소</dt>
+            <dd>{item.recipient}</dd>
+            <dt>가맹점 id</dt>
+            <dd>{item.merchantId}</dd>
+            <dt>인출 가능 시각</dt>
+            <dd>{new Date(item.readyAt).toLocaleString("ko-KR")}</dd>
+            <dt>기한</dt>
+            <dd>{new Date(item.lapsesAt).toLocaleString("ko-KR")}</dd>
+            <dt>요청 거래</dt>
+            <dd>{item.txHash}</dd>
+            {item.note && (
+              <>
+                <dt>기록</dt>
+                <dd>{item.note}</dd>
+              </>
+            )}
+          </dl>
+          {item.cancel && <GovernorCallView title="관리 다중 서명이 보낼 인출 취소 거래" call={item.cancel} />}
+        </article>
+      ))}
+    </section>
+  );
+}
 /** A transaction the server prepared for a person to send from the governor multisig. */
 type GovernorCall = {
   to: string;
@@ -350,6 +413,9 @@ export function Payout({ initialBranch }: { initialBranch: string }) {
               </section>
             )}
           </section>
+          {state?.reserveWithdrawals && state.reserveWithdrawals.length > 0 && (
+            <ReserveWithdrawalsView items={state.reserveWithdrawals} />
+          )}
           {(!state?.requestKey || state.phase === "active") && (
             <section>
               <h2>다음 지급 주소 제안</h2>
