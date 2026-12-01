@@ -35,6 +35,8 @@ make run          # react-native run-android
 
 ### 폰에서 결제해 보기 (보드 없이)
 
+> **이 절은 기존 대여 결제(v1) 경로다.** 지금 앱은 시작하면 매장 화면(`src/kiosk/MerchantScreen.tsx`)을 연다. 아래 순서는 Android에서 매장 등록 화면의 **기존 대여 결제** 버튼으로 여는 이전 결제 화면(`src/App.tsx`의 `Kiosk`)을 쓴다. 가맹점 attestation, TimeAnchor, 키오스크의 직접 제출이 이 경로에만 있다. 상용 설치가 켜진 보드는 이 경로의 요청을 처리하지 않는다(`products/p01-device-firmware/app/src/pay_link.c`의 `handle_body`). 지금의 결제는 휴대전화가 보드 서명을 키오스크로 보내고 P05가 주문 escrow 잠금을 제출하는 주문 흐름이다([결제용 하드월렛 설계](../../docs/content/commercial/architecture/spending-wallet.md)). 그 흐름은 보드·휴대전화·실제 체인 없이 저장소 루트에서 `python3 scripts/test_order_flow.py`로 돌려 본다([설명](../../scripts/integration-workspace.md)).
+
 보드 대신 Mac을 BLE 기기로 쓴다([`packages/device-sim`](../../packages/device-sim/README.md)의 `serve-ble`). 폰은 USB 디버깅을 켜고 연결한다.
 
 ```bash
