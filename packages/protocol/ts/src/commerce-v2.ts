@@ -5,6 +5,7 @@ import { validTerminalDevice, validTerminalDeviceValue, type TerminalDevice, typ
 import { networkListLimit } from "./network-list.ts";
 import {readShopIdentity, type ShopIdentity} from "./shop-identity.ts";
 import { validRentalReviewChallenge, type PrivatePresentation, type RentalReviewChallenge } from "./private-presentation.ts";
+import { validTouristTaxDeclaration, type TouristTaxDeclaration } from "./commerce-tax.ts";
 import { sha256 } from "@noble/hashes/sha256";
 import { fromBase64, toBase64 } from "./base64.ts";
 import { bytesToHex, hexToBytes, utf8Encode } from "./bytes.ts";
@@ -298,6 +299,119 @@ export type CommerceOrderPayment = {
   pickupReadyAt?: string;
   pickupStage?: "preparing" | "ready" | "collected" | "unfulfillable";
 };
+export type TaxBreakdownJSON = {
+  saleId?: string;
+  instantRefundApplied: boolean;
+  taxFreeShopCode?: string;
+  grossTotal: string;
+  eligibleGross: string;
+  supplyAmount: string;
+  vatAmount: string;
+  feeAmount: string;
+  taxRefundDeduction: string;
+  netPayable: string;
+  countryCode?: string;
+  passportDigest?: string;
+  auditStatus?: string;
+};
+
+export type CommerceReserveOptions = {
+  touristTaxRefund?: TouristTaxDeclaration;
+};
+
+export type CommerceReserveReply = {
+  resultRef: string;
+  taxBreakdown?: TaxBreakdownJSON;
+};
+
+const taxBreakdownKeys = new Set([
+  "saleId",
+  "instantRefundApplied",
+  "taxFreeShopCode",
+  "grossTotal",
+  "eligibleGross",
+  "supplyAmount",
+  "vatAmount",
+  "feeAmount",
+  "taxRefundDeduction",
+  "netPayable",
+  "countryCode",
+  "passportDigest",
+  "auditStatus",
+]);
+const nonNegativeUnits = /^(0|[1-9][0-9]{0,77})$/;
+const uuidLower = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/;
+const taxFreeShopCodePattern = /^[0-9A-Za-z-]{4,40}$/;
+const isoCountryCodePattern = /^[A-Z]{2}$/;
+const passportDigestPattern = /^0x[0-9a-f]{64}$/;
+const auditStatusPattern = /^[a-z0-9_-]{1,32}$/;
+
+/** Strictly validates and normalizes a wire-JSON instant tax-free breakdown from P05 commerce replies. */
+export function readTaxBreakdownJSON(value: unknown): TaxBreakdownJSON | undefined {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return undefined;
+  const raw = value as Record<string, unknown>;
+  if (Object.keys(raw).some((key) => !taxBreakdownKeys.has(key))) return undefined;
+  if (typeof raw.instantRefundApplied !== "boolean") return undefined;
+  if (
+    typeof raw.grossTotal !== "string" || !nonNegativeUnits.test(raw.grossTotal) ||
+    typeof raw.eligibleGross !== "string" || !nonNegativeUnits.test(raw.eligibleGross) ||
+    typeof raw.supplyAmount !== "string" || !nonNegativeUnits.test(raw.supplyAmount) ||
+    typeof raw.vatAmount !== "string" || !nonNegativeUnits.test(raw.vatAmount) ||
+    typeof raw.feeAmount !== "string" || !nonNegativeUnits.test(raw.feeAmount) ||
+    typeof raw.taxRefundDeduction !== "string" || !nonNegativeUnits.test(raw.taxRefundDeduction) ||
+    typeof raw.netPayable !== "string" || !nonNegativeUnits.test(raw.netPayable)
+  ) {
+    return undefined;
+  }
+  const gross = BigInt(raw.grossTotal);
+  const eligible = BigInt(raw.eligibleGross);
+  const supply = BigInt(raw.supplyAmount);
+  const vat = BigInt(raw.vatAmount);
+  const deduction = BigInt(raw.taxRefundDeduction);
+  const net = BigInt(raw.netPayable);
+  if (
+    eligible > gross ||
+    supply + vat !== gross ||
+    deduction > gross ||
+    gross - deduction !== net ||
+    raw.instantRefundApplied !== (deduction > 0n)
+  ) {
+    return undefined;
+  }
+  if (raw.saleId !== undefined && (typeof raw.saleId !== "string" || !uuidLower.test(raw.saleId))) return undefined;
+  if (raw.taxFreeShopCode !== undefined && (typeof raw.taxFreeShopCode !== "string" || !taxFreeShopCodePattern.test(raw.taxFreeShopCode))) {
+    return undefined;
+  }
+  if (raw.countryCode !== undefined && (typeof raw.countryCode !== "string" || !isoCountryCodePattern.test(raw.countryCode))) {
+    return undefined;
+  }
+  if (raw.passportDigest !== undefined && (typeof raw.passportDigest !== "string" || !passportDigestPattern.test(raw.passportDigest))) {
+    return undefined;
+  }
+  if (raw.auditStatus !== undefined && (typeof raw.auditStatus !== "string" || !auditStatusPattern.test(raw.auditStatus))) {
+    return undefined;
+  }
+  return {
+    ...(raw.saleId !== undefined ? { saleId: raw.saleId } : {}),
+    instantRefundApplied: raw.instantRefundApplied,
+    ...(raw.taxFreeShopCode !== undefined ? { taxFreeShopCode: raw.taxFreeShopCode } : {}),
+    grossTotal: raw.grossTotal,
+    eligibleGross: raw.eligibleGross,
+    supplyAmount: raw.supplyAmount,
+    vatAmount: raw.vatAmount,
+    feeAmount: raw.feeAmount,
+    taxRefundDeduction: raw.taxRefundDeduction,
+    netPayable: raw.netPayable,
+    ...(raw.countryCode !== undefined ? { countryCode: raw.countryCode } : {}),
+    ...(raw.passportDigest !== undefined ? { passportDigest: raw.passportDigest } : {}),
+    ...(raw.auditStatus !== undefined ? { auditStatus: raw.auditStatus } : {}),
+  };
+}
+
+export function validTaxBreakdownJSON(value: unknown): value is TaxBreakdownJSON {
+  return readTaxBreakdownJSON(value) !== undefined;
+}
+
 export type CommerceOrder = {
   id: string;
   revision: number;
@@ -314,6 +428,8 @@ export type CommerceOrder = {
   payment?: CommerceOrderPayment;
   /** Present only for an order paid through OrderEscrow. */
   escrow?: OrderEscrowStatus;
+  /** Present when the server persisted an instant tax-free breakdown for this order. */
+  taxBreakdown?: TaxBreakdownJSON;
   cafeReview?: { branchLabel: string; payerBound: boolean };
   menuCheckout?: {
     branchLabel: string;
@@ -338,6 +454,7 @@ export type CommerceQuote = {
   quoteDigest: string;
   expiresAt: number;
   presentation?: PrivatePresentation;
+  taxBreakdown?: TaxBreakdownJSON;
 };
 export type StaffPermission = "pickup" | "terminal_settings" | "refund_console" | "print_receipts";
 export type StaffAccess = {
@@ -595,6 +712,7 @@ type Response = ServiceReplyV2 & {
   subscriptions?: SubscriptionRecord[];
   invoices?: SubscriptionInvoice[];
   quote?: CommerceQuote;
+  taxBreakdown?: unknown;
 };
 export type CommerceProfile = Pick<
   ServiceScopeV2,
@@ -887,6 +1005,7 @@ export class CommerceClient {
     extra?: {
       idempotencyKey: string;
       cart?: CommerceCart;
+      touristTaxRefund?: TouristTaxDeclaration;
       approvalSignature?: string;
       rentalReview?: RentalReviewChallenge;
       terminalValue?: string;
@@ -918,6 +1037,7 @@ export class CommerceClient {
       JSON.stringify({
         command: request,
         cart: extra?.cart,
+        touristTaxRefund: extra?.touristTaxRefund,
         approvalSignature: extra?.approvalSignature,
         rentalReview: extra?.rentalReview,
         terminalValue: extra?.terminalValue,
@@ -1233,7 +1353,15 @@ export class CommerceClient {
     return this.readPublishedCatalog(true);
   }
 
-  async reserve(cart: CommerceCart, asset: string, idempotencyKey: string) {
+  async reserveWithTax(
+    cart: CommerceCart,
+    asset: string,
+    idempotencyKey: string,
+    touristTaxRefund?: TouristTaxDeclaration
+  ): Promise<CommerceReserveReply> {
+    if (touristTaxRefund !== undefined && !validTouristTaxDeclaration(touristTaxRefund)) {
+      throw new Error("BAD_REQUEST");
+    }
     const canonical = encodeCommerceCart(cart);
     const sorted = JSON.parse(canonical) as CommerceCart;
     const quantity = sorted.items.reduce((sum, line) => sum + line.quantity, 0);
@@ -1245,9 +1373,29 @@ export class CommerceClient {
         quantity: String(quantity),
         intentDigest: bytesToHex(sha256(utf8Encode(canonical)), false),
       },
-      { idempotencyKey, cart: sorted }
+      { idempotencyKey, cart: sorted, touristTaxRefund }
     );
-    return reply.resultRef!;
+    let taxBreakdown: TaxBreakdownJSON | undefined;
+    if (reply.taxBreakdown !== undefined) {
+      taxBreakdown = readTaxBreakdownJSON(reply.taxBreakdown);
+      if (!taxBreakdown || (taxBreakdown.saleId !== undefined && taxBreakdown.saleId !== reply.resultRef)) {
+        throw new Error("BAD_RESPONSE");
+      }
+    }
+    return {
+      resultRef: reply.resultRef!,
+      ...(taxBreakdown ? { taxBreakdown } : {}),
+    };
+  }
+
+  async reserve(
+    cart: CommerceCart,
+    asset: string,
+    idempotencyKey: string,
+    options?: CommerceReserveOptions
+  ): Promise<string> {
+    const reply = await this.reserveWithTax(cart, asset, idempotencyKey, options?.touristTaxRefund);
+    return reply.resultRef;
   }
 
   async cancelPublicOrder(sessionRef: string, reserveKey: string) {
@@ -1335,6 +1483,13 @@ export class CommerceClient {
         : order.quoteDigest !== undefined || order.orderKey !== undefined)
     )
       throw new Error("BAD_RESPONSE");
+    if (order.taxBreakdown !== undefined) {
+      const taxBreakdown = readTaxBreakdownJSON(order.taxBreakdown);
+      if (!taxBreakdown || (taxBreakdown.saleId !== undefined && taxBreakdown.saleId !== id)) {
+        throw new Error("BAD_RESPONSE");
+      }
+      return { ...order, taxBreakdown };
+    }
     return order;
   }
 
@@ -1480,6 +1635,13 @@ export class CommerceClient {
       ) !== quote.quoteDigest
     ) {
       throw new Error("BAD_RESPONSE");
+    }
+    if (quote.taxBreakdown !== undefined) {
+      const taxBreakdown = readTaxBreakdownJSON(quote.taxBreakdown);
+      if (!taxBreakdown || (taxBreakdown.saleId !== undefined && taxBreakdown.saleId !== id)) {
+        throw new Error("BAD_RESPONSE");
+      }
+      return { ...quote, taxBreakdown };
     }
     return quote;
   }

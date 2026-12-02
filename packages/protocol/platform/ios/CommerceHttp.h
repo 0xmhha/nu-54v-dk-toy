@@ -142,6 +142,7 @@ static BOOL anchoredServer(SecTrustRef trust, NSString *host, id ca, NSArray<NSS
 @property RCTPromiseResolveBlock resolve;
 @property RCTPromiseRejectBlock reject;
 @property BOOL reportsOffline;
+@property BOOL allowNotFound;
 @property BOOL observedResponse;
 @property BOOL observedChallenge;
 @end
@@ -175,7 +176,7 @@ static BOOL anchoredServer(SecTrustRef trust, NSString *host, id ca, NSArray<NSS
  completionHandler:(void (^)(NSURLSessionResponseDisposition))complete {
   self.observedResponse=YES;
   NSInteger code=[(NSHTTPURLResponse *)response statusCode];
-  complete((code==200 || code==400 || code==409 || code==503) ? NSURLSessionResponseAllow : NSURLSessionResponseCancel);
+  complete((code==200 || code==400 || code==409 || code==503 || (self.allowNotFound && code==404)) ? NSURLSessionResponseAllow : NSURLSessionResponseCancel);
 }
 - (void)URLSession:(NSURLSession *)session dataTask:(NSURLSessionDataTask *)task didReceiveData:(NSData *)data {
   if (self.buffer.length+data.length>32768) [task cancel]; else [self.buffer appendData:data];
@@ -547,9 +548,20 @@ RCT_EXPORT_MODULE(CommerceHttp)
 
 - (void)exchangeTravel:(NSString *)method path:(NSString *)path envelope:(NSString *)envelope
     resolve:(RCTPromiseResolveBlock)resolve reject:(RCTPromiseRejectBlock)reject {
-  NSRange match=[path rangeOfString:@"^/(consents|records(/[a-f0-9-]{36})?|visits|reviews|transcriptions|erasure(/[a-f0-9-]{36})?|itineraries/(preview|apply|generate|[a-f0-9-]{36}))\\z"
-       options:NSRegularExpressionSearch];
-  if (match.location==NSNotFound || ![@[@"GET",@"POST"] containsObject:method]) {
+  BOOL legacy=[@[@"GET",@"POST"] containsObject:method] &&
+      [path rangeOfString:@"^/(consents|records(/[a-f0-9-]{36})?|visits|reviews|transcriptions|erasure(/[a-f0-9-]{36})?|itineraries/(preview|apply|generate|[a-f0-9-]{36}))\\z"
+           options:NSRegularExpressionSearch].location!=NSNotFound;
+  BOOL v3=NO;
+  if ([method isEqual:@"GET"]) {
+    v3=[path rangeOfString:@"^/(profile|concierge/sessions/[0-9a-f-]{36}|memories|recap)\\z"
+         options:NSRegularExpressionSearch].location!=NSNotFound;
+  } else if ([method isEqual:@"PUT"]) {
+    v3=[path isEqual:@"/profile"];
+  } else if ([method isEqual:@"POST"]) {
+    v3=[path rangeOfString:@"^/(recommendations/hybrid|places/nearby|concierge/(sessions|messages|escalate)|memories|recap/generate)\\z"
+         options:NSRegularExpressionSearch].location!=NSNotFound;
+  }
+  if (!legacy && !v3) {
     [self unavailable:reject]; return;
   }
   [self exchangeAt:@"travel" method:method path:path envelope:envelope limit:1400000 profileDigest:nil resolve:resolve reject:reject];
@@ -564,20 +576,22 @@ RCT_EXPORT_MODULE(CommerceHttp)
       [self unavailable:reject]; return;
     }
     C3Enrollment *profile=enrollment(raw,slot);
-    BOOL post=[method isEqual:@"POST"];
-    if (!profile || (post ? (body.length<2 || body.length>limit) : body.length!=0)) { [self unavailable:reject]; return; }
+    BOOL hasBody=[method isEqual:@"POST"] || [method isEqual:@"PUT"];
+    if (!profile || (hasBody ? (body.length<2 || body.length>limit) : (![method isEqual:@"GET"] || body.length!=0))) { [self unavailable:reject]; return; }
     NSURLSessionConfiguration *config=NSURLSessionConfiguration.ephemeralSessionConfiguration;
     config.TLSMinimumSupportedProtocolVersion=tls_protocol_version_TLSv13;
     config.TLSMaximumSupportedProtocolVersion=tls_protocol_version_TLSv13;
     // No proxy of the system or of a network profile carries the request, as on Android (Proxy.NO_PROXY).
     config.connectionProxyDictionary=@{};
-    config.timeoutIntervalForResource=[path isEqual:@"/itineraries/generate"] ? 70 : 8;
+    BOOL longRead=[@[@"/itineraries/generate",@"/recommendations/hybrid",@"/concierge/messages",@"/recap/generate"] containsObject:path];
+    config.timeoutIntervalForResource=longRead ? 70 : 8;
     config.timeoutIntervalForRequest=config.timeoutIntervalForResource;
     config.HTTPShouldSetCookies=NO;
     config.URLCredentialStorage=nil;
     C3Exchange *delegate=[C3Exchange new];
+    delegate.allowNotFound=[slot isEqual:@"travel"];
     delegate.reportsOffline=digest && [slot isEqual:@"terminal"];
-    if (digest && [slot isEqual:@"customer"] && post && !path.length) {
+    if (digest && [slot isEqual:@"customer"] && [method isEqual:@"POST"] && !path.length) {
       id wire=[NSJSONSerialization JSONObjectWithData:body options:0 error:nullptr];
       id command=[wire isKindOfClass:NSDictionary.class] ? wire[@"command"] : nil;
       delegate.reportsOffline=[command isKindOfClass:NSDictionary.class] &&
@@ -590,7 +604,7 @@ RCT_EXPORT_MODULE(CommerceHttp)
       : [NSURL URLWithString:[profile.url.absoluteString stringByAppendingString:path]];
     NSMutableURLRequest *request=[NSMutableURLRequest requestWithURL:url];
     request.HTTPMethod=method;
-    if (post) request.HTTPBody=body;
+    if (hasBody) request.HTTPBody=body;
     [request setValue:@"application/json" forHTTPHeaderField:@"Content-Type"];
     [request setValue:@"no-store" forHTTPHeaderField:@"Cache-Control"];
     [[session dataTaskWithRequest:request] resume];
