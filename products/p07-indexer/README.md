@@ -54,12 +54,14 @@ P07_CHAINVIEW_PROFILES=products/p06-stablenet-contracts/deployments/consumers/82
 make -C products/p07-indexer test-chainview-testnet    # 읽기 전용 확인, make test에 들어 있지 않다
 ```
 
-2026-12-02 공개 RPC(`https://api.test.stablenet.network/`)로 확인한 결과, `chainview`는 이 노드에서 시작하지 못한다. 시작할 때마다 배포 블록을 고정해 확인하는데, 이 노드가 그 확인의 두 조건을 모두 채우지 못한다.
+2026-12-02 공개 RPC(`https://api.test.stablenet.network/`, `Gstable/v1.1.0-stable-71e3f820`)에서 `chainview`는 세 프로필 모두 고정 시작을 통과한다. 시작할 때마다 배포 블록을 고정해 확인하는데, 이 노드에서 처음에 막혔던 두 조건은 다음과 같이 처리한다.
 
-- **블록 해시가 다르다.** 노드가 알려 주는 블록 해시(예: 26466644 블록 `0x4eedda…cf21`)와 go-ethereum이 그 헤더로 계산한 해시(`0xc0a712…5a77`)가 다르다. StableNet(WBFT) 헤더의 해시 규칙이 go-ethereum과 다르기 때문으로 보이나 원인은 확인 안 됨이다. `chainview`는 계산한 해시로 시작 블록을 비교하고 블록을 해시로 다시 읽으므로 이 체인을 고정할 수 없다. P05가 배포 승인(`P05_SETTLEMENT_DEPLOYMENT_*`)을 쓸 때도 같은 비교를 한다.
-- **배포 블록의 상태가 없다.** 이 노드는 약 1,000블록 전까지의 상태만 답하고 5,000블록 전은 `missing trie node`로 거절했다. `chainview`는 시작할 때마다 배포 블록의 코드와 토큰 decimals를 읽으므로 그 상태를 가진 노드(archive)가 필요하다.
+- **블록 해시는 StableNet 규칙으로 계산한다.** go-stablenet은 난이도가 1(WBFT)이고 extra-data가 WBFT extra로 읽히는 헤더의 해시를 계산할 때 round를 0으로, prepared seal과 committed seal을 비운 사본을 해시한다(go-stablenet v1.1.0 `core/types/block.go` `Header.Hash`, `core/types/istanbul.go` `WBFTFilteredHeaderWithRound`). 그래서 26466644 블록은 노드가 `0x4eedda…cf21`, go-ethereum이 `0xc0a712…5a77`로 계산했다. `packages/protocol/go/headerhash`가 같은 규칙으로 계산하고, `chainview`, `pkg/finality`, P05의 배포 승인 확인(`P05_SETTLEMENT_DEPLOYMENT_*`)이 이 값을 쓴다. 다른 헤더(Ethereum, Base, Anvil)는 go-ethereum과 같은 해시가 나온다. 해시에서 빠지는 것은 round와 두 seal뿐이고 상태·거래·영수증 루트, 부모 해시, 직전 블록 seal, 에포크 정보는 그대로 해시에 들어간다.
+- **배포 블록의 상태가 없으면 생성 거래와 최종 블록으로 확인한다.** 이 노드는 약 1,000블록 전까지의 상태만 답하고 그 전은 `missing trie node … is not available`로 거절한다. 그 오류일 때만 `pkg/deployment.StateAnchor`가 (1) 고정 블록의 성공한 생성 거래(보낸 계정과 nonce로 계약 주소가 나오고, 거래·영수증 루트가 헤더와 맞는 것)를 확인하고, (2) 코드 해시와 토큰 decimals를 현재 최종(finalized) 블록에서 읽는다. 다른 오류는 그대로 실패한다.
 
-같은 확인에서 세 계약의 프로필 읽기, 배포 블록부터의 로그 5개와 그 영수증 조회, 고정 ABI의 이벤트 판정은 통과했다. 아직 결제·주문 이벤트는 없어 디코딩은 0건이다. 그래서 `make test-chainview-testnet`은 지금 고정 시작 확인에서 실패한다. `SKIP_PINNED=1`로 나머지만 돌릴 수 있다.
+두 번째 방식의 대가는 다음과 같다. 배포 블록의 코드를 직접 읽지 않고, 생성 뒤 코드가 바뀌지 않는다는 데 기댄다. StableNet은 EIP-6780을 적용하므로(go-stablenet v1.1.0 `core/vm/jump_table.go` `newAnzeonInstructionSet`) 같은 주소에 다른 코드를 다시 만들 수 없다. decimals처럼 나중에 바뀔 수 있는 값은 배포 시점이 아니라 지금 값으로 확인한다. 공장 계약(factory)이 만든 계약은 생성 거래로 증명하지 못해 시작하지 않는다. 노드가 상태를 거짓으로 답하는 위험은 전과 같다. 배포 블록에서 읽든 최종 블록에서 읽든 상태 증명 없이 노드의 답을 믿는다. 배포 블록에서 그대로 확인하려면 그 상태를 가진 archive 노드(`--gcmode archive`로 띄운 gstable)를 `P07_RPC`로 쓴다. 그러면 위 대체 확인은 쓰이지 않는다.
+
+`make test-chainview-testnet`의 고정 시작 확인은 `Dial` 앞에서 go-ethereum 해시와 배포 블록 상태를 따로 진단하므로, 지금은 `Dial`과 decimals 확인이 통과해도 그 두 진단 때문에 실패로 끝난다. 나머지만 보려면 `SKIP_PINNED=1`을 쓴다.
 
 ## 데이터베이스 배포
 

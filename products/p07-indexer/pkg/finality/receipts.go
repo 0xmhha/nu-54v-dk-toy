@@ -6,6 +6,7 @@ import (
 	"errors"
 	"math/big"
 
+	"github.com/0xmhha/nu-54v-dk-toy/packages/protocol/go/headerhash"
 	"github.com/ethereum/go-ethereum/common"
 	"github.com/ethereum/go-ethereum/core/types"
 	"github.com/ethereum/go-ethereum/ethclient"
@@ -16,7 +17,7 @@ import (
 // BlockReceipts fetches receipts and proves their integrity and ordering against the header.
 func BlockReceipts(ctx context.Context, client *ethclient.Client, block *types.Block) ([]*types.Receipt, error) {
 	txs := block.Transactions()
-	hash, height := block.Hash(), block.Number()
+	hash, height := headerhash.Hash(block.Header()), block.Number()
 	if !height.IsUint64() || types.DeriveSha(txs, trie.NewStackTrie(nil)) != block.TxHash() {
 		return nil, errors.New("invalid block transaction coverage")
 	}
@@ -88,7 +89,7 @@ func CanonicalReceipt(ctx context.Context, client *ethclient.Client, hash common
 	if err != nil {
 		return Evidence{}, err
 	}
-	if block.Hash() != hint.BlockHash || block.Number().Cmp(hint.BlockNumber) != 0 {
+	if headerhash.Hash(block.Header()) != hint.BlockHash || block.Number().Cmp(hint.BlockNumber) != 0 {
 		return Evidence{}, ErrPending
 	}
 	receipts, err := BlockReceipts(ctx, client, block)
@@ -102,14 +103,14 @@ func CanonicalReceipt(ctx context.Context, client *ethclient.Client, hash common
 	if err != nil {
 		return Evidence{}, err
 	}
-	if finalized.Hash() != recheck.Hash() {
+	if headerhash.Hash(finalized) != headerhash.Hash(recheck) {
 		return Evidence{}, ErrPending
 	}
 	recheck, err = client.HeaderByNumber(ctx, hint.BlockNumber)
 	if err != nil {
 		return Evidence{}, err
 	}
-	if block.Hash() != recheck.Hash() {
+	if headerhash.Hash(block.Header()) != headerhash.Hash(recheck) {
 		return Evidence{}, ErrPending
 	}
 	return Evidence{block.Transactions()[hint.TransactionIndex], receipts[hint.TransactionIndex], finalized}, nil
