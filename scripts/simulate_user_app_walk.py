@@ -180,11 +180,7 @@ class Walk:
 
     def connect_board(self, register="01-register", address="02-return-address"):
         """The board's registration, its signing test and its return address: the same on every route."""
-        document = self.step("enrollment")
         self.tap("보드 연결 시작")
-        self.type("발급 등록서", json.dumps(document, separators=(",", ":")))
-        self.type("기기 식별값", document["device"])
-        self.type("발급 문서의 서버 공개키 지문", document["boardSPKI"])
         self.tap("하드월렛 기기 찾기")
         self.register_board(register, address)
 

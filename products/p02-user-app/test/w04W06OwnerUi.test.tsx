@@ -338,7 +338,7 @@ test.each(['ko','en'] as const)('W06 %s chooses recovery from fresh or settings 
    await tap(tree,label('잃어버린 휴대전화 교체','Replace a lost phone'));
    expect(JSON.stringify(tree.toJSON())).toContain(label('원래 보드','original board'));
    expect(tree.root.findAll(node=>node.props.testID==='w06-trust-document')).toHaveLength(0);
-   if(!personal) expect(tree.root.findAll(node=>node.props.testID==='w06-board-enrollment-document').length).toBeGreaterThan(0);
+   if(!personal) expect(tree.root.findAll(node=>node.props.testID==='w06-board-check-guide').length).toBeGreaterThan(0);
    await systemBack();
 
    await tap(tree,label('분실한 보드 복원','Restore a lost board'));
