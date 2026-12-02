@@ -1,0 +1,64 @@
+{
+  "v": 1,
+  "issuedAt": 1796141698,
+  "expiresAt": 1827677698,
+  "sequence": 1,
+  "networks": [
+    {
+      "chainId": 8283,
+      "name": "StableNet testnet",
+      "rpc": "https://api.test.stablenet.network/",
+      "tokens": [
+        {
+          "address": "0x6cc9a40694b62d37708c498f4f767f13807765ea",
+          "symbol": "tKRW",
+          "name": "NU54 Test KRW",
+          "decimals": 2
+        },
+        {
+          "address": "0x31a89de62bcd75b32f8294c71afb657eb574c35d",
+          "symbol": "tUSDC",
+          "name": "NU54 Test USD",
+          "decimals": 6
+        },
+        {
+          "address": "0xdb97b4851b8f75632b877b8a5ffac4bea62961f0",
+          "symbol": "tUSDT",
+          "name": "NU54 Test USDT",
+          "decimals": 6
+        },
+        {
+          "address": "0x2a07e7fa9a302d3404f46d6c869e153c9d65d3d6",
+          "symbol": "tKRWC",
+          "name": "NU54 Test KRWC",
+          "decimals": 18
+        }
+      ]
+    },
+    {
+      "chainId": 11155111,
+      "name": "Ethereum Sepolia",
+      "rpc": "https://ethereum-sepolia-rpc.publicnode.com",
+      "tokens": [
+        {
+          "address": "0x406c5df7d2470ff148e457fabeb083bc401ec7c0",
+          "symbol": "tUSDC",
+          "name": "NU54 Test USD",
+          "decimals": 6
+        },
+        {
+          "address": "0x5b03ae0c763a81a52e68a56f55e63edd563488c0",
+          "symbol": "tUSDT",
+          "name": "NU54 Test USDT",
+          "decimals": 6
+        },
+        {
+          "address": "0x3d2b120a05d65384797ab628fce3913ca8d6057a",
+          "symbol": "tKRWC",
+          "name": "NU54 Test KRWC",
+          "decimals": 18
+        }
+      ]
+    }
+  ]
+}

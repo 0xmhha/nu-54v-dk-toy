@@ -41,6 +41,26 @@ StableNet의 canonical event를 업무 projection으로 만드는 제품이다.
 
 기존 저장소를 가져오기 전에 commit pin, 라이선스, 이력 보존 방식을 기록한다.
 
+## StableNet 시험망 v2 계약 (2026-12-02)
+
+인자 없이 실행하는 기본 명령(`run`)은 v1 영수증 수집만 한다. `P07_DEPLOYMENT`의 `contracts.PaymentSettlement`와 `PaymentSettled`만 읽으므로 v1 기록 `8283.json`만 받고, `PaymentSettlement`가 없는 v2 기록 `8283-v2.json`은 시작하지 않는다. 동작은 그대로 둔다. v2 계약(SettlementV2, OrderEscrow 두 개)은 `indexer chainview`가 배포 프로필로 읽는다. P04 키오스크의 직접 결제도 v1 계약만 쓴다.
+
+프로필은 배포 기록에서 만든다. 체인을 읽기만 하고 거래는 보내지 않는다.
+
+```bash
+python3 -B scripts/testnet_consumer_config.py          # products/p06-stablenet-contracts/deployments/consumers/8283-v2/ 에 쓴다
+P07_CHAINVIEW_PROFILES=products/p06-stablenet-contracts/deployments/consumers/8283-v2/deployment-profiles.json \
+  P07_CHAINVIEW_DATABASE_URL=... P07_RPC=<아래 조건을 갖춘 노드> bin/indexer chainview
+make -C products/p07-indexer test-chainview-testnet    # 읽기 전용 확인, make test에 들어 있지 않다
+```
+
+2026-12-02 공개 RPC(`https://api.test.stablenet.network/`)로 확인한 결과, `chainview`는 이 노드에서 시작하지 못한다. 시작할 때마다 배포 블록을 고정해 확인하는데, 이 노드가 그 확인의 두 조건을 모두 채우지 못한다.
+
+- **블록 해시가 다르다.** 노드가 알려 주는 블록 해시(예: 26466644 블록 `0x4eedda…cf21`)와 go-ethereum이 그 헤더로 계산한 해시(`0xc0a712…5a77`)가 다르다. StableNet(WBFT) 헤더의 해시 규칙이 go-ethereum과 다르기 때문으로 보이나 원인은 확인 안 됨이다. `chainview`는 계산한 해시로 시작 블록을 비교하고 블록을 해시로 다시 읽으므로 이 체인을 고정할 수 없다. P05가 배포 승인(`P05_SETTLEMENT_DEPLOYMENT_*`)을 쓸 때도 같은 비교를 한다.
+- **배포 블록의 상태가 없다.** 이 노드는 약 1,000블록 전까지의 상태만 답하고 5,000블록 전은 `missing trie node`로 거절했다. `chainview`는 시작할 때마다 배포 블록의 코드와 토큰 decimals를 읽으므로 그 상태를 가진 노드(archive)가 필요하다.
+
+같은 확인에서 세 계약의 프로필 읽기, 배포 블록부터의 로그 5개와 그 영수증 조회, 고정 ABI의 이벤트 판정은 통과했다. 아직 결제·주문 이벤트는 없어 디코딩은 0건이다. 그래서 `make test-chainview-testnet`은 지금 고정 시작 확인에서 실패한다. `SKIP_PINNED=1`로 나머지만 돌릴 수 있다.
+
 ## 데이터베이스 배포
 
 공용 v1 영수증과 커서에 마이그레이션 001을 유지하고, 002에서 독립된 `chainview` 스키마를 적용한다. `P07_MIGRATION_DATABASE_URL`을 사용하는 [제품 마이그레이션](../p10-platform/database/README.md)으로 배포한다. 런타임 로그인에는 기능별 그룹을 부여한다.

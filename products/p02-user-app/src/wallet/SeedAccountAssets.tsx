@@ -12,7 +12,7 @@ import {networkRows, serverFor} from './networks.ts';
 import {formatReadAmount} from './readProfiles.ts';
 import {boardSignsFrom, type VerifiedSeedAccount} from './seedAccounts.ts';
 import {publicSignetIndexer} from './signetIndexer.ts';
-import {amountText, storeToken, tokensOf} from './tokens.ts';
+import {amountText, storeToken, tokensOf, type ListedToken} from './tokens.ts';
 
 // 체인과 계정 → one proven account: its balances and its on-chain transfers, read from the chain node of the network
 // settings when the owner asks (accountAssets.ts; board-account-assets.md). Nothing is read before the button is pressed,
@@ -34,12 +34,16 @@ export function assetFailure(error: unknown): string {
 type EvmRead = {kind: 'evm'; server: string; tokens: AssetToken[]; balances?: AccountBalances; balanceError?: string; page?: TransferPage; historyError?: string};
 type BtcRead = {kind: 'btc'; amount?: string; point?: string; balanceError?: string};
 
+/** The tokens the operator's signed list names for the network of seed chain `code`: each network takes its own row. */
+export const operatorListed = (code: 1 | 2, props: Pick<BoardLifeProps, 'listed' | 'listedSepolia'>): ListedToken[] =>
+  (code === 1 ? props.listed : props.listedSepolia) ?? [];
+
 /** The tokens one account is read for: the coin first, then the store's token and the listed and added ones. */
 async function accountTokens(props: BoardLifeProps, code: 1 | 2) {
   const policy = await credential().then(value => value.policy, () => undefined);
   const id = code === 1 ? 'stable' : 'eth';
   const row = networkRows(props.stored.walletRead, {store: policy?.rpc}).find(item => item.key === id)!;
-  const listed = tokensOf(row, props.stored.verified, props.stored.walletRead, code === 1 && policy ? [storeToken(policy)] : [], code === 1 ? props.listed : []);
+  const listed = tokensOf(row, props.stored.verified, props.stored.walletRead, code === 1 && policy ? [storeToken(policy)] : [], operatorListed(code, props));
   const tokens: AssetToken[] = [{symbol: historyChains[code].coin.symbol, decimals: historyChains[code].coin.decimals}];
   // StableNet's coin is also listed as the token at 0x…1000: one balance, shown once as the coin.
   for (const token of listed) if (token.contract && token.contract !== stableNetCoin.asset) tokens.push({contract: token.contract, symbol: token.symbol, decimals: token.decimals});

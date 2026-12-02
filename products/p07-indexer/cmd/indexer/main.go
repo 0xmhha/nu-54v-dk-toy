@@ -42,6 +42,11 @@ func env(name, def string) string {
 }
 
 // settlement reads the contract address and deployment block from a deployment record.
+//
+// The default command (no argument) is the v1 receipt indexer only: it reads contracts.PaymentSettlement of a v1
+// record (8283.json) and collects PaymentSettled. A v2 record (8283-v2.json) has no PaymentSettlement, so this
+// command refuses it. SettlementV2 and OrderEscrow are read by `indexer chainview` with deployment profiles
+// (P07_CHAINVIEW_PROFILES; scripts/testnet_consumer_config.py writes them from the record).
 func settlement(path string) (common.Address, uint64, error) {
 	raw, err := os.ReadFile(path)
 	if err != nil {

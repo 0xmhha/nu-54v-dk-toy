@@ -17,6 +17,7 @@
 #   make commercial-integration-test COMMERCIAL_GROUP=settlement # one part of it, as one CI job runs it
 #   make commercial-pilot-test PILOT_OUT=/tmp/new-report # local software pilot
 #   make docs-check          # design register validators and link check
+#   make testnet-consumer-smoke # read-only check of the 8283-v2 consumer settings on the test network
 
 SHELL := /bin/bash
 
@@ -35,10 +36,11 @@ endif
 
 TARGETS := setup build test lint run docker
 
-.PHONY: $(TARGETS) help sandbox-up sandbox-down docs-check conformance commercial-integration-test commercial-pilot-test
+.PHONY: $(TARGETS) help sandbox-up sandbox-down docs-check conformance commercial-integration-test commercial-pilot-test \
+	testnet-consumer-smoke
 
 help:
-	@sed -n '2,18p' Makefile | sed 's/^# \{0,1\}//'
+	@sed -n '2,20p' Makefile | sed 's/^# \{0,1\}//'
 	@echo "projects: $(PROJECTS)"
 
 setup:
@@ -63,6 +65,18 @@ commercial-pilot-test:
 
 conformance:
 	python3 products/p10-platform/harness/run_conformance.py
+
+# Reads the test network only; not part of `make test` or CI. The committed settings must equal a fresh generation,
+# the TEST-ONLY merchant example must pass opsd's start checks, and the indexer profiles are read as P07 reads them.
+# SMOKE_DIR receives the generated merchant settings (overwritten each run). SKIP_PINNED=1 passes through to P07
+# (products/p07-indexer/README.md, StableNet test network).
+SMOKE_DIR ?= $(or $(TMPDIR),/tmp)/nu54-testnet-consumer-smoke
+testnet-consumer-smoke:
+	python3 -B scripts/testnet_consumer_config.py --check \
+		--merchants scripts/testnet_consumer_merchants.TEST-ONLY.json --merchant-out "$(SMOKE_DIR)"
+	$(MAKE) -C products/p05-operations-backoffice test-settlement-testnet \
+		TARGETS="$(SMOKE_DIR)/settlement-targets.json" COMMERCE="$(SMOKE_DIR)/commerce-profiles.json"
+	$(MAKE) -C products/p07-indexer test-chainview-testnet SKIP_PINNED="$(SKIP_PINNED)"
 
 sandbox-up:
 	docker compose -f sandbox/compose.yaml up -d

@@ -8,3 +8,5 @@ export { settlementV2Abi } from "./settlementV2.ts";
 export { orderEscrowAbi } from "./orderEscrow.ts";
 export { testUsdc3009Abi } from "./testUsdc3009.ts";
 export { gasSponsorAbi } from "./gasSponsor.ts";
+export { testToken3009Abi } from "./testToken3009.ts";
+export { testKrw3009Abi } from "./testKrw3009.ts";
