@@ -72,6 +72,8 @@ export type BoardLifeProps = {
   unrelayed?: boolean;
   /** Tokens the operator lists for StableNet. */
   listed?: ListedToken[];
+  /** Tokens the operator lists for Ethereum Sepolia (seed chain 2); its row of the same signed list. */
+  listedSepolia?: ListedToken[];
 };
 
 const pinNote = 'SW1을 짧게 누른 뒤 보드 버튼으로 PIN을 입력하세요. 거절하려면 SW2를 누르세요.';
