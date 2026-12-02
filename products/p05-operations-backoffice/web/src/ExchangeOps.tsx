@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from "react";
-import { apiFetch, getExplorerBase } from "./api";
+import { apiFetch, asArray, DEFAULT_EXPLORER_BASE, getExplorerBase, safeJson } from "./api";
 import {
   buildCircuitBreakerPayload,
   computeDailyUtilization,
@@ -20,6 +20,59 @@ function formatTime(iso: string | undefined): string {
   return new Date(iso).toLocaleString("ko-KR");
 }
 
+function normalizeExchangeOverview(raw: Partial<ExchangeOverview> | null): ExchangeOverview {
+  return {
+    status: raw?.status ?? "ok",
+    rate: raw?.rate ?? "0",
+    rateSource: raw?.rateSource ?? "Oracle",
+    rateUpdatedAt: raw?.rateUpdatedAt ?? "",
+    circuitBreaker: {
+      providerAddr: raw?.circuitBreaker?.providerAddr ?? "",
+      baselineRate: raw?.circuitBreaker?.baselineRate ?? "0",
+      currentRate: raw?.circuitBreaker?.currentRate ?? "0",
+      deviationBps: raw?.circuitBreaker?.deviationBps ?? 0,
+      tripped: Boolean(raw?.circuitBreaker?.tripped),
+      ...(raw?.circuitBreaker?.trippedReason ? { trippedReason: raw.circuitBreaker.trippedReason } : {}),
+      updatedAt: raw?.circuitBreaker?.updatedAt ?? "",
+    },
+    roles: {
+      quoter: raw?.roles?.quoter ?? "",
+      witness: raw?.roles?.witness ?? "",
+      relayer: raw?.roles?.relayer ?? "",
+    },
+    contracts: {
+      chargeDeposit: raw?.contracts?.chargeDeposit ?? "",
+      sepoliaUsdc: raw?.contracts?.sepoliaUsdc ?? "",
+      wonPool: raw?.contracts?.wonPool ?? "",
+      wonAsset: raw?.contracts?.wonAsset ?? "",
+      returnVault: raw?.contracts?.returnVault ?? "",
+      wonRedeem: raw?.contracts?.wonRedeem ?? "",
+      rateProvider: raw?.contracts?.rateProvider ?? "",
+    },
+    liquidity: {
+      wonPoolWon: raw?.liquidity?.wonPoolWon ?? "0",
+      chargeDepositUsdc: raw?.liquidity?.chargeDepositUsdc ?? "0",
+    },
+    limits: {
+      minWon: raw?.limits?.minWon ?? "0",
+      maxWon: raw?.limits?.maxWon ?? "0",
+      firstPairMaxWon: raw?.limits?.firstPairMaxWon ?? "0",
+      accountDailyWon: raw?.limits?.accountDailyWon ?? "0",
+      totalDailyWon: raw?.limits?.totalDailyWon ?? "0",
+    },
+    forwardOrders: asArray(raw?.forwardOrders),
+    reverseOrders: asArray(raw?.reverseOrders),
+    discrepancies: asArray(raw?.discrepancies),
+  };
+}
+
+function normalizeExplorerExchange(raw: Partial<ExplorerExchangeResponse> | null): ExplorerExchangeResponse {
+  return {
+    deposits: asArray(raw?.deposits),
+    redeems: asArray(raw?.redeems),
+  };
+}
+
 export function ExchangeOps() {
   const [overview, setOverview] = useState<ExchangeOverview>();
   const [loading, setLoading] = useState(true);
@@ -31,25 +84,30 @@ export function ExchangeOps() {
   const [explorerData, setExplorerData] = useState<ExplorerExchangeResponse>();
   const [explorerNotice, setExplorerNotice] = useState("");
 
-  const loadOverview = useCallback(async () => {
+  const loadOverview = useCallback(async (signal?: AbortSignal) => {
     setLoading(true);
     setNotice("");
     try {
-      const reply = await apiFetch("/v2/operations/exchange/overview");
+      const reply = await apiFetch("/v2/operations/exchange/overview", { signal });
       if (!reply.ok) {
         throw new Error(reply.status === 404 ? "환전 운영 권한 또는 엔드포인트를 확인할 수 없습니다." : `조회 실패 (HTTP ${reply.status})`);
       }
-      const data = (await reply.json()) as ExchangeOverview;
-      setOverview(data);
+      const data = await safeJson<Partial<ExchangeOverview>>(reply);
+      if (signal?.aborted) return;
+      if (!data) throw new Error("환전 현황 응답 형식을 확인할 수 없습니다.");
+      setOverview(normalizeExchangeOverview(data));
     } catch (error) {
+      if (signal?.aborted) return;
       setNotice(error instanceof Error ? error.message : "환전 현황을 불러오지 못했습니다.");
     } finally {
-      setLoading(false);
+      if (!signal?.aborted) setLoading(false);
     }
   }, []);
 
   useEffect(() => {
-    void loadOverview();
+    const controller = new AbortController();
+    void loadOverview(controller.signal);
+    return () => controller.abort();
   }, [loadOverview]);
 
   async function toggleCircuitBreaker(action: "trip" | "reset") {
@@ -66,7 +124,7 @@ export function ExchangeOps() {
         body: JSON.stringify(payload),
       });
       if (!reply.ok) {
-        const errBody = (await reply.json().catch(() => null)) as { detail?: string; error?: string } | null;
+        const errBody = await safeJson<{ detail?: string; error?: string }>(reply);
         throw new Error(errBody?.detail || errBody?.error || `요청 실패 (HTTP ${reply.status})`);
       }
       setTripReason("");
@@ -83,15 +141,15 @@ export function ExchangeOps() {
   async function loadExplorer() {
     const base = explorerBase.trim().replace(/\/+$/, "");
     if (!base) {
-      setExplorerNotice("P07 인덱서 주소를 입력한 뒤 조회해 주세요. (예: http://127.0.0.1:8080)");
+      setExplorerNotice(`P07 인덱서 주소를 입력한 뒤 조회해 주세요. (예: ${DEFAULT_EXPLORER_BASE})`);
       return;
     }
     setBusy(true);
     setExplorerNotice("");
     try {
-      const reply = await fetch(`${base}/v2/explorer/exchange`, { credentials: "same-origin" });
+      const reply = await apiFetch("/v2/explorer/exchange", undefined, base);
       if (!reply.ok) throw new Error(`P07 조회 실패 (HTTP ${reply.status})`);
-      const data = (await reply.json()) as ExplorerExchangeResponse;
+      const data = normalizeExplorerExchange(await safeJson<Partial<ExplorerExchangeResponse>>(reply));
       setExplorerData(data);
       setExplorerNotice(`P07 확정 인덱스 조회 완료 · 예치 ${data.deposits.length}건, 역환전 ${data.redeems.length}건`);
     } catch (error) {
@@ -342,7 +400,7 @@ export function ExchangeOps() {
                 P07 인덱서 URL (선택)
                 <input
                   value={explorerBase}
-                  placeholder="http://127.0.0.1:8080"
+                  placeholder="http://127.0.0.1:8081"
                   disabled={busy}
                   onChange={(e) => setExplorerBase(e.target.value)}
                 />

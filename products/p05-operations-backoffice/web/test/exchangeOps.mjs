@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { DEFAULT_EXPLORER_BASE, getExplorerBase } from "../src/api.ts";
 import {
   buildCircuitBreakerPayload,
   computeDailyUtilization,
@@ -9,6 +10,10 @@ import {
   shortHex,
   swapStateMeta,
 } from "../src/exchangeOpsLogic.ts";
+
+// P07 explorer default port aligns with public-receipts (:8081)
+assert.equal(DEFAULT_EXPLORER_BASE, "http://127.0.0.1:8081");
+assert.equal(getExplorerBase(), "http://127.0.0.1:8081");
 
 // Exact integer money & FX formatting
 assert.equal(formatWonUnits("2800000"), "28,000원");

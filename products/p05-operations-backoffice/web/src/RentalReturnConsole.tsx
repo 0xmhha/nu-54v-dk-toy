@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
-import { apiFetch } from "./api";
+import { apiFetch, asArray, safeJson } from "./api";
 import { useAuthorizedBranches } from "./BranchPicker";
 import { formatUsdcUnits, formatWonUnits, shortHex } from "./exchangeOpsLogic";
 import {
@@ -21,6 +21,16 @@ function makeUuid(): string {
     return crypto.randomUUID();
   }
   return "00000000-0000-4000-8000-000000000099";
+}
+
+function makeRandomHex32(): string {
+  const bytes = new Uint8Array(32);
+  if (typeof crypto !== "undefined" && typeof crypto.getRandomValues === "function") {
+    crypto.getRandomValues(bytes);
+  } else {
+    bytes.fill(0x5a);
+  }
+  return "0x" + Array.from(bytes, (b) => b.toString(16).padStart(2, "0")).join("");
 }
 
 export function RentalReturnConsole({
@@ -47,6 +57,7 @@ export function RentalReturnConsole({
   const [validBefore, setValidBefore] = useState("");
   const [authNonce, setAuthNonce] = useState("");
   const [eip3009AuthSig, setEip3009AuthSig] = useState("");
+  const [wipeNonce, setWipeNonce] = useState("");
   const [wipeAttestationHex, setWipeAttestationHex] = useState("");
 
   const [settlements, setSettlements] = useState<RentalRedeemRecord[]>([]);
@@ -63,25 +74,30 @@ export function RentalReturnConsole({
     }
   }, [branchId, branches]);
 
-  const loadSettlements = useCallback(async () => {
+  const loadSettlements = useCallback(async (signal?: AbortSignal) => {
     setLoading(true);
+    setErrorText("");
     try {
       const query = branchId ? `?branchId=${encodeURIComponent(branchId)}` : "";
-      const reply = await apiFetch(`/v2/operations/rental/redeem-wipes${query}`);
+      const reply = await apiFetch(`/v2/operations/rental/redeem-wipes${query}`, { signal });
       if (!reply.ok) {
         throw new Error(reply.status === 404 ? "대여 반납 정산 권한 또는 엔드포인트를 확인할 수 없습니다." : `조회 실패 (HTTP ${reply.status})`);
       }
-      const data = (await reply.json()) as { settlements?: RentalRedeemRecord[] };
-      setSettlements(Array.isArray(data.settlements) ? data.settlements : []);
+      const data = await safeJson<{ settlements?: RentalRedeemRecord[] }>(reply);
+      if (signal?.aborted) return;
+      setSettlements(asArray<RentalRedeemRecord>(data?.settlements));
     } catch (error) {
+      if (signal?.aborted) return;
       setErrorText(error instanceof Error ? error.message : "대여 반납 정산 목록을 불러오지 못했습니다.");
     } finally {
-      setLoading(false);
+      if (!signal?.aborted) setLoading(false);
     }
   }, [branchId]);
 
   useEffect(() => {
-    void loadSettlements();
+    const controller = new AbortController();
+    void loadSettlements(controller.signal);
+    return () => controller.abort();
   }, [loadSettlements]);
 
   const wipeInspection = useMemo(() => {
@@ -105,6 +121,7 @@ export function RentalReturnConsole({
         validBefore,
         authNonce,
         eip3009AuthSig,
+        wipeNonce,
         wipeAttestationHex,
       }),
     [
@@ -120,6 +137,7 @@ export function RentalReturnConsole({
       validBefore,
       authNonce,
       eip3009AuthSig,
+      wipeNonce,
       wipeAttestationHex,
     ]
   );
@@ -135,12 +153,12 @@ export function RentalReturnConsole({
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify(confirming.payload),
       });
-      const data = (await reply.json().catch(() => null)) as {
+      const data = await safeJson<{
         status?: string;
         error?: string;
         detail?: string;
         settlement?: RentalRedeemRecord;
-      } | null;
+      }>(reply);
       if (!reply.ok) {
         if (data?.settlement) setLastResult(data.settlement);
         throw new Error(data?.detail || data?.error || `반납·초기화 실패 (HTTP ${reply.status})`);
@@ -322,7 +340,7 @@ export function RentalReturnConsole({
               </label>
             </div>
 
-            {BigInt(residualWonAmount || "0") > 0n && (
+            {/^[0-9]+$/.test(residualWonAmount) && BigInt(residualWonAmount) > 0n && (
               <fieldset>
                 <legend>0x87 EIP-3009 역환전 승인 정보 (잔여 KRWC &gt; 0)</legend>
                 <p className="hint-text">잔여액 {formatWonUnits(residualWonAmount)}을(를) Sepolia USDC로 역환전합니다.</p>
@@ -350,6 +368,19 @@ export function RentalReturnConsole({
                 </label>
               </fieldset>
             )}
+
+            <label>
+              0x8d Wipe Nonce (32B hex, 초기화 증명 검증 시 리플레이 방지 필수)
+              <input
+                value={wipeNonce}
+                maxLength={66}
+                placeholder="0x..."
+                onChange={(e) => setWipeNonce(e.target.value)}
+              />
+            </label>
+            <button type="button" className="quiet" onClick={() => setWipeNonce(makeRandomHex32())}>
+              새 Wipe Nonce 생성
+            </button>
 
             <label>
               0x8d 128바이트 공장 초기화 증명 Hex (선택 또는 확정 시 필수)

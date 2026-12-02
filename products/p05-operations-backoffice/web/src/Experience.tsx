@@ -1,4 +1,5 @@
 import { useRef, useState, type FormEvent } from "react";
+import { apiFetch, asArray, safeJson } from "./api";
 import { formatFinanceAmount as showMoney } from "./Finance";
 
 type Leg = {
@@ -81,16 +82,15 @@ export function Experience({ initialBranch }: { initialBranch: string }) {
   const [busy, setBusy] = useState(false);
   const running = useRef(false);
 
-  async function request(ref?: string, body?: Cancellation) {
+  async function request(ref?: string, body?: Cancellation): Promise<Portfolio> {
     const base = `/v2/operations/experience/${encodeURIComponent(branch)}`;
     const path = body
       ? `${base}/cancel`
       : ref
       ? `${base}?reference=${encodeURIComponent(ref)}`
       : base;
-    const response = await fetch(path, {
+    const response = await apiFetch(path, {
       method: body ? "POST" : "GET",
-      credentials: "same-origin",
       headers: body && { "Content-Type": "application/json" },
       body: body && JSON.stringify(body),
     });
@@ -102,10 +102,14 @@ export function Experience({ initialBranch }: { initialBranch: string }) {
       throw new Error(
         "처리가 확인되지 않았습니다. 같은 참조를 다시 조회하세요."
       );
-    const snapshot = (await response.json()) as Portfolio;
-    if (!/^[0-9a-f]{64}$/.test(snapshot.receiptScope))
+    const snapshot = await safeJson<Portfolio>(response);
+    if (!snapshot || !/^[0-9a-f]{64}$/.test(snapshot.receiptScope))
       throw new Error("운영 요청의 범위를 확인할 수 없습니다.");
-    return snapshot;
+    return {
+      ...snapshot,
+      bookings: asArray<Booking>(snapshot.bookings),
+      subscriptions: asArray<Subscription>(snapshot.subscriptions),
+    };
   }
   async function run(action: () => Promise<void>) {
     if (running.current) return;

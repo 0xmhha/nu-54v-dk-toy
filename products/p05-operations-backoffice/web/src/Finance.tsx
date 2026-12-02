@@ -1,4 +1,5 @@
 /// <reference types="vite/client" />
+import { apiFetch } from "./api";
 import { RefundConsole } from "./RefundConsole";
 import {
   namedToken,
@@ -138,9 +139,8 @@ const escrowRefusals: Record<number, string> = {
 };
 
 export async function financeRequest(operation: string, body: object) {
-  const reply = await fetch(`/v2/finance/${operation}`, {
+  const reply = await apiFetch(`/v2/finance/${operation}`, {
     method: "POST",
-    credentials: "same-origin",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify(body),
   }).catch(() => {

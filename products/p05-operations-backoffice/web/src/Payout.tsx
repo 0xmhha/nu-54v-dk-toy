@@ -1,4 +1,5 @@
 import { useRef, useState, type FormEvent } from "react";
+import { apiFetch, safeJson } from "./api";
 
 type PredecessorQuote = {
   saleId: string;
@@ -137,11 +138,10 @@ type Challenge = {
 
 async function exchange(branch: string, operation?: string, body?: object, requestKey?: string) {
   const suffix = operation ? `/${operation}` : requestKey ? `?requestKey=${encodeURIComponent(requestKey)}` : "";
-  const response = await fetch(
+  const response = await apiFetch(
     `/v2/operations/payout/${encodeURIComponent(branch)}${suffix}`,
     {
       method: body ? "POST" : "GET",
-      credentials: "same-origin",
       headers: body && { "Content-Type": "application/json" },
       body: body && JSON.stringify(body),
     }
@@ -154,7 +154,9 @@ async function exchange(branch: string, operation?: string, body?: object, reque
     throw new Error("주소, 서명 또는 소유 증명 시간을 확인하세요.");
   if (!response.ok)
     throw new Error("처리 여부를 확인할 수 없습니다. 같은 변경을 조회하세요.");
-  return response.json();
+  const data = await safeJson<PayoutState>(response);
+  if (!data) throw new Error("처리 여부를 확인할 수 없습니다. 같은 변경을 조회하세요.");
+  return data;
 }
 
 export function Payout({ initialBranch }: { initialBranch: string }) {

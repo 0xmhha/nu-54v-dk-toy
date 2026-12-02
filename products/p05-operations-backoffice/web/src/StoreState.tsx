@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { apiFetch } from "./api";
+import { apiFetch, asArray, refreshOrderStateAfterCancel, safeJson } from "./api";
 import { PickupCheck } from "./PickupCheck";
 import {
   DEFAULT_INSTANT_REFUND_MAX_WON,
@@ -40,19 +40,35 @@ export type Product = { sku: string; label: string; rows: number; available: num
 const modeName: Record<Mode, string> = { open: "받는 중", busy: "바쁨", paused: "멈춤" };
 const stateUrl = (branch: string) => `/v2/operations/state/${encodeURIComponent(branch)}`;
 
-async function send(path: string, body?: unknown): Promise<OrderState> {
+function normalizeOrderState(raw: OrderState): OrderState {
+  return {
+    ...raw,
+    closedDays: asArray(raw.closedDays),
+    soldOut: asArray(raw.soldOut),
+    log: asArray(raw.log),
+  };
+}
+
+async function sendRaw(path: string, body?: unknown, signal?: AbortSignal): Promise<unknown> {
   const reply = await apiFetch(
     path,
     body === undefined
-      ? undefined
+      ? { signal }
       : {
           method: "POST",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify(body),
+          signal,
         }
   );
   if (!reply.ok) throw new Error(reply.status === 400 ? "INVALID" : reply.status === 404 ? "DENIED" : "UNKNOWN");
-  return reply.json();
+  const parsed = await safeJson<unknown>(reply);
+  if (!parsed || typeof parsed !== "object") throw new Error("UNKNOWN");
+  return parsed;
+}
+
+async function send(path: string, body?: unknown, signal?: AbortSignal): Promise<OrderState> {
+  return normalizeOrderState((await sendRaw(path, body, signal)) as OrderState);
 }
 
 /** "나" for the person at this page, otherwise the operator's reference, shortened. */
@@ -127,7 +143,8 @@ export function StoreState({ branch, zone, products, onState, money }: {
   const [cancelKey, setCancelKey] = useState(fresh);
   const names = new Map(products.map((p) => [p.sku, p.label]));
 
-  const show = (next: OrderState) => {
+  const show = (rawNext: OrderState) => {
+    const next = normalizeOrderState(rawNext);
     setState(next);
     setMode(next.mode);
     if (next.busyMinutes) setMinutes(next.busyMinutes);
@@ -143,7 +160,16 @@ export function StoreState({ branch, zone, products, onState, money }: {
     onState?.(next);
   };
   useEffect(() => {
-    send(stateUrl(branch)).then(show, () => setNotice("주문 받기 상태를 읽지 못했습니다."));
+    const controller = new AbortController();
+    send(stateUrl(branch), undefined, controller.signal).then(
+      (next) => {
+        if (!controller.signal.aborted) show(next);
+      },
+      () => {
+        if (!controller.signal.aborted) setNotice("주문 받기 상태를 읽지 못했습니다.");
+      }
+    );
+    return () => controller.abort();
   }, [branch]);
 
   const run = async (work: () => Promise<OrderState>, done: string) => {
@@ -162,14 +188,29 @@ export function StoreState({ branch, zone, products, onState, money }: {
   // While a cancelled order's refund is being confirmed, look again every few seconds.
   useEffect(() => {
     if (!order || order.stage !== "unfulfillable" || order.refund === "final" || order.refund === "failed") return;
-    const timer = setTimeout(() => find(String(order.number), true), 3000);
+    const timer = setTimeout(() => {
+      void find(String(order.number), true);
+    }, 3000);
     return () => clearTimeout(timer);
   }, [order]);
-  async function find(value: string, quiet = false) {
+  async function find(value: string, quiet = false): Promise<void> {
     if (!quiet) { setOrder(undefined); setOrderNote(""); }
-    const reply = await apiFetch(`${stateUrl(branch)}/order?number=${encodeURIComponent(value)}`);
-    if (reply.ok) { setOrder(await reply.json()); if (!quiet) setCancelKey(fresh()); }
-    else if (!quiet) setOrderNote(reply.status === 404 ? "오늘 이 번호의 주문을 찾지 못했습니다. 주문 취소 권한이 없을 때도 이렇게 보입니다." : "주문을 읽지 못했습니다. 다시 시도해 주세요.");
+    try {
+      const reply = await apiFetch(`${stateUrl(branch)}/order?number=${encodeURIComponent(value)}`);
+      if (reply.ok) {
+        const found = await safeJson<FoundOrder>(reply);
+        if (found && typeof found.sale === "string") {
+          setOrder(found);
+          if (!quiet) setCancelKey(fresh());
+        } else if (!quiet) {
+          setOrderNote("주문을 읽지 못했습니다. 다시 시도해 주세요.");
+        }
+      } else if (!quiet) {
+        setOrderNote(reply.status === 404 ? "오늘 이 번호의 주문을 찾지 못했습니다. 주문 취소 권한이 없을 때도 이렇게 보입니다." : "주문을 읽지 못했습니다. 다시 시도해 주세요.");
+      }
+    } catch {
+      if (!quiet) setOrderNote("주문을 읽지 못했습니다. 다시 시도해 주세요.");
+    }
   }
   if (!state) return <section aria-label="주문 받기"><h2>주문 받기</h2><p role="status">{notice || "읽는 중"}</p></section>;
 
@@ -293,16 +334,24 @@ export function StoreState({ branch, zone, products, onState, money }: {
             ) : (
               <button className="danger" disabled={busy}
                 onClick={() => ask(`${order.number}번을 취소하고 ${money ? money(order.amount) : order.amount}을(를) 환불할까요? 손님의 보드 계정으로 돌아가고 되돌릴 수 없습니다.`,
-                  async () => {
-                    try {
-                      await send(stateUrl(branch) + "/cancel", { sale: order.sale, revision: order.revision, key: cancelKey });
-                    } catch (error) {
-                      setOrderNote("취소하지 못했습니다. 이미 전달이 기록되었거나, 다른 사람이 먼저 바꿨거나, 권한이 없습니다. 다시 찾아 확인해 주세요.");
-                      throw error;
-                    }
-                    await find(String(order.number), true);
-                    return state;
-                  })}>
+                  () =>
+                    refreshOrderStateAfterCancel({
+                      postCancel: async () => {
+                        try {
+                          return await sendRaw(stateUrl(branch) + "/cancel", {
+                            sale: order.sale,
+                            revision: order.revision,
+                            key: cancelKey,
+                          });
+                        } catch (error) {
+                          setOrderNote("취소하지 못했습니다. 이미 전달이 기록되었거나, 다른 사람이 먼저 바꿨거나, 권한이 없습니다. 다시 찾아 확인해 주세요.");
+                          throw error;
+                        }
+                      },
+                      refreshOrder: () => find(String(order.number), true),
+                      fetchFreshState: () => send(stateUrl(branch)),
+                      fallbackState: state,
+                    }))}>
                 취소하고 환불
               </button>
             )}

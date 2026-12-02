@@ -1,7 +1,7 @@
 import { DeploymentConsole } from "./DeploymentConsole";
 import { OperatorHome } from "./OperatorHome";
 import { BranchPicker, useAuthorizedBranches } from "./BranchPicker";
-import { apiFetch, apiUrl } from "./api";
+import { apiFetch, apiUrl, safeJson } from "./api";
 import { tokenMoney } from "./money";
 import {
   assetToken,
@@ -250,7 +250,9 @@ async function exchange(path: string, body?: Record<string, unknown>) {
     if (reply.status === 400) throw new Error("INVALID");
     throw new Error("UNKNOWN");
   }
-  return reply.json();
+  const parsed = await safeJson<unknown>(reply);
+  if (!parsed || typeof parsed !== "object") throw new Error("UNKNOWN");
+  return parsed;
 }
 /** One entry per product of the published menu, for marking sold out. */
 function storeProducts(rows: Site["catalog"]["rows"]): StoreProduct[] {
@@ -284,6 +286,7 @@ export function App() {
     { id: "fota", label: "펌웨어 캠페인" },
   ];
   const [page, setPage] = useState(() => {
+    if (typeof window === "undefined" || !window.location?.search) return "home";
     const view = new URLSearchParams(window.location.search).get("view") ?? "";
     return sections.some((s) => s.id === view) ? view : "home";
   });
@@ -385,8 +388,8 @@ function CatalogConsole({ initialBranch }: { initialBranch: string }) {
     if (reply.status === 422) throw new Error(`${file.name} · 사진을 읽을 수 없습니다. JPEG나 PNG인지 확인해 주세요.`);
     if (reply.status === 400) throw new Error("오늘 올린 게시 전 사진이 50장을 넘었습니다. 게시하거나 내일 다시 올려 주세요.");
     if (!reply.ok) throw new Error("사진을 올리지 못했습니다. 운영 권한을 확인하고 다시 시도해 주세요.");
-    const made = await reply.json() as { photo: string; bytes: number };
-    if (!/^[0-9a-f]{64}$/.test(made.photo)) throw new Error("사진을 올리지 못했습니다.");
+    const made = await safeJson<{ photo: string; bytes: number }>(reply);
+    if (!made || !/^[0-9a-f]{64}$/.test(made.photo)) throw new Error("사진을 올리지 못했습니다.");
     return { photo: made.photo, bytes: made.bytes, confirmedAt: new Date().toISOString() };
   }
   const photoField = (label: string, value: PhotoInfo | undefined, change: (photo?: PhotoInfo) => void) =>

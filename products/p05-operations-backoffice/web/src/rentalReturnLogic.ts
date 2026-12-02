@@ -33,6 +33,7 @@ export type RentalRedeemWipeInput = {
   validBefore?: string;
   authNonce?: string;
   eip3009AuthSig?: string;
+  wipeNonce?: string;
   wipeAttestationHex?: string;
 };
 
@@ -185,6 +186,11 @@ export function buildRedeemWipePayload(input: RentalRedeemWipeInput): {
   if (wipeHex) {
     const inspected = inspectWipeAttestationHex(wipeHex, BigInt(generation));
     if (!inspected.valid) return { error: inspected.error ?? "0x8d 초기화 증명이 올바르지 않습니다." };
+    const wipeNonce = input.wipeNonce?.trim() ?? "";
+    if (!hex32.test(wipeNonce) || /^0x0{64}$/i.test(wipeNonce)) {
+      return { error: "0x8d 초기화 증명 검증에는 0이 아닌 32바이트 wipeNonce(0x... 64 hex)가 필요합니다." };
+    }
+    payload.wipeNonce = wipeNonce.toLowerCase();
     payload.wipeAttestationHex = "0x" + wipeHex.toLowerCase().replace(/^0x/, "");
   }
 

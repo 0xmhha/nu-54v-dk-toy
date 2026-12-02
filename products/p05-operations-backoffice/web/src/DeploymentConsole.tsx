@@ -1,4 +1,5 @@
 import { useState } from "react";
+import { apiFetch, safeJson } from "./api";
 import { BranchPicker, useAuthorizedBranches } from "./BranchPicker";
 import { financeRequest, formatFinanceAmount as money } from "./Finance";
 import { replyToken, type Branded } from "./money";
@@ -146,10 +147,9 @@ export function DeploymentConsole({
       : command
       ? "?reference=" + encodeURIComponent(command.reference)
       : "";
-    const reply = await fetch(
+    const reply = await apiFetch(
       `/v2/operations/legacy/${encodeURIComponent(branch)}${suffix}`,
       {
-        credentials: "same-origin",
         method: posting ? "POST" : "GET",
         headers: posting ? { "Content-Type": "application/json" } : undefined,
         body: posting
@@ -164,15 +164,17 @@ export function DeploymentConsole({
         "등록된 v1 배포 또는 검토한 잔액이 바뀌었습니다. 기존 원장을 다시 조회하세요."
       );
     if (reply.status === 503) {
-      const error = (await reply.json()) as { error?: string };
-      if (error.error === "BUSY")
+      const error = await safeJson<{ error?: string }>(reply);
+      if (error?.error === "BUSY")
         throw new Error(
           "기존 인출 대사 중입니다. 같은 요청을 다시 확인하세요."
         );
     }
     if (!reply.ok)
       throw new Error("결과를 확인하지 못했습니다. 같은 요청을 확인하세요.");
-    setLegacy((await reply.json()) as Legacy);
+    const parsed = await safeJson<Legacy>(reply);
+    if (!parsed) throw new Error("결과를 확인하지 못했습니다. 같은 요청을 확인하세요.");
+    setLegacy(parsed);
   }
 
   return (
