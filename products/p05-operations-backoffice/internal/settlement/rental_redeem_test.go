@@ -201,13 +201,14 @@ func TestRentalRedeemWipeEndToEndAndSecurityGuards(t *testing.T) {
 }
 
 func TestPostgresRentalRedeemStoreMigration131(t *testing.T) {
-	dsn := os.Getenv("P05_COMMERCE_TEST_DATABASE_URL")
+	// The settlement package's PostgreSQL tests share one database; the integration suite sets only this one here.
+	dsn := os.Getenv("P05_SETTLEMENT_TEST_DATABASE_URL")
 	if dsn == "" {
-		t.Skip("requires disposable migrated PostgreSQL")
+		t.Skip("requires disposable PostgreSQL with P05 migrations")
 	}
 	cfg, err := pgx.ParseConfig(dsn)
-	if err != nil || !strings.HasPrefix(cfg.Database, "nu54_commerce_") {
-		t.Fatal("use disposable commerce database")
+	if err != nil || !strings.HasPrefix(cfg.Database, "nu54_settlement_") {
+		t.Fatal("use a disposable nu54_settlement_* database")
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
@@ -217,7 +218,7 @@ func TestPostgresRentalRedeemStoreMigration131(t *testing.T) {
 	}
 	defer admin.Close(context.Background())
 
-	role := "nu54_rred_" + strings.TrimPrefix(cfg.Database, "nu54_commerce_")
+	role := "nu54_rred_" + strings.TrimPrefix(cfg.Database, "nu54_settlement_")
 	if _, err := admin.Exec(ctx, "CREATE ROLE "+pgx.Identifier{role}.Sanitize()+" LOGIN IN ROLE nu54_p05_settlement"); err != nil {
 		t.Fatal(err)
 	}
