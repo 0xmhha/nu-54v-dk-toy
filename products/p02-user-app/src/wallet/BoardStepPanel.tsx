@@ -57,6 +57,8 @@ const locateFrames: [number, number][] = [[1, 1], [1, 399], [0, 1], [0, 649], [1
  * again, 0.3 s each; the PIN's own lights play over it. Which LEDs the chaser lights at tick `tick`.
  */
 export const pinChaseMs = 300;
+/** Four boxes, as many filled as digits the board kept: the count only, never a digit. */
+export const pinBoxes = (kept: number) => '●'.repeat(Math.max(0, Math.min(4, kept))) + '○'.repeat(4 - Math.max(0, Math.min(4, kept)));
 export const pinChase = (tick: number) => [0, 1, 2, 3].map(i => (((tick % 4) + 4) % 4 === i ? 1 : 0));
 
 function useChase(enabled: boolean) {
@@ -162,6 +164,11 @@ export function BoardStepPanel({wait, t}: {wait: BoardWait; t: (ko: string) => s
         <Text style={styles.doText} accessibilityLiveRegion="polite">{t(step.do)}</Text>
         {step.buttons.map(([button, how]) => <View key={button} style={styles.key}>
           <Text style={styles.keyName}>{button}</Text><Text style={styles.keyHow}>{t(how)}</Text></View>)}
+        {!!wait.pin && <View testID="board-pin-progress" accessible
+          accessibilityLabel={`${t(wait.pin.entry === 1 ? '처음 입력' : '확인 입력')} · ${t('4자리 중')} ${wait.pin.kept}${t('자리 입력')}`}>
+          <Text style={styles.keyHow}>{t(wait.pin.entry === 1 ? '처음 입력' : '확인 입력')}</Text>
+          <Text style={styles.pinBoxes}>{pinBoxes(wait.pin.kept)}</Text>
+        </View>}
         {!!wait.substeps?.length && <View accessibilityRole="list" testID="board-step-substeps">{wait.substeps.map((part, i) =>
           <Text key={part} style={styles.small}>{`${i + 1}. ${t(part)}`}</Text>)}</View>}
         {!!step.led && <Text style={styles.small}>{t('표시등') + ' · ' + t(step.led)}</Text>}
@@ -180,6 +187,7 @@ export function BoardStepPanel({wait, t}: {wait: BoardWait; t: (ko: string) => s
 const ink = '#f4f8ed', mint = '#d4efa7', soft = '#cfe0cf', green = '#174b38';
 const styles = StyleSheet.create({
   panel: {backgroundColor: green, borderRadius: 14, padding: 14, gap: 10},
+  pinBoxes: {color: '#fff', fontFamily: font, fontSize: 22, letterSpacing: 6},
   head: {flexDirection: 'row', justifyContent: 'space-between', gap: 10},
   headText: {color: mint, fontFamily: font, fontSize: 13, flexShrink: 1}, headCount: {color: '#fff', fontFamily: font, fontSize: 13, fontWeight: '700'},
   track: {flexDirection: 'row', gap: 4}, trackItem: {flex: 1, minWidth: 0},

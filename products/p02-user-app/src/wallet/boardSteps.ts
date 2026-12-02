@@ -11,7 +11,8 @@ export type BoardFlowId = 'register' | 'sign' | 'order' | 'address' | 'return' |
 export type BoardStep = {label: string; do: string; buttons: [BoardButton, string][]; led?: string; app: string; pending?: string};
 export type BoardWait = {flow: BoardFlowId; step: BoardStepId; /** Replaces the step's own note. */ note?: string;
   /** Replaces "지금 할 일" above the step. */ title?: string;
-  /** Parts of the step in their order, listed under its buttons. */ substeps?: string[]};
+  /** Parts of the step in their order, listed under its buttons. */ substeps?: string[];
+  /** The PIN entry the board reports: which entry and how many digits are kept (never a digit). */ pin?: {entry: 1 | 2; kept: number}};
 
 export const boardSteps: Record<BoardStepId, BoardStep> = {
   window: {label: '연결 창 열기', do: '보드의 SW4를 1초 이상 길게 누르세요.',

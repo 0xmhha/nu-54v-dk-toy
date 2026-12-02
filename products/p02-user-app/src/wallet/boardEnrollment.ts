@@ -38,6 +38,16 @@ export function boardNameSuffix(name: string) {
   return /^NU54 ([0-9a-f]{6})$/.exec(name)?.[1];
 }
 
+/**
+ * The SW4 window in a board's scan response (firmware 4ce7a320): manufacturer data of company 0xFFFF, 'N', '5', flags,
+ * bit 0 set while the window is open. The scan reports the bytes after the company id in hex. Undefined when the board
+ * sends none (earlier firmware) or something else.
+ */
+export function boardWindowOpen(maker: unknown): boolean | undefined {
+  const flags = typeof maker === 'string' ? /^4e35([0-9a-f]{2})$/.exec(maker)?.[1] : undefined;
+  return flags === undefined ? undefined : (parseInt(flags, 16) & 1) === 1;
+}
+
 /** The last six hex digits of the board's ID, which the board's label shows (board-held-enrollment.md 11, decision 2). */
 export const boardIdSuffix = (device: string) => device.slice(-6);
 

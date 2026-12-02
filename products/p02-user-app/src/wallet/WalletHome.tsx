@@ -56,7 +56,7 @@ import {color, font} from '../ui/theme.ts';
 import type {BoardWait} from './boardSteps.ts';
 import {importEnrollment, OWNER_GATT, type CommissioningPins, type Enrollment, type OwnerStatus, type SpendingStatus} from './ownerWire.ts';
 import {WalletGlyph} from '../ui/WalletGlyph.tsx';
-import {boardCheckBusy, boardCheckFailure, boardName, boardNameSuffix, boardCheckLine, boardCheckReason, boardIdSuffix, enrollmentAuthorities, registrationWindowSentence, type BoardCheckState, type BoardCheckStep} from './boardEnrollment.ts';
+import {boardCheckBusy, boardCheckFailure, boardName, boardNameSuffix, boardWindowOpen, boardCheckLine, boardCheckReason, boardIdSuffix, enrollmentAuthorities, registrationWindowSentence, type BoardCheckState, type BoardCheckStep} from './boardEnrollment.ts';
 
 // The cloud wallet stays out of the menus in this release; its screens and code remain.
 const showCloudWallet: boolean = false;
@@ -328,7 +328,8 @@ export function WalletHome({rental, orders, permission, honorExistingRental, onP
   const [busy, setBusy] = useState(false);
   const [publicKey, setPublicKey] = useState('');
   const [retiring, setRetiring] = useState(false);
-  const [found, setFound] = useState<{address: string; name: string}[]>([]);
+  /** `window`: what the board's scan response says of its SW4 window, when it says anything (boardWindowOpen). */
+  const [found, setFound] = useState<{address: string; name: string; window?: boolean}[]>([]);
   /** Where the search, the check and the clock of a board stand (W04, W06). */
   const [check, setCheck] = useState<BoardCheckState>();
   /** The address whose pinned TLS session reached the board this phone keeps: that row is the phone's own board. */
@@ -521,7 +522,7 @@ export function WalletHome({rental, orders, permission, honorExistingRental, onP
             boardNameSuffix(entry.name) ? 'name:' + entry.name : merged ? OWNER_GATT.service : 'address:' + entry.address;
           heard.add(key(item));
           setCheck({stage:'scanning',count:heard.size,left:left()});
-          const row = {address:item.address,name:item.name};
+          const row = {address:item.address,name:item.name,window:boardWindowOpen(item.maker)};
           setFound(previous => previous.some(entry => key(entry) === key(row))
             ? previous.map(entry => key(entry) === key(row) ? row : entry) : [...previous, row]);
         } catch {
@@ -711,12 +712,16 @@ export function WalletHome({rental, orders, permission, honorExistingRental, onP
         const pinStarted = () => waitOnBoard({flow:'register',step:'pin',title:'보드에서 PIN을 정하세요',
           substeps:['처음 입력','같은 PIN 한 번 더(확인)'],
           note:'앱은 보드가 몇 번째 입력을 기다리는지 볼 수 없습니다. 보드가 두 번째 입력을 기다리면 같은 PIN을 다시 입력하세요.'},'보드에서 PIN을 정하세요');
+        // A board that reports the PIN entry (firmware 4ce7a320) says which entry and how many digits are kept, never a digit.
+        const pinProgress = (pin: {entry: 1 | 2; kept: number}) => waitOnBoard({flow:'register',step:'pin',title:'보드에서 PIN을 정하세요',
+          substeps:['처음 입력','같은 PIN 한 번 더(확인)'],pin,
+          note:pin.entry === 2 || pin.kept === 4 ? '같은 PIN을 한 번 더 입력하세요' : 'PIN 4자리를 입력하세요. 앱에는 입력한 자리 수만 보이고 숫자는 보이지 않습니다.'},'보드에서 PIN을 정하세요');
         const before = action === 'register' ? await session.status() : undefined;
         const starting = before?.state === 'new' || before?.state === 'released';
         if (starting && (currentStorage.current?.verified || currentStorage.current?.spendingBoard)) await forgetBoardAccount();
         let confirmed: OwnerStatus;
         try {
-          confirmed = action === 'register' ? await session.register(confirm, () => setCheck({stage:'clock'}), pinStarted)
+          confirmed = action === 'register' ? await session.register(confirm, () => setCheck({stage:'clock'}), pinStarted, pinProgress)
             : action === 'revoke' ? await session.revoke(confirm) : await session.status();
         } catch (error) {
           if (action === 'register' && session.registrationRefused) {
@@ -2105,7 +2110,10 @@ export function WalletHome({rental, orders, permission, honorExistingRental, onP
           {isPersonal && stored.verified && <Action title={language === 'ko' ? '보호 정책 읽기' : 'Read device policy'} disabled={busy}
             run={() => refreshPolicy(item.address)} />}
           {retiring && <Action title={t('기기에서 이 휴대전화 권한 철회')} disabled={busy} run={() => open(item.address,'revoke')} />}
-          <Action title={t('기기 등록 시작')}  disabled={busy || status?.state === 'active'} run={() => open(item.address, 'register')} />
+          {item.window !== undefined && <Text style={styles.body} testID={`board-window-${index + 1}`}>
+            {t(item.window ? '연결 창 열림' : '보드의 SW4를 1초 이상 누르세요 (연결 창이 닫혀 있음)')}</Text>}
+          {/* A board that says its SW4 window is closed takes no registration: the owner opens it first. */}
+          <Action title={t('기기 등록 시작')}  disabled={busy || status?.state === 'active' || item.window === false} run={() => open(item.address, 'register')} />
         </View>)}
         {status?.state === 'active' && stored.verified?.boardFingerprint === status.device &&
           BigInt(stored.verified.generation) === status.generation && <>

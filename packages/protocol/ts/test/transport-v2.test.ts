@@ -180,3 +180,30 @@ test("progress also observes a pending manage request, the proof of a registrati
   clockOwner.send(clock).forEach((fragment) => clockBoard.receive(fragment, 2n));
   assert.throws(() => clockBoard.send({ ...progress, id: clock.id, expires: clock.expires }), /progress/);
 });
+
+test("the PIN entry's progress comes as often as a registration's proof waits, and only for it", () => {
+  const pair = (generation = 5n) => {
+    const ownerLink = new V2Link("management", "owner", epoch, board, new V2Journal(2));
+    const boardLink = new V2Link("management", "board", epoch, owner, new V2Journal(2));
+    ownerLink.enableApprovalProgress(generation);
+    boardLink.enableApprovalProgress(5n);
+    return { ownerLink, boardLink };
+  };
+  const pin = (entry: number, kept: number, generation = 5n) =>
+    hexToBytes("02" + entry.toString(16).padStart(2, "0") + kept.toString(16).padStart(2, "0") + generation.toString(16).padStart(16, "0"));
+  const { ownerLink, boardLink } = pair();
+  const proof: V2Request = { ...request, command: "manage", payload: Uint8Array.of(2) };
+  ownerLink.send(proof).forEach((fragment) => boardLink.receive(fragment, 2n));
+  const at = { ...progress, id: proof.id, expires: proof.expires };
+  ownerLink.receive(boardLink.send(at)[0], 2n);
+  for (const [entry, kept] of [[1, 0], [1, 1], [1, 4], [2, 0], [2, 3], [2, 0]])
+    assert.deepEqual(ownerLink.receive(boardLink.send({ ...at, payload: pin(entry, kept) })[0], 2n)?.request.payload, pin(entry, kept));
+  for (const bad of [pin(3, 0), pin(0, 0), pin(1, 5), pin(1, 0, 6n)]) assert.throws(() => boardLink.send({ ...at, payload: bad }), /progress/);
+  // Not for an order, and not for a link that offered nothing.
+  const order = pair();
+  order.ownerLink.send(request).forEach((fragment) => order.boardLink.receive(fragment, 2n));
+  assert.throws(() => order.boardLink.send({ ...progress, payload: pin(1, 0) }), /progress/);
+  const silent = new V2Link("management", "board", epoch, owner, new V2Journal(2));
+  new V2Link("management", "owner", epoch, board, new V2Journal(2)).send(proof).forEach((fragment) => silent.receive(fragment, 2n));
+  assert.throws(() => silent.send({ ...at, payload: pin(1, 0) }), /progress/);
+});

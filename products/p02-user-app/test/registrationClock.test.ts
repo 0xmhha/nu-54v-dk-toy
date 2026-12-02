@@ -22,7 +22,7 @@ const status = (state: number, generation: bigint, who: Uint8Array = new Uint8Ar
  * `noProgress` (a board that ends the session on it), and tells the proof's SW1 with one APPROVAL_PROGRESS when it was
  * offered.
  */
-function harness(clockResult: number, existingOwner = false, options: {silentSw1?: boolean} = {}) {
+function harness(clockResult: number, existingOwner = false, options: {silentSw1?: boolean; pinSteps?: [number, number][]} = {}) {
   const epoch = new Uint8Array(16).fill(7);
   const board = new V2Link('management', 'board', epoch, owner, new V2Journal(16));
   const decoder = new V2StreamDecoder();
@@ -62,6 +62,11 @@ function harness(clockResult: number, existingOwner = false, options: {silentSw1
           if (challenge[1] === 1 && !options.silentSw1)
             for (const response of board.send({command: 'approval.progress', id, expires, payload: concat(Uint8Array.of(1), bigToBytes(1n, 8))}))
               replies.push(encodeV2StreamFrame(response));
+          // The PIN entry: which entry and how many digits are kept (firmware 4ce7a320), as often as it changes.
+          if (challenge[1] === 1 && !options.silentSw1)
+            for (const [entry, kept] of options.pinSteps ?? [])
+              for (const response of board.send({command: 'approval.progress', id, expires, payload: concat(Uint8Array.of(2, entry, kept), bigToBytes(1n, 8))}))
+                replies.push(encodeV2StreamFrame(response));
           reply = challenge[1] === 1 ? status(1, 1n, owner) : status(3, 2n);
           active = challenge[1] === 1;
         }
@@ -146,4 +151,34 @@ test('a revocation offers no progress', async () => {
     await session.revoke(() => {});
     expect(seen.some(entry => entry.payload[0] === 0x76)).toBe(false);
   } finally { session.close(); }
+});
+
+test('the PIN entry progress reaches the caller as entry and digits kept, as often as the board sends it', async () => {
+  const steps: [number, number][] = [[1, 0], [1, 1], [1, 4], [2, 0], [2, 2], [2, 0], [2, 4]];
+  const {session} = harness(5, false, {pinSteps: steps});
+  const seen: string[] = [];
+  try {
+    await session.connect('board-1');
+    await session.register(() => {}, undefined, () => seen.push('sw1'), pin => seen.push(`${pin.entry}:${pin.kept}`));
+    expect(seen).toEqual(['sw1', ...steps.map(([entry, kept]) => `${entry}:${kept}`)]);
+  } finally { session.close(); }
+});
+
+test('the registration begin lives 295 seconds, so its proof waits for SW1 and both PIN entries; a revocation keeps 150', async () => {
+  const registration = harness(5);
+  try {
+    await registration.session.connect('board-1');
+    await registration.session.register(() => {});
+    const begin = registration.seen.find(entry => entry.command === 'manage' && entry.payload[0] === 1)!;
+    expect(begin.expires - begin.at >= 293n && begin.expires - begin.at <= 295n).toBe(true);
+    const proof = registration.seen.find(entry => entry.payload[0] === 2)!;
+    expect(proof.expires).toBe(begin.expires);
+  } finally { registration.session.close(); }
+  const revocation = harness(5, true);
+  try {
+    await revocation.session.connect('board-1');
+    await revocation.session.revoke(() => {});
+    const begin = revocation.seen.find(entry => entry.command === 'manage' && entry.payload[0] === 1)!;
+    expect(begin.expires - begin.at <= 150n).toBe(true);
+  } finally { revocation.session.close(); }
 });

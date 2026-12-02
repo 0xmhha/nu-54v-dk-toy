@@ -37,6 +37,8 @@ const SIGNED_QUOTE = quoteV2Layout.unsignedSize + quoteV2Layout.signatureSize;
 
 export const V2_APPROVAL_PROGRESS_OP = 0x76;
 const APPROVAL_PROGRESS_SIZE = 9;
+/** The PIN entry's progress during a registration (tag 2): [2, entry (1 or 2), digits kept (0..4), generation (8)]. */
+export const V2_PIN_PROGRESS_SIZE = 11;
 
 export function encodeApprovalProgressOffer(generation: bigint): Uint8Array {
   if (typeof generation !== "bigint" || generation <= 0n || generation > MAX_TIME)
@@ -326,8 +328,15 @@ export class V2Link {
       if (!this.pending || this.pending.expires !== request.expires || !equalBytes(this.pending.id, request.id)) {
         throw new Error("reply does not match the outstanding request");
       }
+      // The PIN entry of a registration (tag 2, C matches_outstanding): as often as the proof waits, never a digit.
+      const pin = request.command === "approval.progress" && request.payload.length === V2_PIN_PROGRESS_SIZE && request.payload[0] === 2;
+      if (pin && (!this.approvalGeneration || this.pending.command !== "manage" || !this.pending.fresh ||
+          (request.payload[1] !== 1 && request.payload[1] !== 2) || request.payload[2] > 4 ||
+          view(request.payload).getBigUint64(3) !== this.approvalGeneration)) {
+        throw new Error("invalid approval progress");
+      }
       // An order (pay.prepare), or a registration's proof (manage) whose SW1 starts the PIN (C matches_outstanding).
-      if (request.command === "approval.progress" &&
+      if (!pin && request.command === "approval.progress" &&
           (!this.approvalGeneration || (this.pending.command !== "pay.prepare" && this.pending.command !== "manage") ||
            !this.pending.fresh || this.pending.reported || request.payload.length !== APPROVAL_PROGRESS_SIZE || request.payload[0] !== 1 ||
            view(request.payload).getBigUint64(1) !== this.approvalGeneration)) {

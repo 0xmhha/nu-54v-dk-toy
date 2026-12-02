@@ -36,6 +36,8 @@ export type OwnerApprovalProgress = {
   device: string; owner: string; generation: bigint; request: string; expires: bigint;
 };
 type OwnershipProof = {publicKey: Uint8Array; fingerprint: string};
+/** Where the owner is in setting the PIN: entry 1 the PIN, 2 the same PIN again; digits kept so far (0..4). */
+export type PinProgress = {entry: 1 | 2; kept: number};
 export type LostPhoneContext = {challenge:string; device:string; replacement:string; generation:bigint; address:string};
 const time = () => BigInt(Math.floor(Date.now() / 1000));
 
@@ -118,7 +120,7 @@ export class OwnerSession {
   private ready?: {resolve: () => void; reject: (e: Error) => void};
   private pending?: {
     resolve: (response: V2Request) => void; reject: (error: Error) => void;
-    progress?: (active: boolean) => void;
+    progress?: (active: boolean, payload?: Uint8Array) => void;
   };
   private approvalProgressGeneration?: bigint;
   /** The session was closed, by its caller or by a session that took the board: it does nothing further. */
@@ -464,7 +466,7 @@ export class OwnerSession {
       this.decode.feed(fromBase64(data.clear), frame => {
         const reply = link.receive(frame,time());
         if (reply && reply.request.command === 'approval.progress' && this.pending?.progress) {
-          this.pending.progress(true);
+          this.pending.progress(true, reply.request.payload);
         } else if (reply && reply.request.command === 'reply' && this.pending) {
           const pending = this.pending;
           this.pending = undefined;
@@ -514,7 +516,7 @@ export class OwnerSession {
 
   private async invoke(payload: Uint8Array, ttl = 10, replyTimeout = ttl,
     command:V2Request['command']='manage', fixed?:{id:Uint8Array;expires:bigint},
-    display?:(binding:OwnerDisplayBinding)=>void, progress?:(active:boolean)=>void) {
+    display?:(binding:OwnerDisplayBinding)=>void, progress?:(active:boolean,payload?:Uint8Array)=>void) {
     const handle = this.answered;
     this.answered = undefined;
     try {
@@ -541,7 +543,7 @@ export class OwnerSession {
 
   private async request(payload: Uint8Array, ttl: number, replyTimeout: number,
     command:V2Request['command'], fixed?:{id:Uint8Array;expires:bigint},
-    display?:(binding:OwnerDisplayBinding)=>void, progress?:(active:boolean)=>void) {
+    display?:(binding:OwnerDisplayBinding)=>void, progress?:(active:boolean,payload?:Uint8Array)=>void) {
     if (!this.link || this.ended || this.pending) throw new Error('OWNER_SESSION_STATE');
     // A board nobody vouched for yet is asked for its status and its document alone.
     if (this.discovering && (command !== 'manage' || (payload[0] !== 3 && payload[0] !== boardDocumentOperation) || payload.length !== 1))
@@ -1413,14 +1415,15 @@ export class OwnerSession {
     link.acceptApprovalProgressOffer(reply.payload, generation);
   }
 
-  async register(onConfirm: () => void, onClock?: () => void, onPinStart?: () => void): Promise<OwnerStatus> {
+  async register(onConfirm: () => void, onClock?: () => void, onPinStart?: () => void,
+    onPinProgress?: (progress: PinProgress) => void): Promise<OwnerStatus> {
     const own = await this.identity();
     const status = await this.status();
     if (status.state === 'active' && status.owner === own.fingerprint) return status;
     // A reset board keeps counting generations, so an answer of the former owner never fits again.
     if (status.state !== 'released' && (status.state !== 'new' || status.generation !== 0n)) throw new Error('OWNER_ALREADY_BOUND');
     await this.offerRegistrationProgress(status.generation + 1n);
-    return this.proveOwner(1,own,status,onConfirm,onClock,onPinStart);
+    return this.proveOwner(1,own,status,onConfirm,onClock,onPinStart,onPinProgress);
   }
 
   async revoke(onConfirm: () => void): Promise<OwnerStatus> {
@@ -1437,10 +1440,11 @@ export class OwnerSession {
   registrationRefused = false;
 
   private async proveOwner(operation: 1 | 3, own: OwnershipProof, previous: OwnerStatus, onConfirm: () => void, onClock?: () => void,
-    onPinStart?: () => void) {
+    onPinStart?: () => void, onPinProgress?: (progress: PinProgress) => void) {
     let begun;
     try {
-      begun = await this.invoke(ownerBegin(operation,own.fingerprint),actionTtl,60);
+      // A registration waits for SW1 and two PIN entries: its begin and proof live as long as a request may (295 s).
+      begun = await this.invoke(ownerBegin(operation,own.fingerprint),operation === 1 ? returnTtl : actionTtl,60);
     } catch (error) {
       if (operation === 1 && error instanceof Error && error.message === 'OWNER_DISCONNECTED' && !this.closed) this.registrationRefused = true;
       throw error;
@@ -1455,7 +1459,12 @@ export class OwnerSession {
     onConfirm();
     // The board says once, while the proof waits, that SW1 was pressed and the PIN begins.
     // Taken whether or not the caller listens: a progress nobody waits for would end the session.
-    const pinStarted = operation === 1 ? (active: boolean) => { if (active) onPinStart?.(); } : undefined;
+    // Tag 1: SW1 taken; tag 2: the PIN entry's progress, the count of digits kept and never a digit (firmware 4ce7a320).
+    const pinStarted = operation === 1 ? (active: boolean, payload?: Uint8Array) => {
+      if (!active) return;
+      if (payload?.length === 11 && payload[0] === 2) onPinProgress?.({entry: payload[1] as 1 | 2, kept: payload[2]});
+      else onPinStart?.();
+    } : undefined;
     const proven = await this.invoke(ownerProof(reply.payload,own.publicKey,signed),remaining,remaining,'manage',undefined,undefined,pinStarted);
     const final = readStatus(proven.reply.payload,this.profile.device);
     const expectedState = operation === 1 ? 'active' : 'revoked';

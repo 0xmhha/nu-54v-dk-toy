@@ -154,6 +154,10 @@ class RenterBleModule(private val context: ReactApplicationContext) : NativeRent
         .put("address", result.device.address)
         .put("name", record.deviceName ?: result.device.name ?: "")
         .put("rssi", result.rssi)
+      // The board's state (firmware 4ce7a320): company 0xFFFF, then 'N', '5', flags; Android gives the bytes after the id.
+      record.getManufacturerSpecificData(0xFFFF)?.let { data ->
+        if (data.size <= 8) json.put("maker", data.joinToString("") { "%02x".format(it) })
+      }
       emitOnScan(json.toString())
     }
 

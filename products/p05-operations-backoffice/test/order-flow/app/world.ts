@@ -127,7 +127,8 @@ const listen = <T extends (...args: never[]) => void>(set: Set<T>, run: T) => { 
 const scans = new Set<(raw: string) => void>();
 export const renterBle = {
   onScan: (run: (raw: string) => void) => listen(scans, run),
-  async scanOwner() { for (const run of scans) run(JSON.stringify({address: 'board-1', name: 'NU54DK', rssi: -40})); },
+  // The board's scan response says its SW4 window is open ('N', '5', flags 1), as the firmware does while it is.
+  async scanOwner() { for (const run of scans) run(JSON.stringify({address: 'board-1', name: 'NU54DK', rssi: -40, maker: '4e3501'})); },
   async stopScan() {},
   async connectOwner() { return 247; },
   async writeFragment(chunk: string) { await board.data(chunk); },

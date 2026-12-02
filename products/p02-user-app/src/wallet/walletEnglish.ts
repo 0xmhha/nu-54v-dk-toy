@@ -623,6 +623,12 @@ export const english: Record<string,string> = {
     'The app cannot see which entry the board waits for. When the board waits for the second entry, enter the same PIN again.',
   'PIN 입력 중':'Entering the PIN',
   'LED 하나씩 차례로':'One LED at a time',
+  '확인 입력':'Confirmation entry',
+  '4자리 중':'of 4 digits,',
+  '자리 입력':'entered',
+  '같은 PIN을 한 번 더 입력하세요':'Enter the same PIN once more',
+  'PIN 4자리를 입력하세요. 앱에는 입력한 자리 수만 보이고 숫자는 보이지 않습니다.':'Enter the 4-digit PIN. The app sees how many digits are entered, never the digits.',
+  '보드의 SW4를 1초 이상 누르세요 (연결 창이 닫혀 있음)':'Hold SW4 on the board for at least 1 second (the connection window is closed)',
   '시작할 때 두 번, 입력하는 동안 LED 하나씩 차례로(1→2→3→4, 0.3초씩), 누를 때마다 짧게, 다음 자리로 넘어갈 때 0.5초, SW2로 지우면 짧게 한 번 뒤 0.3초':
     'Two blinks at the start, one LED at a time while entering (1→2→3→4, 0.3 s each), a short flash per press, 0.5 s when moving to the next digit, a short flash then 0.3 s when SW2 clears',
   '보드 라벨의 끝 6자리와 같은지 확인하세요. 다르면 보드에서 SW2를 눌러 거절하세요.':
