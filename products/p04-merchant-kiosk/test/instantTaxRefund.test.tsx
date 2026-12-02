@@ -712,11 +712,21 @@ test('MerchantScreen sends touristTaxRefund on order.create and renders net paya
   });
   try {
     const pressBtn = async (label: string) => {
-      const btn = tree.root.findAll(
-        (n) =>
-          (n.props.label === label && typeof n.props.run === 'function') ||
-          (n.props.accessibilityLabel === label && typeof n.props.onPress === 'function'),
-      )[0];
+      const find = () =>
+        tree.root.findAll(
+          (n) =>
+            (n.props.label === label && typeof n.props.run === 'function') ||
+            (n.props.accessibilityLabel === label && typeof n.props.onPress === 'function'),
+        )[0];
+      // The screen loads its profile and terminal state asynchronously; on a busy runner that can take
+      // longer than the first act, so wait for the button instead of assuming one tick is enough.
+      let btn = find();
+      for (let i = 0; !btn && i < 200; i++) {
+        await Renderer.act(async () => {
+          await new Promise((resolve) => setTimeout(resolve, 25));
+        });
+        btn = find();
+      }
       expect(btn).toBeDefined();
       await Renderer.act(async () => {
         (btn.props.run ?? btn.props.onPress)();
