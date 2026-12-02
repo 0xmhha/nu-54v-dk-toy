@@ -11,6 +11,7 @@
  * interrupt handler matches both the port and the pin.
  */
 #include "board_io.h"
+#include "nu54_hw_v2.h"
 
 #include <errno.h>
 #include <zephyr/drivers/gpio.h>
@@ -47,6 +48,7 @@ static nu54_chord_t reset_chord; /* SW2 and SW3 together */
 static atomic_t debounce_pending;
 static atomic_t current_prompt, edge_prompt[BOARD_IO_COUNT];
 static uint32_t gesture_prompt[BOARD_IO_COUNT];
+static atomic_t hw_sw_debounced_mask, hw_sw_chord_mask, hw_sw_last_hold_ms;
 
 K_MSGQ_DEFINE(button_events, sizeof(board_button_event_t), 8, 4);
 
@@ -74,6 +76,9 @@ static void hold_poll_fn(struct k_work *work)
 		/* The pair means only the reset gesture, never a rejection or the recovery window. */
 		nu54_button_suppress(&state[1]);
 		nu54_button_suppress(&state[2]);
+		atomic_set(&hw_sw_chord_mask, NU54_SW_CHORD_RESET);
+	} else {
+		atomic_set(&hw_sw_chord_mask, 0);
 	}
 	nu54_button_event_t chord = nu54_chord_tick(&reset_chord, both, now);
 	if (chord != NU54_BTN_NONE) {
@@ -82,16 +87,27 @@ static void hold_poll_fn(struct k_work *work)
 	}
 #endif
 
+	uint8_t debounced = 0;
+	uint32_t max_hold = 0;
 	for (uint8_t i = 0; i < BOARD_IO_COUNT; i++) {
 		if (!state[i].pressed) {
 			continue;
 		}
 		if (gpio_pin_get_dt(&buttons[i]) > 0) {
+			uint32_t held = now - state[i].pressed_at;
+			if (held > max_hold) max_hold = held;
+			debounced |= (uint8_t)(1u << i);
 			post(i, nu54_button_tick(&state[i], now));
 			any_held = true;
 		} else {
+			uint32_t held = now - state[i].pressed_at;
+			if (held > max_hold) max_hold = held;
 			post(i, nu54_button_update(&state[i], false, now));
 		}
+	}
+	atomic_set(&hw_sw_debounced_mask, debounced);
+	if (max_hold > 0) {
+		atomic_set(&hw_sw_last_hold_ms, (atomic_val_t)(max_hold > UINT16_MAX ? UINT16_MAX : max_hold));
 	}
 	if (any_held) {
 		k_work_schedule(&hold_poll, K_MSEC(HOLD_POLL_MS));
@@ -185,4 +201,16 @@ void board_io_set_prompt(uint32_t prompt)
 int board_button_wait(board_button_event_t *out, int32_t timeout_ms)
 {
 	return k_msgq_get(&button_events, out, timeout_ms < 0 ? K_FOREVER : K_MSEC(timeout_ms));
+}
+
+void nu54_hw_v2_sw_telemetry(uint8_t *raw_mask, uint8_t *debounced_mask, uint8_t *chord_mask, uint16_t *last_hold_ms)
+{
+	uint8_t raw = 0;
+	for (uint8_t i = 0; i < BOARD_IO_COUNT; i++) {
+		if (gpio_pin_get_dt(&buttons[i]) > 0) raw |= (uint8_t)(1u << i);
+	}
+	if (raw_mask) *raw_mask = raw;
+	if (debounced_mask) *debounced_mask = (uint8_t)(atomic_get(&hw_sw_debounced_mask) & NU54_SW_MASK_ALL);
+	if (chord_mask) *chord_mask = (uint8_t)(atomic_get(&hw_sw_chord_mask) & NU54_SW_MASK_ALL);
+	if (last_hold_ms) *last_hold_ms = (uint16_t)atomic_get(&hw_sw_last_hold_ms);
 }

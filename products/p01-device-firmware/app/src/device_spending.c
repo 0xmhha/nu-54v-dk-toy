@@ -15,6 +15,7 @@
 #define SPEND_RESET_UID ((psa_storage_uid_t)0x5570)
 #define SPEND_ADDRESS_UID ((psa_storage_uid_t)0x5571)
 #define SPEND_RETURN_UID ((psa_storage_uid_t)0x5572)
+#define SPEND_BTC_RETURN_UID ((psa_storage_uid_t)NU54_BTC_RETURN_UID)
 #define SPEND_RESET_MARK UINT32_C(0x4e355257)
 
 /* device_install.h, whose other declarations need the TLS headers. */
@@ -160,8 +161,8 @@ int device_spending_erase(void)
 	forget_wallet();
 	if (store(SPEND_RESET_UID, &mark, sizeof(mark)) || !destroy_key() ||
 	    device_recovery_pin_erase() || device_order_erase() || !gone(psa_its_remove(SPEND_RETURN_UID)) ||
-	    !gone(psa_its_remove(SPEND_ADDRESS_UID)) || device_install_forget() ||
-	    nu54_vault_release(device_vault_owner())) return -1;
+	    !gone(psa_its_remove(SPEND_BTC_RETURN_UID)) || !gone(psa_its_remove(SPEND_ADDRESS_UID)) ||
+	    device_install_forget() || nu54_vault_release(device_vault_owner())) return -1;
 	/* The mark goes only after the key store says there is no key. Until then the reset is not
 	 * done: it reports a failure, and the next start comes back here before anything else. */
 	if (!key_absent()) return -1;
@@ -246,4 +247,40 @@ int device_spending_set_return(const uint8_t target[20])
 	if (!ready || !wallet || !memcmp(target, address, sizeof(address)) ||
 	    load(SPEND_RETURN_UID, existing, sizeof(existing)) != 1) return -1;
 	return store(SPEND_RETURN_UID, target, 20);
+}
+
+static bool btc_script_ok(const uint8_t *script, uint8_t len)
+{
+	uint8_t acc = 0;
+	if (!script) return false;
+	if (len == NU54_BTC_RETURN_SCRIPT_P2WPKH) {
+		for (size_t i = 2; i < 22; ++i) acc |= script[i];
+		return script[0] == 0x00u && script[1] == 0x14u && acc != 0u;
+	}
+	if (len == NU54_BTC_RETURN_SCRIPT_MAX) {
+		for (size_t i = 2; i < 34; ++i) acc |= script[i];
+		return (script[0] == 0x00u || script[0] == 0x51u) && script[1] == 0x20u && acc != 0u;
+	}
+	return false;
+}
+
+bool device_spending_btc_return(uint8_t script[NU54_BTC_RETURN_SCRIPT_MAX], uint8_t *len)
+{
+	uint8_t raw[1 + NU54_BTC_RETURN_SCRIPT_MAX];
+	if (!ready || !wallet || !script || !len) return false;
+	if (load(SPEND_BTC_RETURN_UID, raw, sizeof(raw)) != 0 || !btc_script_ok(raw + 1, raw[0])) return false;
+	*len = raw[0];
+	memcpy(script, raw + 1, raw[0]);
+	return true;
+}
+
+int device_spending_set_btc_return(const uint8_t *script, uint8_t len)
+{
+	uint8_t existing[1 + NU54_BTC_RETURN_SCRIPT_MAX];
+	if (!ready || !wallet || !btc_script_ok(script, len)) return -1;
+	if (load(SPEND_BTC_RETURN_UID, existing, sizeof(existing)) != 1) return -1;
+	memset(existing, 0, sizeof(existing));
+	existing[0] = len;
+	memcpy(existing + 1, script, len);
+	return store(SPEND_BTC_RETURN_UID, existing, sizeof(existing));
 }

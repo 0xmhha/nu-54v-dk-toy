@@ -3,6 +3,7 @@
 
 #include "nu54_local_approval.h"
 #include "nu54_order.h"
+#include "../../../../packages/protocol/c/include/nu54_hw_v2.h"
 
 /* Local actions of the spending wallet that need SW1 and the PIN. */
 #define NU54_SPEND_SET_RETURN_OP 0x7a  /* op, address: once per wallet, until a reset */
@@ -28,8 +29,14 @@ typedef struct {
 	uint64_t amount, valid_before, generation, expires;
 	uint32_t prompt;
 	bool pending;
-	uint8_t chain;  /* NU54_SPEND_ACCOUNT_ADD_OP */
-	uint32_t index; /* NU54_SPEND_ACCOUNT_ADD_OP */
+	uint8_t chain;  /* NU54_SPEND_ACCOUNT_ADD_OP, NU54_SPEND_RETURN_V2_OP */
+	uint32_t index; /* NU54_SPEND_ACCOUNT_ADD_OP, NU54_SPEND_RETURN_V2_OP */
+	/* V2 extensions (0x87 multi-account EIP-3009 return, 0x8b BTC return script) */
+	uint64_t chain_id, valid_after;
+	uint8_t token[20], amount_u256[32];
+	uint8_t token_name[NU54_RETURN_V2_NAME_MAX], token_ver[NU54_RETURN_V2_VER_MAX];
+	uint8_t token_name_len, token_ver_len;
+	uint8_t btc_script[NU54_BTC_RETURN_SCRIPT_MAX], btc_script_len;
 } nu54_spend_action;
 
 /* Parses one request and keeps it until the physical answer. `earliest` bounds the transfer time. */
@@ -43,6 +50,12 @@ bool nu54_spend_consume(nu54_spend_action *, const nu54_v2_link *, uint64_t now,
 void nu54_spend_return_preimage(const uint8_t token[20], const uint8_t from[20], const uint8_t to[20],
 				uint64_t amount, uint64_t valid_before, const uint8_t nonce[32],
 				uint8_t out[NU54_LOCAL_PREIMAGE_SIZE]);
+
+/* V2 EIP-3009 TransferWithAuthorization preimage (arbitrary chainId, uint256 value, dynamic token domain). */
+int nu54_spend_return_preimage_v2(uint64_t chain_id, const uint8_t token[20], const uint8_t *name, size_t name_len,
+				  const uint8_t *version, size_t ver_len, const uint8_t from[20], const uint8_t to[20],
+				  const uint8_t amount[32], uint64_t valid_after, uint64_t valid_before,
+				  const uint8_t nonce[32], uint8_t out[NU54_LOCAL_PREIMAGE_SIZE]);
 
 /* An approved order can still execute until its authorization ends, so a reset or a return waits.
  * Without trusted time (no grant since boot) or for an unreadable record the board counts from

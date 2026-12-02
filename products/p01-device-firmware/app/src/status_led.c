@@ -3,6 +3,7 @@
 #include <zephyr/kernel.h>
 
 #include "board_io.h"
+#include "nu54_hw_v2.h"
 
 /* A pattern is pairs of on and off times in milliseconds. */
 typedef struct {
@@ -44,6 +45,31 @@ static const pattern_t *oneshot; /* plays over the ongoing pattern, then ends */
 static const pattern_t *playing;
 static uint8_t step; /* index of the half-step (on, off, on, off, ...) */
 static uint8_t chase; /* the LED P_PIN_CHASE lights next */
+static uint8_t active_led_mask;
+
+static uint8_t pattern_id_of(const pattern_t *p)
+{
+	if (!p) return NU54_LED_PAT_OFF;
+	if (p == &P_MODE) return NU54_LED_PAT_MODE;
+	if (p == &P_PAIRING) return NU54_LED_PAT_PAIRING;
+	if (p == &P_LOCATE) return NU54_LED_PAT_LOCATE;
+	if (p == &P_BONDED) return NU54_LED_PAT_BONDED;
+	if (p == &P_WAITING) return NU54_LED_PAT_WAITING;
+	if (p == &P_SIGNED) return NU54_LED_PAT_SIGNED;
+	if (p == &P_APPROVED) return NU54_LED_PAT_APPROVED;
+	if (p == &P_FAILED) return NU54_LED_PAT_FAILED;
+	if (p == &P_PIN_START) return NU54_LED_PAT_PIN_START;
+	if (p == &P_PIN_TAP) return NU54_LED_PAT_PIN_TAP;
+	if (p == &P_PIN_KEEP) return NU54_LED_PAT_PIN_KEEP;
+	if (p == &P_PIN_CLEAR) return NU54_LED_PAT_PIN_CLEAR;
+	if (p == &P_PRESSED) return NU54_LED_PAT_PRESSED;
+	if (p == &P_LOCKED) return NU54_LED_PAT_LOCKED;
+	if (p == &P_PIN_LOCKED) return NU54_LED_PAT_PIN_LOCKED;
+	if (p == &P_RESET_ARMED) return NU54_LED_PAT_RESET_ARMED;
+	if (p == &P_RESET_DONE) return NU54_LED_PAT_RESET_DONE;
+	if (p == &P_PIN_CHASE) return NU54_LED_PAT_PIN_CHASE;
+	return NU54_LED_PAT_OFF;
+}
 
 static void tick(struct k_work *w);
 static K_WORK_DELAYABLE_DEFINE(tick_work, tick);
@@ -51,6 +77,7 @@ static struct k_spinlock lock; /* callers are the session work queue and the mai
 
 static void lamp(bool on)
 {
+	active_led_mask = on ? NU54_LED_MASK_ALL : 0u;
 	for (uint8_t i = 0; i < BOARD_IO_COUNT; i++) {
 		board_led_set(i, on);
 	}
@@ -113,6 +140,7 @@ static void tick(struct k_work *w)
 	if (playing == &P_PIN_CHASE) {
 		/* One LED on, the others dark; its off half (0 ms) changes nothing. */
 		if (on) {
+			active_led_mask = (uint8_t)(1u << chase);
 			for (uint8_t i = 0; i < BOARD_IO_COUNT; i++) board_led_set(i, i == chase);
 			chase = (uint8_t)((chase + 1) % BOARD_IO_COUNT);
 		}
@@ -285,4 +313,12 @@ void status_led_reset_armed(bool on)
 void status_led_reset_done(void)
 {
 	play(&P_RESET_DONE);
+}
+
+void nu54_hw_v2_led_telemetry(uint8_t *led_mask, uint8_t *pattern_id)
+{
+	k_spinlock_key_t key = k_spin_lock(&lock);
+	if (led_mask) *led_mask = active_led_mask;
+	if (pattern_id) *pattern_id = pattern_id_of(playing);
+	k_spin_unlock(&lock, key);
 }

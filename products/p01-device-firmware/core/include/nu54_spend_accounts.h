@@ -34,6 +34,10 @@ typedef struct {
 
 const nu54_spend_chain *nu54_spend_chain_get(uint8_t code); /* NULL for a code the board does not know */
 int nu54_spend_path(uint8_t code, uint32_t index, uint32_t path[NU54_SPEND_PATH_DEPTH]);
+/* BIP-84 Bitcoin testnet path m/84'/1'/0'/branch/index (branch 0=external, 1=change). */
+int nu54_spend_btc_path(uint32_t branch, uint32_t index, uint32_t path[NU54_SPEND_PATH_DEPTH]);
+/* Native SegWit v0 P2WPKH scriptPubKey: 0x00 0x14 <20B hash160>. */
+int nu54_spend_btc_p2wpkh_script(const uint8_t hash[20], uint8_t out[22]);
 
 /* The stored list: a version byte and the number of active indices per chain, in code order. A
  * wallet always has StableNet index 0, made with the seed. */

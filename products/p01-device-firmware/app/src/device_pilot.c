@@ -23,6 +23,13 @@ _Static_assert(NU54_EVM_SIWE_OP != NU54_CHAIN_XPUB_OP, "Each management request 
 #if defined(CONFIG_NU54_SPENDING_HD)
 #include "device_spending_hd.h"
 #endif
+#if defined(CONFIG_NU54_HW_V2)
+#include "nu54_hw_v2.h"
+bool device_spending_btc_return(uint8_t script[NU54_BTC_RETURN_SCRIPT_MAX], uint8_t *len);
+int device_spending_set_btc_return(const uint8_t *script, uint8_t len);
+static nu54_hw_v2_mode_state hw_v2_mode;
+static bool hw_v2_telemetry_subscribed;
+#endif
 #endif
 #include "device_firmware_power.h"
 #if defined(CONFIG_NU54_EXPERIMENTAL_OWNER_LIMITS_PSA)
@@ -597,9 +604,20 @@ static int spending_request(const nu54_v2_request *request, uint64_t now, const 
 	      memcmp(vault->record.owner, link.peer_identity, sizeof(vault->record.owner)))) ||
 	    next_prompt == (NU54_PILOT_PROMPT_MASK >> 1) - 1) return -1;
 	if (op != NU54_SPEND_SET_RETURN_OP && op != NU54_SPEND_PIN_CHANGE_OP && op != NU54_SPEND_ACCOUNT_ADD_OP &&
+#if defined(CONFIG_NU54_HW_V2)
+	    op != NU54_SPEND_SET_BTC_RETURN_OP &&
+#endif
 	    device_order_open(device_install_earliest(), k_uptime_get())) return -1;
 	if (op == NU54_SPEND_RETURN_OP && !device_spending_return_address(known)) return -1;
 	if (op == NU54_SPEND_SET_RETURN_OP && device_spending_return_address(known)) return -1;
+#if defined(CONFIG_NU54_HW_V2)
+	if (op == NU54_SPEND_RETURN_V2_OP && !device_spending_return_address(known)) return -1;
+	if (op == NU54_SPEND_SET_BTC_RETURN_OP) {
+		uint8_t btc_existing[NU54_BTC_RETURN_SCRIPT_MAX];
+		uint8_t btc_len = 0;
+		if (device_spending_btc_return(btc_existing, &btc_len)) return -1;
+	}
+#endif
 	if (operator_reset) {
 		bool live = k_uptime_get() < reset_nonce_until && reset_nonce_generation == vault->record.generation;
 		reset_nonce_until = 0; /* one try per nonce */
@@ -659,7 +677,11 @@ static int spending_button(uint32_t prompt, bool approved)
 	const bool locked = DEVICE_PIN_IS_LOCKED(device_recovery_pin_wait());
 	/* Adding an account takes SW1 alone (owner decision 2026-12-01): it moves no money. */
 	int pin = spend_action.op == NU54_SPEND_OPERATOR_RESET_OP || spend_action.op == NU54_SPEND_ACCOUNT_ADD_OP ||
-		  (locked && spend_action.op == NU54_SPEND_RETURN_OP) ? 0 : pilot_pin(false, prompt);
+		  (locked && (spend_action.op == NU54_SPEND_RETURN_OP
+#if defined(CONFIG_NU54_HW_V2)
+			      || spend_action.op == NU54_SPEND_RETURN_V2_OP
+#endif
+			      )) ? 0 : pilot_pin(false, prompt);
 	if (pin || prompt != (uint32_t)atomic_get(&pending_prompt) || !connection || pay_link_waiting() ||
 	    !device_install_policy() || !vault->enabled ||
 	    ((vault->record.flags & NU54_VAULT_REVOKED) && !reset_of_released(spend_action.op, vault)) ||
@@ -671,6 +693,19 @@ static int spending_button(uint32_t prompt, bool approved)
 		reply.payload_length = 21;
 		return nu54_v2_link_send(&link, &reply, send_frame, NULL);
 	}
+#if defined(CONFIG_NU54_HW_V2)
+	if (action.op == NU54_SPEND_SET_BTC_RETURN_OP) {
+		uint8_t btc_reply[NU54_BTC_RETURN_HEADER + NU54_BTC_RETURN_SCRIPT_MAX];
+		size_t btc_used = 0;
+		if (device_spending_set_btc_return(action.btc_script, action.btc_script_len) ||
+		    nu54_hw_v2_btc_return_encode_reply(true, action.btc_script, action.btc_script_len, btc_reply,
+						       sizeof(btc_reply), &btc_used))
+			return -1;
+		reply.payload = btc_reply;
+		reply.payload_length = btc_used;
+		return nu54_v2_link_send(&link, &reply, send_frame, NULL);
+	}
+#endif
 	if (action.op == NU54_SPEND_PIN_CHANGE_OP) {
 		/* The old PIN matched above. The new one is entered twice, under the same guard. */
 		const bool guarded = owner_idle.generation != 0;
@@ -711,6 +746,30 @@ static int spending_button(uint32_t prompt, bool approved)
 		status_led_event(NU54_EVENT_SIGNED);
 		return 0;
 	}
+#if defined(CONFIG_NU54_HW_V2) && defined(CONFIG_NU54_SPENDING_HD)
+	if (action.op == NU54_SPEND_RETURN_V2_OP) {
+		uint8_t reg_return[20], pubkey[33], from[20], preimage[NU54_LOCAL_PREIMAGE_SIZE];
+		uint8_t digest[32], raw[64], sig65[65], v2_reply[NU54_RETURN_V2_REPLY_SIZE];
+		if (!device_spending_return_address(reg_return) || memcmp(action.address, reg_return, 20) ||
+		    device_spending_hd_derive_account(action.chain, action.index, pubkey, from) ||
+		    nu54_spend_return_preimage_v2(action.chain_id, action.token, action.token_name,
+						  action.token_name_len, action.token_ver, action.token_ver_len, from,
+						  action.address, action.amount_u256, action.valid_after,
+						  action.valid_before, action.nonce, preimage))
+			return -1;
+		nu54_keccak256(preimage, sizeof(preimage), digest);
+		if (device_spending_hd_sign_account(action.chain, action.index, digest, pubkey, from, raw) ||
+		    nu54_sig_finish(digest, raw, from, sig65) != NU54_SIG_OK ||
+		    nu54_hw_v2_return_v2_encode_reply(0, sig65, v2_reply))
+			return -1;
+		if (locked && device_recovery_pin_mark_returned()) return -1;
+		reply.payload = v2_reply;
+		reply.payload_length = sizeof(v2_reply);
+		if (nu54_v2_link_send(&link, &reply, send_frame, NULL)) return -1;
+		status_led_event(NU54_EVENT_SIGNED);
+		return 0;
+	}
+#endif
 	reply.payload_length = 1; /* the phone learns that the reset starts; the board then restarts */
 	nu54_v2_link_send(&link, &reply, send_frame, NULL);
 	reset_link();
@@ -1088,6 +1147,32 @@ static int manage(nu54_v2_request *request, uint64_t now, const nu54_install_pol
 #endif
 #if defined(CONFIG_NU54_SPENDING_PROFILE)
 	case NU54_SPEND_STATUS_OP: {
+#if defined(CONFIG_NU54_HW_V2)
+		uint8_t answer[NU54_SPEND_STATUS_V2_SIZE] = {0};
+		uint8_t btc_script[NU54_BTC_RETURN_SCRIPT_MAX];
+		uint8_t btc_len = 0;
+		size_t used = 0;
+		const uint8_t *account = device_spending_address();
+		int32_t wait = device_recovery_pin_wait();
+		nu54_hw_v2_status st = {0};
+		if (request->payload_length != 1 || wait < 0 ||
+		    nu54_spend_status_account(account, owner_absent(vault), st.primary_account)) return -1;
+		st.evm_return_set = device_spending_return_address(st.evm_return_address);
+		st.per_payment = policy->allowlist.max_amount;
+		st.daily = CONFIG_NU54_SPENDING_DAILY_CAP;
+		st.pin_wait = (uint32_t)wait;
+		st.order_open = device_order_open(device_install_earliest(), k_uptime_get());
+		st.left_today = device_order_daily_left(device_install_earliest());
+		st.capabilities = NU54_SPEND_CAP_V2_BASE;
+		st.device_mode = hw_v2_mode.device_mode;
+		st.pin_fail_count = DEVICE_PIN_IS_LOCKED(wait) ? NU54_PIN_MAX_FAILURES : 0u;
+		if (device_spending_btc_return(btc_script, &btc_len)) st.btc_return_script_len = btc_len;
+		if (nu54_hw_v2_status_encode(&st, true, answer, sizeof(answer), &used)) return -1;
+		request->command = NU54_V2_REPLY;
+		request->payload = answer;
+		request->payload_length = used;
+		return nu54_v2_link_send(&link, request, send_frame, NULL);
+#else
 		uint8_t answer[NU54_SPEND_STATUS_SIZE] = {NU54_SPEND_STATUS_OP};
 		const uint8_t *account = device_spending_address();
 		int32_t wait = device_recovery_pin_wait();
@@ -1104,6 +1189,7 @@ static int manage(nu54_v2_request *request, uint64_t now, const nu54_install_pol
 		request->payload = answer;
 		request->payload_length = sizeof(answer);
 		return nu54_v2_link_send(&link, request, send_frame, NULL);
+#endif
 	}
 	case NU54_SPEND_RESET_NONCE_OP: {
 		uint8_t answer[33] = {NU54_SPEND_RESET_NONCE_OP};
@@ -1120,7 +1206,50 @@ static int manage(nu54_v2_request *request, uint64_t now, const nu54_install_pol
 	case NU54_SPEND_RESET_OP:
 	case NU54_SPEND_OPERATOR_RESET_OP:
 	case NU54_SPEND_PIN_CHANGE_OP:
+#if defined(CONFIG_NU54_HW_V2)
+	case NU54_SPEND_RETURN_V2_OP:
+#endif
 		return spending_request(request, now, vault);
+#if defined(CONFIG_NU54_HW_V2)
+	case NU54_SPEND_SET_BTC_RETURN_OP: {
+		nu54_hw_v2_btc_return_req btc_req;
+		if (nu54_hw_v2_btc_return_decode(request->payload, request->payload_length, &btc_req)) return -1;
+		if (btc_req.action == NU54_BTC_RETURN_SET) return spending_request(request, now, vault);
+		uint8_t script[NU54_BTC_RETURN_SCRIPT_MAX], reply_buf[NU54_BTC_RETURN_HEADER + NU54_BTC_RETURN_SCRIPT_MAX];
+		uint8_t script_len = 0;
+		size_t used = 0;
+		bool is_set = device_spending_btc_return(script, &script_len);
+		if (nu54_hw_v2_btc_return_encode_reply(is_set, script, script_len, reply_buf, sizeof(reply_buf), &used))
+			return -1;
+		request->command = NU54_V2_REPLY;
+		request->payload = reply_buf;
+		request->payload_length = used;
+		return nu54_v2_link_send(&link, request, send_frame, NULL);
+	}
+	case NU54_HW_TELEMETRY_OP: {
+		uint8_t sub_op = 0, frame_buf[NU54_HW_TELEMETRY_SIZE];
+		if (nu54_hw_v2_telemetry_req_decode(request->payload, request->payload_length, &sub_op)) return -1;
+		if (sub_op == NU54_HW_TELEMETRY_SUBSCRIBE) hw_v2_telemetry_subscribed = true;
+		else if (sub_op == NU54_HW_TELEMETRY_UNSUBSCRIBE) hw_v2_telemetry_subscribed = false;
+		nu54_hw_v2_telemetry tel = {0};
+		nu54_hw_v2_sw_telemetry(&tel.sw_raw_mask, &tel.sw_debounced_mask, &tel.sw_chord_mask, &tel.last_hold_ms);
+		nu54_hw_v2_led_telemetry(&tel.led_active_mask, &tel.led_pattern_id);
+		int32_t wait = device_recovery_pin_wait();
+		tel.device_mode = hw_v2_mode.device_mode;
+		tel.pin_locked_state = wait == DEVICE_PIN_LOCKED ? NU54_PIN_STATE_LOCKED :
+				       wait == DEVICE_PIN_LOCKED_RETURNED ? NU54_PIN_STATE_LOCKED_RETURNED :
+				       wait > 0 ? NU54_PIN_STATE_WAIT : NU54_PIN_STATE_OK;
+		tel.pin_wait_rem_sec = (wait > 0 && !DEVICE_PIN_IS_LOCKED(wait)) ?
+				       (uint16_t)(wait > UINT16_MAX ? UINT16_MAX : wait) : 0u;
+		tel.ble_epoch = link.epoch[0];
+		tel.uptime_ms = (uint64_t)k_uptime_get();
+		if (nu54_hw_v2_telemetry_encode(&tel, frame_buf)) return -1;
+		request->command = NU54_V2_REPLY;
+		request->payload = frame_buf;
+		request->payload_length = sizeof(frame_buf);
+		return nu54_v2_link_send(&link, request, send_frame, NULL);
+	}
+#endif
 #if defined(CONFIG_NU54_SPENDING_HD)
 	case NU54_SPEND_CHAINS_OP:
 	case NU54_SPEND_ACCOUNTS_OP:
