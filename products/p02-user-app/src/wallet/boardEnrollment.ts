@@ -19,6 +19,13 @@ export function enrollmentAuthorities(bound: readonly string[] | undefined = app
   return [...bound];
 }
 
+/**
+ * How a board found in a search of the owner service is named: the name it answers a scan with (NU54-HW-Wallet) as
+ * NU54 하드월렛, another name as it is, and no name as 하드월렛 보드. The name proves nothing; only a pinned TLS
+ * session says which board it is.
+ */
+export const boardName = (name: string) => name === 'NU54-HW-Wallet' ? 'NU54 하드월렛' : name || '하드월렛 보드';
+
 /** The last six hex digits of the board's ID, which the board's label shows (board-held-enrollment.md 11, decision 2). */
 export const boardIdSuffix = (device: string) => device.slice(-6);
 

@@ -12,8 +12,8 @@ const mockRegister = jest.fn(), mockBeginLost = jest.fn(), mockClock = jest.fn()
 let mockName = 'NU54V', mockClockAnswer: 'told' | 'none' = 'told';
 /** Where a session double waits for the test; by default it does not. */
 let mockHold: () => Promise<unknown> = async () => {};
-let mockRefuse = false, mockScanHold: () => Promise<unknown> = async () => {}, mockHeard = ['other-111111', 'board-222222'];
-const mockDevice = '34'.repeat(31) + 'a1b2c3', mockOwner = 'ab'.repeat(32), mockAuthority = '04' + '5a'.repeat(64);
+let mockConnectFails = false, mockRefuse = false, mockScanHold: () => Promise<unknown> = async () => {}, mockHeard = ['other-111111', 'board-222222'];
+const mockDevice = '34'.repeat(29) + 'a1b2c3', mockOwner = 'ab'.repeat(32), mockAuthority = '04' + '5a'.repeat(64);
 const mockEnrollment = {version: 2, device: mockDevice, boardSPKI: '24'.repeat(32), ca: 'Q0E=', certificateChain: ['MA==']};
 jest.mock('../src/wallet/enrollmentAuthorityDeployment.ts', () => ({approvedEnrollmentAuthorities: undefined}));
 const mockLines: string[] = [];
@@ -43,7 +43,7 @@ jest.mock('../src/wallet/ownerSession.ts', () => ({OwnerSession: class {
   }
   static async discovery(...args: unknown[]) { mockDiscovery(...args); return new this(args[0], args[1]); }
   async discover(...args: unknown[]) { return mockDiscover(...args); }
-  async connect(handle: string) { mockConnect(handle); }
+  async connect(handle: string) { mockConnect(handle); if (mockConnectFails) throw new Error('OWNER_TLS_PIN'); }
   close() {}
   async identity() { return {fingerprint: mockOwner}; }
   async status() { return {state: 'new', device: mockDevice, owner: '00'.repeat(32), generation: 0n, root: 2, profile: 1, backedUp: false}; }
@@ -80,12 +80,15 @@ const status = (tree: Renderer.ReactTestRenderer) => {
   const line = tree.root.findAll(node => node.props.testID === 'board-check-status' && typeof node.props.children === 'string')[0];
   return line?.props.children as string | undefined;
 };
+const rows = (tree: Renderer.ReactTestRenderer) => tree.root.findAll(node => typeof node.type === 'string' && /^board-row-\d+$/.test(node.props.testID ?? '') && typeof node.props.children === 'string')
+  .map(node => node.props.children as string);
 const fields = (tree: Renderer.ReactTestRenderer) => tree.root.findAllByType(TextInput).map(node => node.props.accessibilityLabel as string);
 beforeEach(() => {
   mockStored = '';
   mockLines.length = 0;
   mockHold = async () => {};
   mockRefuse = false;
+  mockConnectFails = false;
   mockScanHold = async () => {};
   mockHeard = ['other-111111', 'board-222222'];
   mockName = 'NU54V';
@@ -106,7 +109,7 @@ test('the find button starts the Bluetooth scan with nothing typed (the reported
     expect(screen(tree)).toContain('기기 목록에서 보드를 선택하세요');
     // One board under rotating addresses: listed once, under the address heard last.
     expect(tree.root.findAll(node => node.props.accessibilityLabel === '기기 등록 시작' && typeof node.props.onPress === 'function')).toHaveLength(1);
-    expect(screen(tree)).toContain('board-222222'.slice(-6));
+    expect(rows(tree)).toEqual(['NU54V · 확인 전']);
     expect(status(tree)).toBe('찾은 보드 1대');
     // Looking for boards writes nothing and opens no session.
     expect(mockStored).toBe('');
@@ -331,5 +334,51 @@ test('a board that ends the session on the registration start is answered with t
     expect(status(tree)).toBe('실패 · 등록 시작: ' + sentence);
     expect(screen(tree)).not.toContain('기기 확인 결과를 받지 못했습니다');
     expect(mockClock).not.toHaveBeenCalled();
+  } finally { await Renderer.act(async () => tree?.unmount()); }
+});
+
+test('a board answering with the NU54 name is listed as NU54 하드월렛, with the wallet icon', async () => {
+  mockName = 'NU54-HW-Wallet';
+  let tree!: Renderer.ReactTestRenderer;
+  try {
+    await Renderer.act(async () => { tree = Renderer.create(app()); });
+    await tap(tree, '설치된 보드 연결');
+    await tap(tree, '하드월렛 기기 찾기');
+    expect(rows(tree)).toEqual(['NU54 하드월렛 · 확인 전']);
+    expect(tree.root.findAll(node => node.props.testID === 'wallet-glyph').length).toBeGreaterThan(0);
+  } finally { await Renderer.act(async () => tree?.unmount()); }
+});
+
+test('with a registered board, its card stands above the list, and a row is its own only after a pinned session reached it', async () => {
+  mockName = 'NU54-HW-Wallet';
+  mockStored = JSON.stringify({version: 2, exercised: true, mode: 'personal', enrollment: mockEnrollment});
+  let tree!: Renderer.ReactTestRenderer;
+  try {
+    await Renderer.act(async () => { tree = Renderer.create(app()); });
+    const card = () => JSON.stringify(tree.root.findAll(node => node.props.testID === 'my-board-card')[0]?.findAll(node => typeof node.props.children === 'string').map(node => node.props.children));
+    expect(card()).toContain('내 보드');
+    expect(card()).toContain('NU54 하드월렛');
+    expect(card()).toContain('ID 끝 6자리 a1b2c3');
+    expect(card()).toContain('등록 상태 확인 전');
+    await tap(tree, '하드월렛 기기 찾기');
+    // Found, but not checked: the name alone says nothing about which board it is.
+    expect(rows(tree).every(row => row === 'NU54 하드월렛 · 확인 전')).toBe(true);
+    const index = rows(tree).length - 1;
+    await tap(tree, '등록 상태 확인', index);
+    expect(mockConnect).toHaveBeenCalledTimes(1);
+    expect(rows(tree)[index]).toBe('내 보드 · ID 끝 a1b2c3');
+    expect(rows(tree).filter(row => row.startsWith('내 보드'))).toHaveLength(1);
+  } finally { await Renderer.act(async () => tree?.unmount()); }
+});
+
+test('a pinned session that does not reach the board leaves its row unchecked', async () => {
+  mockStored = JSON.stringify({version: 2, exercised: true, mode: 'personal', enrollment: mockEnrollment});
+  mockConnectFails = true;
+  let tree!: Renderer.ReactTestRenderer;
+  try {
+    await Renderer.act(async () => { tree = Renderer.create(app()); });
+    await tap(tree, '하드월렛 기기 찾기');
+    await tap(tree, '등록 상태 확인', rows(tree).length - 1);
+    expect(rows(tree).some(row => row.startsWith('내 보드'))).toBe(false);
   } finally { await Renderer.act(async () => tree?.unmount()); }
 });

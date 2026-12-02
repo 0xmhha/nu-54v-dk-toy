@@ -55,7 +55,8 @@ import {useScreenProtection} from '../ui/screenProtection.ts';
 import {color, font} from '../ui/theme.ts';
 import type {BoardWait} from './boardSteps.ts';
 import {importEnrollment, OWNER_GATT, type CommissioningPins, type Enrollment, type OwnerStatus, type SpendingStatus} from './ownerWire.ts';
-import {boardCheckBusy, boardCheckFailure, boardCheckLine, boardCheckReason, boardIdSuffix, enrollmentAuthorities, registrationWindowSentence, type BoardCheckState, type BoardCheckStep} from './boardEnrollment.ts';
+import {WalletGlyph} from '../ui/WalletGlyph.tsx';
+import {boardCheckBusy, boardCheckFailure, boardName, boardCheckLine, boardCheckReason, boardIdSuffix, enrollmentAuthorities, registrationWindowSentence, type BoardCheckState, type BoardCheckStep} from './boardEnrollment.ts';
 
 // The cloud wallet stays out of the menus in this release; its screens and code remain.
 const showCloudWallet: boolean = false;
@@ -330,6 +331,8 @@ export function WalletHome({rental, orders, permission, honorExistingRental, onP
   const [found, setFound] = useState<{address: string; name: string}[]>([]);
   /** Where the search, the check and the clock of a board stand (W04, W06). */
   const [check, setCheck] = useState<BoardCheckState>();
+  /** The address whose pinned TLS session reached the board this phone keeps: that row is the phone's own board. */
+  const [mine, setMine] = useState<string>();
   const [trustDoc, setTrustDoc] = useState('');
   const [pins, setPins] = useState(['','','']);
   const [backup, setBackup] = useState<{requestId:string; expires:string}>();
@@ -515,7 +518,7 @@ export function WalletHome({rental, orders, permission, honorExistingRental, onP
           if (typeof item.address !== 'string' || item.address.length > 64 || typeof item.name !== 'string') return;
           heard.add(merged ? OWNER_GATT.service : item.address);
           setCheck({stage:'scanning',count:heard.size,left:left()});
-          if (merged) setFound([{address:item.address,name:item.name || '하드월렛 보드'}]);
+          if (merged) setFound([{address:item.address,name:item.name}]);
           else setFound(previous => previous.some(entry => entry.address === item.address) ? previous : [...previous, item]);
         } catch {
           // Raw BLE advertisements cannot alter the wallet state.
@@ -686,6 +689,7 @@ export function WalletHome({rental, orders, permission, honorExistingRental, onP
       connection.current = session;
       try {
         await connectBoard(session, handle);
+        setMine(handle);
         const identity = await session.identity();
         if (fromInstall && action === 'register') {
           const checkpoint=stored?.installation;
@@ -1804,6 +1808,20 @@ export function WalletHome({rental, orders, permission, honorExistingRental, onP
           {boardCheckBusy(check) && <ActivityIndicator testID="board-check-busy" accessibilityLabel={t('진행 중')} color={color.ink} />}
           <Text style={[styles.body, styles.checkText]} testID="board-check-status" accessibilityLiveRegion="polite">{boardCheckLine(check)}</Text>
         </View>;
+  // A row of a board search: the board's name until a pinned session shows it is the board this phone keeps.
+  const boardRow = (item: {address: string; name: string}, index?: number) => <View style={styles.boardRow}>
+    <WalletGlyph />
+    <Text style={[styles.body, styles.checkText]} testID={index === undefined ? undefined : `board-row-${index + 1}`}>
+      {profile && mine === item.address ? `내 보드 · ID 끝 ${boardIdSuffix(profile.device)}` : `${boardName(item.name)} · 확인 전`}</Text>
+  </View>;
+  // The board this phone keeps, above the search: its name, its ID suffix and how far its registration went.
+  const myBoardCard = profile && <View style={styles.device} testID="my-board-card">
+    <View style={styles.boardRow}><WalletGlyph /><Text accessibilityRole="header" style={[styles.sectionTitle, styles.checkText]}>내 보드</Text></View>
+    <Text style={styles.body}>NU54 하드월렛</Text>
+    <Text style={styles.body}>{`ID 끝 6자리 ${boardIdSuffix(profile.device)}`}</Text>
+    <Text style={styles.body}>{stored?.verified?.boardFingerprint === profile.device ? '등록됨 · 계정 확인됨'
+      : status?.state === 'active' && status.device === profile.device ? '등록됨' : '등록 상태 확인 전'}</Text>
+  </View>;
   const backToRecovery = language==='ko'?'복구 방법으로 돌아가기':'Back to recovery choices';
   // The personal wallet home carries the bottom tabs of the design book (지갑 · 결제 · 둘러보기 · 설정).
   const homeTabs = screen === 'owner' && isPersonal && !!stored?.verified && !boardWait;
@@ -2065,11 +2083,12 @@ export function WalletHome({rental, orders, permission, honorExistingRental, onP
         {!stored?.verified && status?.state !== 'active' && !boardWait && <BoardStepPanel wait={{flow:'register',step:'window'}} t={t} />}
         <Action title={t('하드월렛 기기 찾기')} disabled={!native || busy} run={()=>scan()} />
         {checkLine}
+        {myBoardCard}
         {ownerScanComplete && !found.length && <Text style={styles.body} accessibilityLiveRegion="polite">
           {t('기기 검색을 마쳤습니다. 주변에서 개인 보드를 찾지 못했습니다.')}
         </Text>}
         {found.map((item, index) => <View key={item.address} style={styles.device}>
-          <Text style={styles.body}>{item.name || t('이름이 표시되지 않는 기기')} · {language === 'ko' ? '검색 후보' : 'Candidate'} {index + 1} · {item.address.slice(-6)}</Text>
+          {boardRow(item, index)}
           <Text style={styles.body}>{language === 'ko' ? '검색 이름과 끝자리는 지문이 아닙니다. 독립 기록과 인증 연결로 확인하세요.' : 'The scan name and suffix are not a fingerprint. Verify using independent records and an authenticated connection.'}</Text>
           <Action title={t('등록 상태 확인')} disabled={busy} run={() => open(item.address, 'status')} />
           {isPersonal && stored.verified && <Action title={language === 'ko' ? '보호 정책 읽기' : 'Read device policy'} disabled={busy}
@@ -2543,7 +2562,7 @@ export function WalletHome({rental, orders, permission, honorExistingRental, onP
         {!backup && !backupBlocked && <>
           <Action title={t('하드월렛 기기 찾기')} disabled={busy || !native || !profile} run={()=>scan()} />
           {found.map(item => <View key={item.address} style={styles.device}>
-            <Text style={styles.body}>{item.name || t('이름이 표시되지 않는 기기')}</Text>
+            {boardRow(item)}
             <Action title={t('원본 기기에 백업 요청')} disabled={busy} run={() => startBackup(item.address)} />
           </View>)}
         </>}
@@ -2562,7 +2581,7 @@ export function WalletHome({rental, orders, permission, honorExistingRental, onP
           <Action title={t('하드월렛 기기 찾기')} disabled={!native || !routeReady || busy} run={()=>scan()} />
           {checkLine}
           {found.map(item => <View key={item.address} style={styles.device}>
-            <Text style={styles.body}>{item.name || t('이름이 표시되지 않는 기기')}</Text>
+            {boardRow(item)}
             {stored.phoneReplacement
               ? <Action title={t('교체 후 보드 상태 확인')} disabled={busy} run={() => verifyLostPhone(item.address)} />
               : <Action title={t('분실한 휴대전화 교체 요청')} disabled={busy} run={() => startLostPhone(item.address)} />}
@@ -2606,7 +2625,7 @@ export function WalletHome({rental, orders, permission, honorExistingRental, onP
             run={()=>{if(!recoveryOrigin || recoveryTarget)endRecovery();scan();}} />
           {checkLine}
           {found.map((item,index) => <View key={item.address} style={styles.device}>
-            <Text style={styles.body}>{item.name || t('이름이 표시되지 않는 기기')}</Text>
+            {boardRow(item)}
             <Action testID={`w06-recover-candidate-${index+1}`}
               title={t('등록 대상 확인')+' · '+(language==='ko'?'검색 후보':'Candidate')+' '+(index+1)}
               disabled={busy} run={() => verifyRecoveryTarget(item.address)} />
@@ -2662,6 +2681,7 @@ const styles = StyleSheet.create({
   ownerDisplayQr:{width:220,height:220},
   recoveryScreen:{flex:1,gap:8},
   checkLine:{flexDirection:'row',alignItems:'center',gap:10},
+  boardRow:{flexDirection:'row',alignItems:'center',gap:10},
   checkText:{flex:1},
   recoveryDocument:{minHeight:80,maxHeight:160,textAlignVertical:'top'},
   content: {paddingBottom: 24, gap: 12},
