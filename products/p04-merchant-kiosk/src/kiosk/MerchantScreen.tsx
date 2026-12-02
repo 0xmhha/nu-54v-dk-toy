@@ -41,8 +41,10 @@ import {
   commerceNeedsOptionSupport,
   commerceChoiceDisclosure,
   commerceCartTax,
+  commerceInstantTaxBreakdown,
   commerceLineTax,
   commerceRefundGoods,
+  validTouristTaxDeclaration,
   CommercePhotoCache,
   commerceChoiceState,
   commerceChooseMessage,
@@ -83,6 +85,7 @@ import {
   type CheckoutComparison,
   type CommerceQuote,
   type CommercePaymentProfile,
+  type TouristTaxDeclaration,
 } from '@nu54/protocol';
 import Http from '../specs/NativeCommerceHttp.ts';
 import Nearby from '../specs/NativeNearby.ts';
@@ -91,6 +94,9 @@ import { NearbyRelay } from './nearbyRelay.ts';
 import { PickupKitchen } from './PickupKitchen.tsx';
 import { ReceiptPrint } from './ReceiptPrint.tsx';
 import { SettingsScreen } from './SettingsScreen.tsx';
+import { TaxRefundBanner } from './TaxRefundBanner.tsx';
+import { attachTouristTaxRefund } from './pay.ts';
+import { formatReceiptTaxLines, toReceiptTaxSummary, type ReceiptTaxSummary } from './receipt.ts';
 import { pickupHash, pickupJournalName } from './pickupJournal.ts';
 import { QrCode } from '../DigitalReceiptView.tsx';
 import { boardPayment, findPaymentBoards, reviewRentalBoard } from './boardPayment.ts';
@@ -211,10 +217,15 @@ function Label({ children }: { children: React.ReactNode }) {
   return <Text style={s.label}>{children}</Text>;
 }
 
-function clientFor(raw: string, slot: Slot, profileDigest: string) {
+function clientFor(
+  raw: string,
+  slot: Slot,
+  profileDigest: string,
+  getTouristTax?: () => TouristTaxDeclaration | undefined,
+) {
   return new CommerceClient(
     commerceProfile(raw, slot),
-    body => Http!.exchangeScoped(slot, profileDigest, body),
+    body => Http!.exchangeScoped(slot, profileDigest, attachTouristTaxRefund(body, getTouristTax?.())),
     id,
   );
 }
@@ -292,6 +303,10 @@ export function MerchantScreen({ legacy }: { legacy?: () => void }) {
   const choicesTop = useRef({ page: 0, column: 0, group: 0 });
   const [cartReplacement, setCartReplacement] = useState<CartReplacement>();
   const [cartReview, setCartReview] = useState<CommerceCartReview>();
+  // Ephemeral non-resident tourist declaration (only salted digest, never raw passport); cleared on every session end.
+  const [touristTax, setTouristTax] = useState<TouristTaxDeclaration>();
+  const pendingOrderTaxRef = useRef<TouristTaxDeclaration | undefined>(undefined);
+  const [submittedTaxSummary, setSubmittedTaxSummary] = useState<ReceiptTaxSummary>();
   const [pos, setPos] = useState('');
   // The server refuses to quote a POS order for a store that is paid through the order escrow.
   const [posUnsupported, setPosUnsupported] = useState(false);
@@ -335,6 +350,9 @@ export function MerchantScreen({ legacy }: { legacy?: () => void }) {
     setMenuDetail(undefined);
     setCartReplacement(undefined);
     setCartReview(undefined);
+    setTouristTax(undefined);
+    pendingOrderTaxRef.current = undefined;
+    setSubmittedTaxSummary(undefined);
     setPos('');
     setPosUnsupported(false);
     setMessage('');
@@ -540,7 +558,7 @@ export function MerchantScreen({ legacy }: { legacy?: () => void }) {
     const slot = slots[index];
     const raw = profiles[index];
     const digest = pickupHash(raw);
-    const next = clientFor(raw, slot, digest);
+    const next = clientFor(raw, slot, digest, () => pendingOrderTaxRef.current);
     const { endpoint, pin: serverPin } = JSON.parse(raw) as {
       endpoint: string;
       pin: string;
@@ -1067,20 +1085,47 @@ export function MerchantScreen({ legacy }: { legacy?: () => void }) {
     };
     await inbox.stage(current.session, cart, first.row.asset, key);
     if (active.current !== current) return;
+    const latestState = online.state ?? orderState.state;
+    const activeBreakdown =
+      latestState?.taxFreeShop && latestState.instantTaxRefund?.enabled
+        ? commerceInstantTaxBreakdown(
+            review.selection,
+            policy,
+            latestState.taxFreeShop,
+            latestState.instantTaxRefund,
+            touristTax,
+          )
+        : undefined;
+    const appliedDeclaration =
+      activeBreakdown?.instantRefundApplied && touristTax && validTouristTaxDeclaration(touristTax)
+        ? touristTax
+        : undefined;
+    setSubmittedTaxSummary(
+      appliedDeclaration && activeBreakdown
+        ? toReceiptTaxSummary(activeBreakdown, latestState?.taxFreeShop, appliedDeclaration)
+        : undefined,
+    );
     setChoice(review.selection);
     setCartReview(undefined);
     show({ ...current, key });
-    await reconcile(current.session, key, review.selection);
+    await reconcile(current.session, key, review.selection, appliedDeclaration);
   }
 
-  async function reconcile(session: string, key: string, previous = choice) {
+  async function reconcile(
+    session: string,
+    key: string,
+    previous = choice,
+    taxDeclaration?: TouristTaxDeclaration,
+  ) {
     if (!client || !inbox) return;
     let sale: string;
     try {
+      pendingOrderTaxRef.current = taxDeclaration;
       sale = await inbox.dispatch(session, (cart, asset, requestKey) =>
         client.reserve(cart, asset, requestKey),
       );
     } catch (error) {
+      pendingOrderTaxRef.current = undefined;
       if (!commerceReservationRejected(error)) throw error;
       if (active.current?.session !== session || active.current.connectionEnded) return;
       setCartReview(reviewCommerceCart(previous, stock));
@@ -1098,6 +1143,8 @@ export function MerchantScreen({ legacy }: { legacy?: () => void }) {
       setOrderState({state});
       applyCartReview(reviewCommerceCart(previous, refreshed), refreshed);
       return;
+    } finally {
+      pendingOrderTaxRef.current = undefined;
     }
     if (active.current?.session !== session || active.current.connectionEnded) return;
     const original = await client.status(sale);
@@ -1845,6 +1892,20 @@ export function MerchantScreen({ legacy }: { legacy?: () => void }) {
   const {board: readyBoard, lost: boardLost, fresh: boardFresh} = useReadyBoard(readBoard, boardShown);
   // The tax inside the basket, shown only when the store said the tax of every line.
   const basketTax = commerceCartTax(choice, policy);
+  const instantTaxActive = Boolean(orderState.state?.taxFreeShop && orderState.state?.instantTaxRefund?.enabled);
+  const instantBreakdown = useMemo(
+    () =>
+      instantTaxActive
+        ? commerceInstantTaxBreakdown(
+            choice,
+            policy,
+            orderState.state?.taxFreeShop,
+            orderState.state?.instantTaxRefund,
+            touristTax,
+          )
+        : undefined,
+    [instantTaxActive, choice, policy, orderState.state?.taxFreeShop, orderState.state?.instantTaxRefund, touristTax],
+  );
   const taxNote = (tax: bigint, asset: string) => menuLocale === 'ko'
     ? `세금 ${commerceAmount(tax.toString(), asset, policy, menuLocale)} 포함`
     : `Includes ${commerceAmount(tax.toString(), asset, policy, menuLocale)} tax`;
@@ -1880,7 +1941,25 @@ export function MerchantScreen({ legacy }: { legacy?: () => void }) {
         {Object.values(choice).map(({ row, quantity }) =>
           `${commerceMenuLabels(row, menuLocale).product} ${quantity}`).join(' · ')}
       </Text>}
-      {!screen.pos && basketTax && basketTax.total.toString() === screen.sale.amount && <Text style={s.amountLabel}>
+      {!screen.pos && submittedTaxSummary?.instantRefundApplied && (
+        <View style={s.taxBoxOnDark} testID="checkout-instant-tax-breakdown">
+          <Text style={s.taxBadgeOnDark}>
+            {menuLocale === 'ko'
+              ? `외국인 즉시 세금 환급 적용${submittedTaxSummary.taxFreeShopCode ? ` · ${submittedTaxSummary.taxFreeShopCode}` : ''}`
+              : `Instant Tax-Free Applied${submittedTaxSummary.taxFreeShopCode ? ` · ${submittedTaxSummary.taxFreeShopCode}` : ''}`}
+          </Text>
+          {formatReceiptTaxLines(
+            submittedTaxSummary,
+            (u) => commerceAmount(u.toString(), screen.sale!.asset, policy, menuLocale),
+            menuLocale,
+          ).map((line) => (
+            <Text key={line.key} style={s.amountLabel}>
+              {`${line.label} · ${line.value}`}
+            </Text>
+          ))}
+        </View>
+      )}
+      {!screen.pos && !submittedTaxSummary?.instantRefundApplied && basketTax && basketTax.total.toString() === screen.sale.amount && <Text style={s.amountLabel}>
         {menuLocale === 'ko'
           ? `공급가액 ${commerceAmount(basketTax.supply.toString(), screen.sale.asset, policy, menuLocale)} · ${taxNote(basketTax.tax, screen.sale.asset)}`
           : `${taxNote(basketTax.tax, screen.sale.asset)} · Before tax ${commerceAmount(basketTax.supply.toString(), screen.sale.asset, policy, menuLocale)}`}
@@ -1951,12 +2030,33 @@ export function MerchantScreen({ legacy }: { legacy?: () => void }) {
         )}
         {basketTotals.map(({ asset, amount }) => (
           <Text key={asset} style={s.total}>
-            {`${
-              cartReview?.priceChanges.length ? '새 합계' : '합계'
-            } · ${commerceCartAmount(amount, asset, policy, menuLocale)}`}
+            {instantBreakdown?.instantRefundApplied
+              ? `${menuLocale === 'ko' ? '최종 결제 금액' : 'Net Payable'} · ${commerceCartAmount(
+                  instantBreakdown.netPayable.toString(),
+                  asset,
+                  policy,
+                  menuLocale,
+                )}`
+              : `${cartReview?.priceChanges.length ? '새 합계' : '합계'} · ${commerceCartAmount(
+                  amount,
+                  asset,
+                  policy,
+                  menuLocale,
+                )}`}
           </Text>
         ))}
-        {(() => {
+        {instantTaxActive ? (
+          <TaxRefundBanner
+            selection={choice}
+            profile={policy}
+            orderState={orderState.state}
+            locale={menuLocale}
+            sessionSalt={screen?.session ?? ''}
+            declaration={touristTax}
+            onDeclarationChange={setTouristTax}
+            disabled={busy}
+          />
+        ) : (() => {
           // Only a designated tax-free shop says so; the refund is its counter's, and the price stays as it is.
           const goods = commerceRefundGoods(choice, policy, orderState.state?.taxFreeShop);
           if (!goods) return null;
@@ -2392,6 +2492,12 @@ export function MerchantScreen({ legacy }: { legacy?: () => void }) {
                   body,
                 )
               }
+              formatAmount={
+                policy
+                  ? units => commerceAmount(units, policy.asset, policy, menuLocale)
+                  : undefined
+              }
+              locale={menuLocale}
               close={closePrint}
             />
           ) : (
@@ -2845,6 +2951,24 @@ export function MerchantScreen({ legacy }: { legacy?: () => void }) {
                     : commerceAmount(screen.sale.amount, screen.sale.asset, policy, menuLocale)}</Text>
                   <Text style={s.hint}>{`영수증 ${screen.sale.receiptRef?.slice(-8).toUpperCase()}`}</Text>
                 </View>
+                {!screen.pos && submittedTaxSummary?.instantRefundApplied && (
+                  <View style={s.paidTaxBox} testID="paid-instant-tax-receipt">
+                    <Text style={s.paidTaxBadge}>
+                      {menuLocale === 'ko'
+                        ? `외국인 즉시 세금 환급 영수증${submittedTaxSummary.taxFreeShopCode ? ` · 지정번호 ${submittedTaxSummary.taxFreeShopCode}` : ''}`
+                        : `Instant Tax-Free Receipt${submittedTaxSummary.taxFreeShopCode ? ` · Shop ${submittedTaxSummary.taxFreeShopCode}` : ''}`}
+                    </Text>
+                    {formatReceiptTaxLines(
+                      submittedTaxSummary,
+                      (u) => commerceAmount(u.toString(), screen.sale!.asset, policy, menuLocale),
+                      menuLocale,
+                    ).map((line) => (
+                      <Text key={line.key} style={line.highlight ? s.cardTitle : s.hint}>
+                        {`${line.label} · ${line.value}`}
+                      </Text>
+                    ))}
+                  </View>
+                )}
                 <Text style={s.label}>주문번호는 휴대전화에서도 볼 수 있어요. 준비되면 이 번호로 알려 드려요.</Text>
                 {screen.sale.menuCheckout?.finalOutcome === 'relay-paid' &&
                   <Text style={s.hint}>네트워크 수수료는 매장이 냈습니다</Text>}
@@ -3239,6 +3363,10 @@ const s = StyleSheet.create({
   amountBox: { backgroundColor: deep, borderRadius: 24, padding: 24, gap: 6 },
   amountLabel: { fontSize: 15, color: '#cfe0cf', lineHeight: 22 },
   amount: { fontSize: 40, fontWeight: '800', color: onDeep, letterSpacing: -1 },
+  taxBoxOnDark: { marginTop: 8, paddingTop: 8, borderTopWidth: 1, borderTopColor: '#2d6852', gap: 4 },
+  taxBadgeOnDark: { fontSize: 13, fontWeight: '800', color: '#123a2b', backgroundColor: '#d4efa7', borderRadius: 8, paddingHorizontal: 8, paddingVertical: 3, alignSelf: 'flex-start', overflow: 'hidden' },
+  paidTaxBox: { width: '100%', maxWidth: 480, padding: 16, borderRadius: 16, borderWidth: 1.5, borderColor: deep, backgroundColor: '#eef6f0', gap: 6 },
+  paidTaxBadge: { fontSize: 14, fontWeight: '800', color: deep },
   paid: { alignItems: 'center', gap: 16, paddingVertical: 24 },
   paidBadge: {
     fontSize: 18, fontWeight: '800', color: '#123a2b', backgroundColor: '#d4efa7',

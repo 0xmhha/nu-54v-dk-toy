@@ -441,3 +441,161 @@ button.danger {
 .pickup-facts dd {
   margin: 0;
 }
+
+/* Design v3 operations consoles: ExchangeOps, SupportQueue, RentalReturnConsole, Instant Tax-Free preview */
+.metrics-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 14rem), 1fr));
+  gap: 0.75rem;
+  margin-block: 0.75rem;
+}
+.metric-card {
+  background: #f7faf6;
+  border: 1px solid #c7d3ca;
+  border-radius: 0.5rem;
+  padding: 0.75rem 0.9rem;
+  display: grid;
+  gap: 0.2rem;
+}
+.metric-label {
+  font-size: 0.85rem;
+  color: #4f655a;
+  font-weight: 600;
+}
+.metric-value {
+  font-size: 1.25rem;
+  color: #183027;
+}
+.text-danger {
+  color: #8a3b12;
+}
+.badge {
+  display: inline-block;
+  font-size: 0.82rem;
+  font-weight: 700;
+  padding: 0.15rem 0.55rem;
+  border-radius: 999px;
+  border: 1px solid #adbaaf;
+  background: #f1f4ec;
+  color: #183027;
+  white-space: nowrap;
+}
+.badge.ok {
+  background: #e2f2d8;
+  border-color: #1d4636;
+  color: #123a2b;
+}
+.badge.warn {
+  background: #f6e3bf;
+  border-color: #9e6b15;
+  color: #5a3b05;
+}
+.badge.danger {
+  background: #f8e1df;
+  border-color: #8a3b12;
+  color: #7a2020;
+}
+.badge.neutral {
+  background: #eef2ee;
+  border-color: #9bb0a2;
+  color: #284237;
+}
+.badge-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.35rem;
+  margin-block: 0.3rem;
+}
+.utilization-box {
+  margin-block: 0.85rem;
+  padding: 0.75rem 0.9rem;
+  background: #f7faf6;
+  border: 1px solid #c7d3ca;
+  border-radius: 0.5rem;
+}
+.hint-text {
+  font-size: 0.9rem;
+  color: #4f655a;
+  margin-block: 0.35rem;
+}
+.action-align {
+  display: flex;
+  align-items: flex-end;
+}
+.action-bar {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.25rem;
+  margin-top: 0.5rem;
+}
+.tax-preview-card {
+  margin-top: 0.75rem;
+  padding: 0.85rem 1rem;
+  background: #eef6f0;
+  border: 1.5px solid #1d4636;
+  border-radius: 0.5rem;
+}
+.tax-preview-card h4 {
+  margin-top: 0;
+  margin-bottom: 0.5rem;
+}
+.support-layout {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 22rem), 1fr));
+  gap: 1rem;
+  align-items: start;
+}
+.ticket-list li {
+  display: block;
+  padding: 0.35rem 0;
+}
+.ticket-item.emergency {
+  border-left: 4px solid #8a3b12;
+  padding-left: 0.5rem;
+}
+.ticket-select-btn {
+  width: 100%;
+  text-align: left;
+  background: #fafcf9;
+  color: #183027;
+  border: 1px solid #c7d3ca;
+  margin: 0;
+  padding: 0.65rem 0.75rem;
+}
+.ticket-item.selected .ticket-select-btn {
+  border: 2px solid #1d4636;
+  background: #eef5f0;
+}
+.ticket-preview {
+  margin: 0.35rem 0;
+  font-size: 0.92rem;
+  color: #2f463c;
+}
+.chat-thread li {
+  display: block;
+  padding: 0.6rem 0.75rem;
+  border-radius: 0.45rem;
+  margin-bottom: 0.45rem;
+  border: 1px solid #dbe3dc;
+}
+.chat-msg.role-tourist_ai {
+  background: #f7faf6;
+}
+.chat-msg.role-operator {
+  background: #e9f3df;
+  border-color: #9bb89e;
+}
+.chat-msg.role-system {
+  background: #f6e3bf;
+}
+.chat-msg p {
+  margin: 0.35rem 0 0;
+}
+.code-block {
+  background: #f4f7f4;
+  border: 1px solid #c7d3ca;
+  border-radius: 0.35rem;
+  padding: 0.65rem;
+  overflow-x: auto;
+  font-size: 0.85rem;
+}

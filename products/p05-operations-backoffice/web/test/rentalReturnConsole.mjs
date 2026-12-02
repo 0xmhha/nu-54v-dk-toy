@@ -1,0 +1,93 @@
+import assert from "node:assert/strict";
+import {
+  buildRedeemWipePayload,
+  inspectWipeAttestationHex,
+  rentalStateMeta,
+} from "../src/rentalReturnLogic.ts";
+
+function makeWipeHex({ opcode = 0x8d, subOp = 0x04, mode = 0x00, zeroized = 0x01, gen = 1n, seedZero = false } = {}) {
+  const buf = new Uint8Array(128);
+  buf[0] = opcode;
+  buf[1] = subOp;
+  buf[2] = mode;
+  buf[3] = zeroized;
+  buf.fill(0xaa, 4, 20); // hwUid
+  if (!seedZero) buf.fill(0xbb, 20, 52); // prevSeedDigest
+  let g = gen;
+  for (let i = 59; i >= 52; i--) {
+    buf[i] = Number(g & 0xffn);
+    g >>= 8n;
+  }
+  buf[63] = 3; // fwVersion = 3
+  buf.fill(0xcc, 64, 128); // ed25519 sig
+  return "0x" + Array.from(buf, (b) => b.toString(16).padStart(2, "0")).join("");
+}
+
+// 0x8d 128B wipe attestation inspection
+const validHex = makeWipeHex({ gen: 2n });
+const ok = inspectWipeAttestationHex(validHex, 2n);
+assert.equal(ok.valid, true);
+assert.equal(ok.rentalGen, 2n);
+assert.equal(ok.fwVersion, 3);
+
+assert.equal(inspectWipeAttestationHex("0x1234", 1n).valid, false);
+assert.equal(inspectWipeAttestationHex(makeWipeHex({ opcode: 0x8c }), 1n).valid, false);
+assert.equal(inspectWipeAttestationHex(makeWipeHex({ mode: 0x01 }), 1n).valid, false);
+assert.equal(inspectWipeAttestationHex(makeWipeHex({ zeroized: 0x00 }), 1n).valid, false);
+assert.equal(inspectWipeAttestationHex(makeWipeHex({ seedZero: true }), 1n).valid, false);
+assert.equal(inspectWipeAttestationHex(makeWipeHex({ gen: 3n }), 2n).valid, false);
+
+// Rental state badges
+assert.equal(rentalStateMeta("closed").tone, "ok");
+assert.equal(rentalStateMeta("pending_sweep").tone, "warn");
+
+// Payload builder: zero residual wipe-only
+const branchId = "00000000-0000-4000-8000-000000000001";
+const deviceId = "00000000-0000-4000-8000-000000000010";
+const assignmentId = "00000000-0000-4000-8000-000000000099";
+const boardAddr = "0x1111111111111111111111111111111111111111";
+const returnEvmAddr = "0x2222222222222222222222222222222222222222";
+
+const zeroRes = buildRedeemWipePayload({
+  branchId,
+  deviceId,
+  assignmentId,
+  generation: "2",
+  boardAddr,
+  returnEvmAddr,
+  residualWonAmount: "0",
+  wipeAttestationHex: validHex,
+});
+assert.equal(zeroRes.error, undefined);
+assert.equal(zeroRes.path, `/v2/operations/rental/${branchId}/${deviceId}/redeem-wipe`);
+assert.equal(zeroRes.payload?.generation, 2);
+assert.equal(zeroRes.payload?.wipeAttestationHex, validHex);
+
+// Positive residual requires authNonce and eip3009AuthSig
+const missingAuth = buildRedeemWipePayload({
+  branchId,
+  deviceId,
+  assignmentId,
+  generation: "2",
+  boardAddr,
+  returnEvmAddr,
+  residualWonAmount: "1400000",
+});
+assert.ok(missingAuth.error);
+
+const fullReverse = buildRedeemWipePayload({
+  branchId,
+  deviceId,
+  assignmentId,
+  generation: "2",
+  boardAddr,
+  returnEvmAddr,
+  residualWonAmount: "1400000",
+  authNonce: "0x" + "ab".repeat(32),
+  eip3009AuthSig: "0x" + "cd".repeat(65),
+  wipeAttestationHex: validHex,
+});
+assert.equal(fullReverse.error, undefined);
+assert.equal(fullReverse.payload?.residualWonAmount, "1400000");
+assert.equal(fullReverse.payload?.authNonce, "0x" + "ab".repeat(32));
+assert.equal(fullReverse.payload?.eip3009AuthSig, "0x" + "cd".repeat(65));

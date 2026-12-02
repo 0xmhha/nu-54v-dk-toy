@@ -1,6 +1,7 @@
 import { DeploymentConsole } from "./DeploymentConsole";
 import { OperatorHome } from "./OperatorHome";
 import { BranchPicker, useAuthorizedBranches } from "./BranchPicker";
+import { apiFetch, apiUrl } from "./api";
 import { tokenMoney } from "./money";
 import {
   assetToken,
@@ -15,11 +16,12 @@ import { CatalogCategories, CategoryReview, type CategoryDraft } from "./Catalog
 import { MenuDeclarations, menuDeclarationSummary } from "./MenuDeclarations";
 import { OptionReview, ProductEditor, ProductList } from "./MenuOptions";
 import { PhotoField, PhotoReview, photoLimit, type PhotoInfo } from "./MenuPhotos";
-import { StoreState, type Product as StoreProduct } from "./StoreState";
+import { StoreState, type OrderState, type Product as StoreProduct } from "./StoreState";
 import { StorePage } from "./StorePage";
 import { TaxField, TaxReview } from "./MenuTax";
+import type { InstantTaxPolicy } from "./taxes";
 import { emptyGroup, emptyProduct, menuLines, productProblems, publishedProducts, rowLimit, savedProducts, type Product, type SavedOptions } from "./optionGroups";
-import { useRef, useState, type FormEvent } from "react";
+import { useEffect, useRef, useState, type FormEvent } from "react";
 import "./operations.css";
 import { Experience } from "./Experience";
 import { Fleet, type FleetScope } from "./Fleet";
@@ -27,6 +29,9 @@ import { Payout } from "./Payout";
 import { Finance } from "./Finance";
 import { EscrowClaims } from "./EscrowClaims";
 import { EscrowDisputes } from "./EscrowDisputes";
+import { ExchangeOps } from "./ExchangeOps";
+import { SupportQueue } from "./SupportQueue";
+import { RentalReturnConsole } from "./RentalReturnConsole";
 
 type CatalogRow = {
   sku: string;
@@ -229,16 +234,15 @@ function publishedRows(site: Site): Draft[] {
 }
 
 async function exchange(path: string, body?: Record<string, unknown>) {
-  const reply = await fetch(
+  const reply = await apiFetch(
     path,
     body
       ? {
           method: "POST",
-          credentials: "same-origin",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify(body),
         }
-      : { credentials: "same-origin" }
+      : undefined
   );
   if (!reply.ok) {
     if (reply.status === 404) throw new Error("DENIED");
@@ -262,21 +266,13 @@ const endpoint = (branch: string) =>
   `/v2/operations/catalog/${encodeURIComponent(branch)}`;
 
 export function App() {
-  const [page, setPage] = useState(() =>
-    new URLSearchParams(window.location.search).get("view") === "v1"
-      ? "v1"
-      : "home"
-  );
-  const [assignedBranch, setAssignedBranch] = useState("");
-  const [rentalScope, setRentalScope] = useState<FleetScope>();
-  const choose = (page: string, branch = "") => {
-    setRentalScope(undefined);
-    setAssignedBranch(branch);
-    setPage(page);
-  };
   const sections = [
     { id: "home", label: "지점 운영 홈" },
+    { id: "store-state", label: "매장 상태·면세" },
     { id: "catalog", label: "카탈로그" },
+    { id: "exchange", label: "환전·유동성 풀" },
+    { id: "support", label: "실시간 상담" },
+    { id: "rental-return", label: "대여 반납·초기화" },
     { id: "finance", label: "정산과 이행" },
     { id: "claims", label: "대금 정산" },
     { id: "disputes", label: "이의 처리" },
@@ -287,6 +283,17 @@ export function App() {
     { id: "v1", label: "v1 적립 인출" },
     { id: "fota", label: "펌웨어 캠페인" },
   ];
+  const [page, setPage] = useState(() => {
+    const view = new URLSearchParams(window.location.search).get("view") ?? "";
+    return sections.some((s) => s.id === view) ? view : "home";
+  });
+  const [assignedBranch, setAssignedBranch] = useState("");
+  const [rentalScope, setRentalScope] = useState<FleetScope>();
+  const choose = (page: string, branch = "") => {
+    setRentalScope(undefined);
+    setAssignedBranch(branch);
+    setPage(page);
+  };
   return (
     <main>
       <nav aria-label="운영 업무">
@@ -301,7 +308,11 @@ export function App() {
         ))}
       </nav>
       {page === "home" && <OperatorHome choose={choose} />}
+      {page === "store-state" && <StoreStateConsole initialBranch={assignedBranch} />}
       {page === "catalog" && <CatalogConsole initialBranch={assignedBranch} />}
+      {page === "exchange" && <ExchangeOps />}
+      {page === "support" && <SupportQueue initialBranch={assignedBranch} />}
+      {page === "rental-return" && <RentalReturnConsole initialBranch={assignedBranch} />}
       {page === "finance" && <Finance initialBranch={assignedBranch} />}
       {page === "claims" && <EscrowClaims initialBranch={assignedBranch} />}
       {page === "disputes" && <EscrowDisputes initialBranch={assignedBranch} />}
@@ -344,8 +355,9 @@ function CatalogConsole({ initialBranch }: { initialBranch: string }) {
   const [branch, setBranch] = useState(initialBranch);
   const scopes = useAuthorizedBranches("operator");
   const [site, setSite] = useState<Site>();
-  // The tax-free shop designation, read with the order state; the refund mark needs it.
+  // The tax-free shop designation & instant refund policy, read with the order state.
   const [refundShop, setRefundShop] = useState<string>();
+  const [instantPolicy, setInstantPolicy] = useState<InstantTaxPolicy>();
   const [draft, setDraft] = useState<Draft[]>([]);
   const [products, setProducts] = useState<Product[]>([]);
   // `at` is the place of an existing product; a new one has none.
@@ -358,7 +370,7 @@ function CatalogConsole({ initialBranch }: { initialBranch: string }) {
     const { [sku]: _, ...rest } = old;
     return photo ? { ...rest, [sku]: photo } : rest;
   });
-  const photoSource = (photo: string) => `${endpoint(site!.branch)}/photo/${photo}`;
+  const photoSource = (photo: string) => apiUrl(`${endpoint(site!.branch)}/photo/${photo}`);
   async function uploadPhoto(file: File): Promise<PhotoInfo> {
     const image = await new Promise<string>((resolve, reject) => {
       const reader = new FileReader();
@@ -366,8 +378,8 @@ function CatalogConsole({ initialBranch }: { initialBranch: string }) {
       reader.onerror = () => reject(new Error("사진 파일을 읽지 못했습니다."));
       reader.readAsDataURL(file);
     });
-    const reply = await fetch(`${endpoint(site!.branch)}/photo`, {
-      method: "POST", credentials: "same-origin", headers: { "Content-Type": "application/json" },
+    const reply = await apiFetch(`${endpoint(site!.branch)}/photo`, {
+      method: "POST", headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ requestKey: crypto.randomUUID(), image, rightsConfirmed: true }),
     });
     if (reply.status === 422) throw new Error(`${file.name} · 사진을 읽을 수 없습니다. JPEG나 PNG인지 확인해 주세요.`);
@@ -684,7 +696,10 @@ function CatalogConsole({ initialBranch }: { initialBranch: string }) {
               branch={site.branch}
               zone={site.catalog.timezone}
               products={storeProducts(site.catalog.rows)}
-              onState={(state) => setRefundShop(state.taxFreeShop?.designation)}
+              onState={(state) => {
+                setRefundShop(state.taxFreeShop?.designation);
+                setInstantPolicy(state.instantTaxRefund ?? undefined);
+              }}
               money={site.asset ? (units) => tokenMoney(units, assetToken(site.asset!)) : undefined}
             />
           )}
@@ -821,6 +836,7 @@ function CatalogConsole({ initialBranch }: { initialBranch: string }) {
               product={editing.product}
               asset={site.asset}
               refundShop={refundShop}
+              instantPolicy={instantPolicy}
               fresh={editing.at === undefined}
               taken={[...products.filter((_, i) => i !== editing.at), ...draft.filter((_, i) => i !== editing.row)].map(({ sku }) => sku)}
               otherLines={menuLines(products.filter((_, i) => i !== editing.at), draft.length - (editing.row === undefined ? 0 : 1))}
@@ -874,7 +890,7 @@ function CatalogConsole({ initialBranch }: { initialBranch: string }) {
                 {site.asset && (() => {
                   const first = draft.find(({ sku }) => sku === rowsOf.sku);
                   // Every row of the product takes the same tax.
-                  return first && <TaxField row={first} metadata={first.metadata} asset={site.asset} refundShop={refundShop}
+                  return first && <TaxField row={first} metadata={first.metadata} asset={site.asset} refundShop={refundShop} instantPolicy={instantPolicy}
                     change={(metadata, tax) => setDraft((rows) => rows.map((item) => item.sku !== rowsOf.sku ? item : {
                       ...item, tax, metadata: { ...item.metadata, tax: metadata.tax, takeAway: metadata.takeAway, taxRefund: metadata.taxRefund },
                     }))} />;
@@ -1171,6 +1187,86 @@ function CatalogConsole({ initialBranch }: { initialBranch: string }) {
               </fieldset>
             </form>
           </section>
+        </>
+      )}
+    </>
+  );
+}
+
+/** Direct branch order state & instant tax-free console (works cleanly in both production and opsd --dev). */
+function StoreStateConsole({ initialBranch }: { initialBranch: string }) {
+  const scopes = useAuthorizedBranches("operator");
+  const [branch, setBranch] = useState(initialBranch);
+  const [orderState, setOrderState] = useState<OrderState>();
+  const [samplePrice, setSamplePrice] = useState("22000");
+  const [sampleMeta, setSampleMeta] = useState<CommerceMenuMetadata>({
+    tax: "vat10",
+    takeAway: true,
+    taxRefund: true,
+  });
+
+  useEffect(() => {
+    if (!branch && scopes.length > 0) {
+      setBranch(scopes[0].id);
+    }
+  }, [branch, scopes]);
+
+  const currentScope = scopes.find((s) => s.id === branch);
+  const wonAsset: CatalogAsset = {
+    symbol: currentScope?.token?.symbol ?? "tKRW",
+    decimals: currentScope?.token?.decimals ?? 2,
+    token: currentScope?.token ?? { name: "NU54 Test KRW", symbol: "tKRW", label: "KRW", decimals: 2 },
+  };
+
+  return (
+    <>
+      <header>
+        <h1>매장 상태 · 즉시 Tax-Free 설정</h1>
+      </header>
+      <div className="branch">
+        <BranchPicker
+          branches={scopes}
+          value={branch}
+          disabled={false}
+          change={(next) => {
+            setBranch(next);
+            setOrderState(undefined);
+          }}
+        />
+      </div>
+      {branch && uuid.test(branch) && (
+        <>
+          <StoreState
+            key={branch}
+            branch={branch}
+            zone={currentScope?.timezone ?? "Asia/Seoul"}
+            products={[]}
+            onState={setOrderState}
+            money={(units) => tokenMoney(units, assetToken(wonAsset))}
+          />
+          {orderState && (
+            <section aria-labelledby="instant-tax-simulator">
+              <h2 id="instant-tax-simulator">메뉴 즉시 Tax-Free 차감 미리보기</h2>
+              <p>지점의 현재 면세판매장 지정 번호와 즉시 세금 환급 정책을 기준으로 상품별 관광객 최종 결제액을 미리 계산합니다.</p>
+              <label>
+                샘플 상품 정가 (원, 세금 포함)
+                <input
+                  inputMode="numeric"
+                  pattern="[0-9]*"
+                  value={samplePrice}
+                  onChange={(e) => setSamplePrice(e.target.value.replace(/[^0-9]/g, ""))}
+                />
+              </label>
+              <TaxField
+                row={{ price: samplePrice || "0", tax: "0", discount: "0" }}
+                metadata={sampleMeta}
+                asset={wonAsset}
+                refundShop={orderState.taxFreeShop?.designation}
+                instantPolicy={orderState.instantTaxRefund ?? undefined}
+                change={(metadata) => setSampleMeta(metadata)}
+              />
+            </section>
+          )}
         </>
       )}
     </>

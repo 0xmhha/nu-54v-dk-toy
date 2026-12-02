@@ -1,6 +1,8 @@
 import { useEffect, useRef, useState, type FormEvent } from "react";
+import { apiFetch } from "./api";
 import { useAuthorizedBranches } from "./BranchPicker";
 import { tokenMoney } from "./money";
+import { RentalReturnConsole } from "./RentalReturnConsole";
 import boardReference from "../../../p10-platform/release/board-reference.json";
 
 type Operation = {
@@ -231,9 +233,8 @@ export function Fleet({
       mode === "rental"
         ? `?generation=${encodeURIComponent(scope.generation)}`
         : "";
-    const reply = await fetch(path + (action ? "/" + action : "") + query, {
+    const reply = await apiFetch(path + (action ? "/" + action : "") + query, {
       method: body ? "POST" : "GET",
-      credentials: "same-origin",
       headers: body && { "Content-Type": "application/json" },
       body: body && JSON.stringify(body),
     });
@@ -926,6 +927,16 @@ export function Fleet({
                 )}
               </>
             )}
+        </section>
+      )}
+      {mode === "rental" && (
+        <section aria-label="v3 대여 기기 반납·역환전·초기화">
+          <RentalReturnConsole
+            embedded
+            initialBranch={input.branch}
+            initialDevice={input.device}
+            initialGeneration={input.generation}
+          />
         </section>
       )}
     </>

@@ -5,8 +5,19 @@
 //   find and connect the device -> payment session (session.ts) -> approved signature
 //   -> submit and judge (submit.ts) -> payment.outcome to the device (P04-FR-16) -> disconnect
 
-import { addressOfPrivateKey, REASONS, signDigest, type DigitalReceipt, type Message, type ReceiptItem } from "@nu54/protocol";
+import {
+  addressOfPrivateKey,
+  REASONS,
+  signDigest,
+  validTouristTaxDeclaration,
+  type DigitalReceipt,
+  type Message,
+  type ReceiptItem,
+  type TaxBreakdown,
+  type TouristTaxDeclaration,
+} from "@nu54/protocol";
 import { buildReceipt, receiptForPhone } from "./menu.ts";
+import { toReceiptTaxSummary, type ReceiptTaxSummary } from "./receipt.ts";
 import type { MessageLink } from "../ble/framing.ts";
 import type { Chain, Hex } from "../chain/rpc.ts";
 import { runPayment, type SessionStep, type TimeAnchor } from "../payment/session.ts";
@@ -21,7 +32,7 @@ export type Phase = "checkingGas" | "connecting" | SessionStep | "submitting";
 
 export type PayResult =
   /** Approved, with the digital receipt the screen shows and the phone app got. */
-  | (Extract<Outcome, { status: "approved" }> & { receipt?: DigitalReceipt })
+  | (Extract<Outcome, { status: "approved" }> & { receipt?: DigitalReceipt; taxSummary?: ReceiptTaxSummary })
   | Exclude<Outcome, { status: "Checking" | "approved" }>
   /** Submitted but not judged within 10 s: no new signature, re-check with recheck(signed). */
   | (Extract<Outcome, { status: "Checking" }> & { signed: Signed })
@@ -64,10 +75,44 @@ export function submitContext(deps: PayDeps): SubmitContext {
 export interface OrderDetail {
   orderNumber: string;
   items: ReceiptItem[];
+  /** Optional instant tax-free breakdown; when applied, netPayable is requested from the device. */
+  taxBreakdown?: TaxBreakdown;
+  touristTaxRefund?: TouristTaxDeclaration;
+  taxFreeShop?: string;
+}
+
+/** Computes the exact net payable amount to request from the device or escrow when instant tax refund is active. */
+export function effectivePayAmount(grossAmount: bigint, taxBreakdown?: TaxBreakdown): bigint {
+  if (!taxBreakdown?.instantRefundApplied) return grossAmount;
+  if (
+    taxBreakdown.netPayable <= 0n ||
+    taxBreakdown.taxRefundDeduction < 0n ||
+    taxBreakdown.netPayable !== taxBreakdown.grossTotal - taxBreakdown.taxRefundDeduction
+  ) {
+    return grossAmount;
+  }
+  return taxBreakdown.netPayable;
+}
+
+/**
+ * Attaches a validated touristTaxRefund declaration to a C3 `order.create` JSON envelope
+ * matching P05 internal/commerce/http.go (`outer.TouristTaxRefund`). Non-order.create requests
+ * or missing/invalid declarations pass through byte-for-byte unchanged.
+ */
+export function attachTouristTaxRefund(rawEnvelope: string, declaration?: TouristTaxDeclaration): string {
+  if (!declaration || !validTouristTaxDeclaration(declaration)) return rawEnvelope;
+  try {
+    const parsed = JSON.parse(rawEnvelope) as { command?: { operation?: string }; touristTaxRefund?: TouristTaxDeclaration };
+    if (parsed?.command?.operation !== "order.create") return rawEnvelope;
+    return JSON.stringify({ ...parsed, touristTaxRefund: declaration });
+  } catch {
+    return rawEnvelope;
+  }
 }
 
 export async function pay(deps: PayDeps, amount: bigint, onPhase: (p: Phase) => void = () => {}, order?: OrderDetail): Promise<PayResult> {
   const { config, merchantKey } = deps.kiosk;
+  const payableAmount = effectivePayAmount(amount, order?.taxBreakdown);
   const ctx = submitContext(deps);
   onPhase("checkingGas");
   if (!(await gasReady(ctx))) return { status: "busy" };
@@ -94,7 +139,7 @@ export async function pay(deps: PayDeps, amount: bigint, onPhase: (p: Phase) => 
       onAnchorUsed: deps.anchorUsed,
       anchorFor: deps.anchorFor,
       token: config.token,
-      amount,
+      amount: payableAmount,
       expiry: finalized.timestamp + 60n, // capped to the device clock when this session sets it
       signOrder: (o) => signMerchantOrder(domain, o, merchantKey),
       signKioskKey: (v) => signKioskKey(domain, v, merchantKey), // every kiosk session is secure (4.1)
@@ -102,7 +147,7 @@ export async function pay(deps: PayDeps, amount: bigint, onPhase: (p: Phase) => 
       onStep: onPhase,
       onOrder: async (id, account, authorization, merchantSignature) => {
         orderId = id;
-        await deps.orders?.create(id, amount, order ?? {});
+        await deps.orders?.create(id, payableAmount, order ?? {});
         if (deps.orders && deps.renterObservation) {
           const observer=deps.renterObservation;
           const evidence=await boundedObservation(()=>observer.reserve(account,authorization,merchantSignature));
@@ -136,21 +181,27 @@ export async function pay(deps: PayDeps, amount: bigint, onPhase: (p: Phase) => 
     const reason = "reason" in out && (REASONS as readonly string[]).includes(out.reason) ? { reason: out.reason } : {};
     // An approved payment carries its transaction and the digital receipt to the phone app (6).
     let receipt: DigitalReceipt | undefined;
+    let taxSummary: ReceiptTaxSummary | undefined;
     let extra: Record<string, string> = {};
     if (out.status === "approved") {
       receipt = buildReceipt(config, {
         orderNumber: order?.orderNumber ?? auth.orderId.slice(0, 10),
         orderId: auth.orderId,
-        items: order?.items ?? [{ name: "Payment", qty: 1, unitPrice: amount.toString() }],
-        total: amount,
+        items: order?.items ?? [{ name: "Payment", qty: 1, unitPrice: payableAmount.toString() }],
+        total: payableAmount,
         payer: device,
       });
+      if (order?.taxBreakdown?.instantRefundApplied) {
+        taxSummary = toReceiptTaxSummary(order.taxBreakdown, order.taxFreeShop, order.touristTaxRefund);
+      }
       const text = receiptForPhone(receipt);
       extra = { ...(out.txHash ? { txHash: out.txHash } : {}), ...(text ? { receipt: text } : {}) };
     }
     const outcome = { v: 1, type: "payment.outcome", sessionId, orderId: auth.orderId, outcome: out.status, ...reason, ...extra };
     await link.send(outcome as Message, 0, 0).catch(() => undefined);
-    return receipt && out.status === "approved" ? { ...out, receipt } : out;
+    return receipt && out.status === "approved"
+      ? { ...out, receipt, ...(taxSummary ? { taxSummary } : {}) }
+      : out;
   } finally {
     await link.close().catch(() => undefined);
   }
