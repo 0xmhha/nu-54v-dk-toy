@@ -326,6 +326,17 @@ static void reset_link(void)
 static bool session_live(int64_t now)
 {
 	if (!connection) return false;
+#if defined(CONFIG_NU54_SPENDING_PROFILE)
+	/* A registration whose proof waits for SW1 and the two PINs (owner decision of 2026-12-02) lives
+	 * until its own expiry, in board time and at most NU54_OWNER_ENROLLMENT_SECONDS after its start,
+	 * and not only the session's 120 s. It ends at once when the registration completes or is
+	 * refused, or the PIN entry fails (each ends the session), or the link drops. */
+	const nu54_vault *owned = device_vault_owner();
+	if (!owner_idle.generation && now >= deadline && enrollment.proven && session_window && !recovering &&
+	    enrollment.record[1] == NU54_OWNER_REGISTER && owned->enabled &&
+	    (!owned->record.generation || (owned->record.flags & NU54_VAULT_RELEASED)))
+		return trusted_now() < enrollment.expiry;
+#endif
 	if (!owner_idle.generation) return now < deadline;
 
 	const nu54_vault *vault = device_vault_owner();

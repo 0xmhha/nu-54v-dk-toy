@@ -109,6 +109,25 @@ def main(program):
     board.ask("close")
     finish(board)
 
+    # SW1 and the PINs take 200 s: past the session's 120 s, the registration still completes (it lives until its
+    # own expiry) and its time is taken.
+    key = Key()
+    board, fingerprint = fresh_board(program, key)
+    phone = board.clock[0] + 600
+    session = Session(board, fingerprint, "b3" * 16)
+    challenge = begin(session, fingerprint, phone)
+    assert tell(session, phone)[0] == "out"
+    assert prove(session, key, challenge, phone) == "prompt"
+    board.ask("later 200")
+    board.ask("press")
+    # Only an owner's session may tell the time outside a registration, and the board's earliest time shows the
+    # phone's time was taken.
+    word, reply = tell(Session(board, fingerprint, "b4" * 16), phone + 201)
+    check("200 s for SW1 and the PINs: the registration completes and its time is taken",
+          word == "out" and phone + 200 <= told(reply)[1] <= phone + 230)
+    board.ask("close")
+    finish(board)
+
     # A registration that SW2 refused takes no time; nor does a registration without the time.
     key = Key()
     board, fingerprint = fresh_board(program, key)

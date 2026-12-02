@@ -629,8 +629,50 @@ static void test_a_board_without_an_owner_takes_late_requests(void)
 	fresh();
 }
 
+/* A registration whose proof waits for SW1 and the PINs lives until its expiry, not only 120 s
+ * (owner decision of 2026-12-02); any other session keeps the 120 s. */
+static void open_registration(bool proven)
+{
+	fresh();
+	vault.record.generation = 0;
+	memcpy(presented.key, policy.owner, 32);
+	window_open = true;
+	handshake = 0;
+	open_and_send(NU54_V2_MANAGEMENT, 40);
+	run(100);
+	assert(bound && session_window);
+	enrollment = (nu54_owner_enrollment){.issued = true, .proven = proven, .expiry = board_time + 300};
+	enrollment.record[1] = NU54_OWNER_REGISTER;
+}
+
+static void test_a_registration_outlives_the_session_deadline(void)
+{
+	const uint64_t started = board_time;
+	open_registration(true);
+	run(200000);
+	board_time += 200;
+	run(100);
+	assert(connection && bound && enrollment.proven); /* 200 s and still waiting for the PINs */
+	board_time = started + 300; /* the registration's own expiry */
+	run(100);
+	assert(!connection && !enrollment.issued);
+	board_time = started;
+
+	open_registration(false); /* started, not proven: the 120 s as before */
+	run(121000);
+	assert(!connection);
+
+	open_registration(true); /* a registration started outside SW4's window: no longer */
+	session_window = false;
+	run(121000);
+	assert(!connection);
+	window_open = false;
+	fresh();
+}
+
 int main(void)
 {
+	test_a_registration_outlives_the_session_deadline();
 	test_the_window_is_taken_at_the_bind();
 	test_a_refused_message_ends_the_radio_link();
 	test_a_board_without_an_owner_takes_late_requests();
