@@ -1,5 +1,6 @@
 /* The advertising schedule of a board that waits for its next owner (core/nu54_adv_schedule). */
 #include <stdio.h>
+#include <string.h>
 
 #include "nu54_adv_schedule.h"
 
@@ -242,8 +243,32 @@ static void engaged_centrals(void)
 	check(nu54_owner_wait_idle_verdict(true, false, 0, INT64_MAX, 0) == NU54_IDLE_LEAVE, "no limit: nobody is dropped");
 }
 
+/* The owner's scan-response name (owner decision of 2026-12-02): "NU54 " and the last six lowercase
+ * hex digits of the device identifier; nothing without one. */
+static void owner_name(void)
+{
+	uint8_t device[32];
+	char name[NU54_ADV_OWNER_NAME_SIZE + 1];
+	for (size_t i = 0; i < sizeof(device); ++i) device[i] = (uint8_t)(0xa0 + i);
+	device[29] = 0xe1;
+	device[30] = 0x8f;
+	device[31] = 0x0a; /* the bench board's id ends in e18f0a */
+	memset(name, '#', sizeof(name));
+	check(nu54_adv_owner_name(device, name) == NU54_ADV_OWNER_NAME_SIZE, "the name is eleven characters");
+	check(!memcmp(name, "NU54 e18f0a", NU54_ADV_OWNER_NAME_SIZE), "NU54, a space, the id's last six hex digits");
+	check(name[NU54_ADV_OWNER_NAME_SIZE] == '#', "nothing is written past the name");
+	device[31] = 0xff;
+	device[29] = 0x00;
+	check(nu54_adv_owner_name(device, name) == NU54_ADV_OWNER_NAME_SIZE && !memcmp(name, "NU54 008fff", 11),
+	      "leading zeros are kept, letters are lowercase");
+	memset(name, '#', sizeof(name));
+	check(nu54_adv_owner_name(NULL, name) == 0 && name[0] == '#', "no identifier: nothing, the caller names it");
+	check(NU54_ADV_OWNER_NAME_SIZE + 2 + 4 <= 31, "the scan response fits in 31 bytes");
+}
+
 int main(void)
 {
+	owner_name();
 	engaged_centrals();
 	phases();
 	edges();

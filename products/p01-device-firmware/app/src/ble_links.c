@@ -180,9 +180,6 @@ static const struct bt_data ad_pairing[] = {
 	BT_DATA_BYTES(BT_DATA_UUID128_ALL, UUID128(NU54_GATT_SERVICE_UUID_PARTS)),
 	BT_DATA(BT_DATA_NAME_SHORTENED, CONFIG_BT_DEVICE_NAME, SHORT_NAME_LEN),
 };
-/* The scan response of the pairing set, and of the owner's sets (ad_pilot; owner decision of
- * 2026-12-02): the complete name and the appearance. Both are the same on every board, so they say
- * nothing about which board answers and the private address keeps its meaning. */
 static const struct bt_data sd_pairing[] = {
 	BT_DATA(BT_DATA_NAME_COMPLETE, CONFIG_BT_DEVICE_NAME, sizeof(CONFIG_BT_DEVICE_NAME) - 1),
 	BT_DATA_BYTES(BT_DATA_GAP_APPEARANCE, (CONFIG_BT_DEVICE_APPEARANCE & 0xff), (CONFIG_BT_DEVICE_APPEARANCE >> 8)),
@@ -216,6 +213,26 @@ static void mode_end(struct k_work *w);
 static K_WORK_DELAYABLE_DEFINE(mode_timer, mode_end);
 static void pairing_end(struct k_work *w);
 static K_WORK_DELAYABLE_DEFINE(pairing_timer, pairing_end);
+
+/* The scan response of the owner's sets: the board's own name (nu54_adv_owner_name) or, without its
+ * identifier, the common name, and the common appearance. Built when the set starts. */
+static char owner_name[MAX(NU54_ADV_OWNER_NAME_SIZE, sizeof(CONFIG_BT_DEVICE_NAME) - 1)];
+static struct bt_data sd_owner[] = {
+	{.type = BT_DATA_NAME_COMPLETE, .data_len = 0, .data = (const uint8_t *)owner_name},
+	BT_DATA_BYTES(BT_DATA_GAP_APPEARANCE, (CONFIG_BT_DEVICE_APPEARANCE & 0xff), (CONFIG_BT_DEVICE_APPEARANCE >> 8)),
+};
+BUILD_ASSERT(sizeof(owner_name) + 2 + 4 <= 31, "the owner's scan response exceeds 31 bytes");
+
+static void owner_scan_response(void)
+{
+	uint8_t device[32];
+	size_t length = device_pilot_device_id(device) ? 0 : nu54_adv_owner_name(device, owner_name);
+	if (!length) {
+		length = sizeof(CONFIG_BT_DEVICE_NAME) - 1;
+		memcpy(owner_name, CONFIG_BT_DEVICE_NAME, length);
+	}
+	sd_owner[0].data_len = (uint8_t)length;
+}
 
 static const struct bt_data ad_pilot[] = {
 	BT_DATA_BYTES(BT_DATA_FLAGS, BT_LE_AD_GENERAL | BT_LE_AD_NO_BREDR),
@@ -277,12 +294,14 @@ static nu54_adv_phase owner_wait_phase(uint16_t *min, uint16_t *max)
 
 static int start_set(nu54_adv_set set, uint16_t owner_min, uint16_t owner_max)
 {
-	if (set == NU54_ADV_SET_OWNER_FAST || set == NU54_ADV_SET_OWNER_SLOW)
+	const bool owner = set == NU54_ADV_SET_OWNER_FAST || set == NU54_ADV_SET_OWNER_SLOW;
+	if (owner || (IS_ENABLED(CONFIG_NU54_PILOT_TLS) && device_pilot_active())) owner_scan_response();
+	if (owner)
 		/* General discoverable and connectable, like the button window, at the schedule's interval. */
 		return bt_le_adv_start(BT_LE_ADV_PARAM(BT_LE_ADV_OPT_CONN, owner_min, owner_max, NULL), ad_pilot,
-				       ARRAY_SIZE(ad_pilot), sd_pairing, ARRAY_SIZE(sd_pairing));
+				       ARRAY_SIZE(ad_pilot), sd_owner, ARRAY_SIZE(sd_owner));
 	if (IS_ENABLED(CONFIG_NU54_PILOT_TLS) && device_pilot_active())
-		return bt_le_adv_start(BT_LE_ADV_CONN_FAST_1, ad_pilot, ARRAY_SIZE(ad_pilot), sd_pairing, ARRAY_SIZE(sd_pairing));
+		return bt_le_adv_start(BT_LE_ADV_CONN_FAST_1, ad_pilot, ARRAY_SIZE(ad_pilot), sd_owner, ARRAY_SIZE(sd_owner));
 	return set == NU54_ADV_SET_PAIRING
 		       ? bt_le_adv_start(BT_LE_ADV_CONN_FAST_1, ad_pairing, ARRAY_SIZE(ad_pairing), sd_pairing, ARRAY_SIZE(sd_pairing))
 		       : bt_le_adv_start(BT_LE_ADV_CONN_FAST_1, ad_payment, ARRAY_SIZE(ad_payment), NULL, 0);

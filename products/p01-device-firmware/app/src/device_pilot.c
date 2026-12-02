@@ -2253,6 +2253,14 @@ bool device_pilot_waiting(void)
 
 bool device_pilot_active(void) { return device_install_required(); }
 
+int device_pilot_device_id(uint8_t out[32])
+{
+	/* The identity never changes once the vault holds it; no lock is taken, so the Bluetooth side
+	 * may ask while it holds its own. */
+	const nu54_vault *vault = device_vault_owner();
+	return vault->enabled ? hash(vault->record.identity, sizeof(vault->record.identity), out) : -1;
+}
+
 bool device_pilot_owner_absent(void)
 {
 	k_mutex_lock(&pilot_lock, K_FOREVER);

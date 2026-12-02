@@ -81,6 +81,11 @@ static unsigned air_interval, start_failures, starts;
 struct adv_param {unsigned min, max;};
 static const struct adv_param window_param = {0x30, 0x60};
 static const int ad_pilot[2], ad_pairing[3], sd_pairing[2], ad_payment[2];
+/* The owner's scan response (ble_links.c): built before each owner start; its name is tested in
+ * test_adv_schedule.c (nu54_adv_owner_name). */
+static const int sd_owner[2];
+static unsigned scan_responses;
+static void owner_scan_response(void) { ++scan_responses; }
 #define BT_LE_ADV_OPT_CONN 0
 #define BT_LE_ADV_CONN_FAST_1 (&window_param)
 #define BT_LE_ADV_PARAM(options, minimum, maximum, peer) (&(const struct adv_param){.min = (minimum), .max = (maximum)})
