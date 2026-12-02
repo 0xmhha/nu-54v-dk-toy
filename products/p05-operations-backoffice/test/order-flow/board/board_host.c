@@ -700,6 +700,12 @@ static void command(char *line)
 		say_bytes("signature", signature, 64);
 		return;
 	}
+	else if (!strcmp(word, "recover")) {
+		/* The open session becomes one of SW3's recovery window, as poll_tls binds it there: its requests
+		 * go through the recovery list of manage (board-held-enrollment.md 12.5). A new session ends it. */
+		recovering = connection != NULL;
+		recovery_window = k_uptime_get() + 120000;
+	}
 	else if (!strcmp(word, "boot")) { boot(); return; }
 	else if (!strcmp(word, "factory")) {
 		/* The owner resets the board with its buttons and no phone. It erases itself and restarts ("erased",

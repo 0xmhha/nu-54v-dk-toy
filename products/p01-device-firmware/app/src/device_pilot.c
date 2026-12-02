@@ -797,6 +797,8 @@ static int manage(nu54_v2_request *request, uint64_t now, const nu54_install_pol
 	     request->payload[0] != 7
 #if defined(CONFIG_NU54_SPENDING_PROFILE)
 	     && request->payload[0] != NU54_SPEND_RESET_NONCE_OP && request->payload[0] != NU54_SPEND_OPERATOR_RESET_OP
+	     /* A new phone checks the original board in a lost-phone replacement (decision of 2026-12-02). */
+	     && request->payload[0] != NU54_OWNER_DOCUMENT_OP
 #endif
 	     ))) return -1;
 	switch (request->payload[0]) {
@@ -1199,9 +1201,10 @@ static int manage(nu54_v2_request *request, uint64_t now, const nu54_install_pol
 		return nu54_v2_link_send(&link, request, send_frame, NULL);
 	}
 #if defined(CONFIG_NU54_SPENDING_PROFILE)
-	case NU54_OWNER_DOCUMENT_OP: { /* the stored grant, for the phone to check (board-held-enrollment.md 4.1) */
+	case NU54_OWNER_DOCUMENT_OP: { /* the stored grant, for the phone to check (board-held-enrollment.md 4.1),
+					also in the SW3 recovery session */
 		size_t length;
-		if (request->payload_length != 1 || recovering ||
+		if (request->payload_length != 1 ||
 		    device_install_document(document + NU54_OWNER_DOCUMENT_HEADER,
 					    sizeof(document) - NU54_OWNER_DOCUMENT_HEADER, &length)) return -1;
 		document[0] = NU54_OWNER_DOCUMENT_OP;
