@@ -67,6 +67,11 @@ function harness(options: {commerce?:{bytes:Uint8Array; mode:'ready'|'mismatch'|
         if ([24,26,28,33,34].includes(payload[0]))
           wireDisplay={operation:payload[0],session:bytesToHex(epoch,false),request:bytesToHex(id,false),expires:expires.toString()};
         let reply: Uint8Array;
+        if (payload[0] === 0x76 && !options.commerce) { // a registration offers progress first (firmware 0b83272b): echoed
+          for(const response of board.send({command:'reply',id,expires,payload}))replies.push(encodeV2StreamFrame(response));
+          board.enableApprovalProgress(new DataView(payload.buffer,payload.byteOffset).getBigUint64(1));
+          return;
+        }
         if (payload[0] === 0x76) {
           const commerce = options.commerce!;
           commerce.calls.push('probe');
