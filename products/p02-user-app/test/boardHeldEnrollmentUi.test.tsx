@@ -9,7 +9,7 @@ jest.mock('react-native-safe-area-context', () => require('react-native-safe-are
 let mockStored = '';
 const mockScanOwner = jest.fn(), mockDiscovery = jest.fn(), mockDiscover = jest.fn(), mockPinned = jest.fn(), mockConnect = jest.fn();
 const mockRegister = jest.fn(), mockBeginLost = jest.fn(), mockClock = jest.fn();
-let mockName = 'NU54V', mockClockAnswer: 'told' | 'button' | 'none' = 'told';
+let mockName = 'NU54V', mockClockAnswer: 'told' | 'none' = 'told';
 /** Where a session double waits for the test; by default it does not. */
 let mockHold: () => Promise<unknown> = async () => {};
 let mockRefuse = false, mockScanHold: () => Promise<unknown> = async () => {}, mockHeard = ['other-111111', 'board-222222'];
@@ -35,34 +35,26 @@ jest.mock('../src/specs/NativeRenterBle.ts', () => ({__esModule: true, default: 
 jest.mock('../src/wallet/ownerSession.ts', () => ({OwnerSession: class {
   permitRefused = false;
   mockProfile: unknown;
-  mockSpending: boolean;
-  mockClockPlace: {say: (notice: string, by: object) => void} | undefined;
-  timeTold = false;
   registrationRefused = false;
-  constructor(_ble: unknown, _native: unknown, mockProfile?: unknown, mockSpending = false, mockClockPlace?: {say: (notice: string, by: object) => void}) {
-    this.mockProfile = mockProfile; this.mockSpending = mockSpending; this.mockClockPlace = mockClockPlace;
+  registrationClock: boolean | undefined;
+  constructor(_ble: unknown, _native: unknown, mockProfile?: unknown) {
+    this.mockProfile = mockProfile;
     if (mockProfile) mockPinned(mockProfile);
   }
   static async discovery(...args: unknown[]) { mockDiscovery(...args); return new this(args[0], args[1]); }
   async discover(...args: unknown[]) { return mockDiscover(...args); }
-  async connect(handle: string) {
-    mockConnect(handle);
-    if (!this.mockSpending) return;
-    // The owner's clock path: the board may ask for SW1 first.
-    mockClock(this.mockProfile);
-    await mockHold();
-    if (mockClockAnswer === 'button') {
-      this.mockClockPlace!.say('button', this);
-      await mockHold();
-    }
-    this.timeTold = mockClockAnswer !== 'none';
-  }
+  async connect(handle: string) { mockConnect(handle); }
   close() {}
   async identity() { return {fingerprint: mockOwner}; }
   async status() { return {state: 'new', device: mockDevice, owner: '00'.repeat(32), generation: 0n, root: 2, profile: 1, backedUp: false}; }
-  async register(confirm: () => void) {
+  async register(confirm: () => void, onClock?: () => void) {
     await mockRegister(this.mockProfile);
     if (mockRefuse) { this.registrationRefused = true; throw new Error('OWNER_DISCONNECTED'); }
+    // The phone's time, sent in the registration session between the challenge and the proof.
+    onClock?.();
+    mockClock(this.mockProfile);
+    await mockHold();
+    this.registrationClock = mockClockAnswer === 'told';
     confirm();
     return {state: 'active', device: mockDevice, owner: mockOwner, generation: 1n, root: 2, profile: 1, backedUp: false};
   }
@@ -133,12 +125,12 @@ test('a picked board is checked by its document, kept, shown by its ID suffix an
     expect(mockDiscover.mock.calls).toEqual([['board-222222', [mockAuthority], false, expect.any(Function)]]);
     // The board the document names is kept before anything is asked of it, and every later session is pinned to it.
     expect(JSON.parse(mockStored)).toMatchObject({mode: 'personal', enrollment: mockEnrollment});
-    // Registration in a pinned session, then the new owner's clock path in another.
-    expect(mockPinned.mock.calls).toEqual([[mockEnrollment], [mockEnrollment]]);
-    expect(mockConnect.mock.calls).toEqual([['board-222222'], ['board-222222']]);
+    // Registration in one pinned session, which also carries the phone's time; nothing after it.
+    expect(mockPinned.mock.calls).toEqual([[mockEnrollment]]);
+    expect(mockConnect.mock.calls).toEqual([['board-222222']]);
     expect(mockRegister.mock.calls).toEqual([[mockEnrollment]]);
     expect(mockClock.mock.calls).toEqual([[mockEnrollment]]);
-    expect(status(tree)).toBe('보드 시각을 맞췄습니다');
+    expect(status(tree)).toBe('등록 완료 · 보드 시각을 휴대전화 시각으로 맞췄습니다');
     expect(screen(tree)).toContain('이 휴대전화의 소유자 등록을 기기에서 확인했습니다.');
     const suffix = tree.root.findAll(node => node.props.testID === 'board-id-suffix')[0];
     expect(JSON.stringify(suffix.props.children)).toContain('a1b2c3');
@@ -223,7 +215,7 @@ test('the status line names each step of the check, and the step a silent board 
   } finally { await Renderer.act(async () => tree?.unmount()); }
 });
 
-test('the steps of a check that passes are shown as they come, then the clock of the new owner', async () => {
+test('the steps of a check that passes are shown as they come, then the time sent with the registration', async () => {
   // Each step waits for the test, which reads the line the owner sees then.
   const gates: (() => void)[] = [];
   const hold = () => new Promise<void>(resolve => { gates.push(resolve); });
@@ -238,7 +230,6 @@ test('the steps of a check that passes are shown as they come, then the clock of
   });
   mockRegister.mockImplementation(() => hold());
   mockHold = hold;
-  mockClockAnswer = 'button';
   let tree!: Renderer.ReactTestRenderer;
   const seen: (string | undefined)[] = [];
   try {
@@ -248,30 +239,27 @@ test('the steps of a check that passes are shown as they come, then the clock of
     seen.push(status(tree));
     await tap(tree, '기기 등록 시작', 0);
     seen.push(status(tree));
-    for (let step = 0; step < 7; step++) {
+    for (let step = 0; step < 6; step++) {
       await next();
       seen.push(status(tree));
     }
     expect(seen).toEqual(['찾은 보드 1대', '연결 중', '연결됨 · 보안 연결 중', '보드 확인 중', '보드 확인 중',
-      '보드 확인됨 · ID 끝 6자리 a1b2c3', '보드 시각 맞추는 중', '보드에서 SW1을 눌러 시각을 맞추세요', '보드 시각을 맞췄습니다']);
+      '보드 확인됨 · ID 끝 6자리 a1b2c3', '보드 시각 맞추는 중', '등록 완료 · 보드 시각을 휴대전화 시각으로 맞췄습니다']);
   } finally { await Renderer.act(async () => tree?.unmount()); }
 });
 
-test('the clock of the new owner comes after the registration, and a phone that cannot check its clock says so', async () => {
+test('a board that does not hold the time still gets registered, and the owner is told the time was not set', async () => {
   mockClockAnswer = 'none';
-  const order: string[] = [];
-  mockRegister.mockImplementation(() => order.push('register'));
-  mockClock.mockImplementation(() => order.push('clock'));
   let tree!: Renderer.ReactTestRenderer;
   try {
     await Renderer.act(async () => { tree = Renderer.create(app()); });
     await tap(tree, '설치된 보드 연결');
     await tap(tree, '하드월렛 기기 찾기');
     await tap(tree, '기기 등록 시작', 0);
-    expect(order).toEqual(['register', 'clock']);
-    expect(status(tree)).toBe('보드 시각은 맞추지 않았습니다. 휴대전화 시각을 확인하지 못했습니다.');
-    // The discovery session itself tells no time: only the owner's session does.
-    expect(mockDiscover.mock.invocationCallOrder[0]).toBeLessThan(mockRegister.mock.invocationCallOrder[0]);
+    expect(mockRegister).toHaveBeenCalledTimes(1);
+    expect(screen(tree)).toContain('이 휴대전화의 소유자 등록을 기기에서 확인했습니다.');
+    expect(status(tree)).toBe('등록 완료 · 보드 시각은 등록 뒤 맞추지 못했습니다');
+    expect(mockConnect).toHaveBeenCalledTimes(1);
   } finally { await Renderer.act(async () => tree?.unmount()); }
 });
 

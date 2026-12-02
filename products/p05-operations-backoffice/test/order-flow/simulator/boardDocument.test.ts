@@ -67,3 +67,34 @@ test('the stand-in answers the document after the board status as the next messa
   expect(readBoardDocument(payload, {authorities: [simulationAuthority], peer: {leaf: boardCertificate, fingerprint: boardSPKI},
     status: readStatusOf(status(0, 0n)), now}).generation).toBe(1n);
 });
+
+test('the stand-in answers the time sent during a registration, and the rest of the session lines up again', () => {
+  const epoch = new Uint8Array(16).fill(8), phone = new Uint8Array(32).fill(5), at = () => now;
+  const toBoard = new V2Link('management', 'owner', epoch, hexToBytes(boardSPKI), new V2Journal(16));
+  const board = new V2Link('management', 'board', epoch, phone, new V2Journal(16));
+  const sends = new SendStandIn(paymentToken({contract: '0x' + '3'.repeat(40), asset: '0x' + '2'.repeat(40)} as never));
+  sends.phone(Uint8Array.of(1));
+  const toPhone = (payload: Uint8Array, request: {id: Uint8Array; expires: bigint}) =>
+    sends.board(concat(...board.send({command: 'reply', id: request.id, expires: request.expires, payload}).map(frame => encodeV2StreamFrame(frame))));
+  const read = (bytes: Uint8Array) => {
+    const replies: Uint8Array[] = [];
+    new V2StreamDecoder().feed(bytes, frame => { const reply = toBoard.receive(frame, at()); if (reply) replies.push(reply.request.payload); });
+    return replies;
+  };
+  const ask = (command: 'manage' | 'clock', payload: Uint8Array, n: number) => {
+    const out = sends.phone(concat(...toBoard.send({command, id: new Uint8Array(16).fill(n), expires: now + 8n, payload}).map(frame => encodeV2StreamFrame(frame))));
+    let request: {id: Uint8Array; expires: bigint} | undefined;
+    new V2StreamDecoder().feed(out.forward, frame => { const got = board.receive(frame, at()); if (got) request = got.request; });
+    return {out, request};
+  };
+  const begin = ask('manage', concat(Uint8Array.of(1, 1), phone), 1);
+  expect(read(toPhone(new Uint8Array(130).fill(1), begin.request!))).toHaveLength(1);
+  const clock = ask('clock', concat(Uint8Array.of(0x81), bigToBytes(now, 8)), 2);
+  expect(clock.out.forward).toHaveLength(0);
+  const [answer] = read(clock.out.answer!);
+  expect([answer.length, answer[0], answer[1]]).toEqual([30, 0x81, 5]);
+  // The proof reaches the board process as its next message, and its reply reaches the phone as the next one.
+  const proof = ask('manage', Uint8Array.of(2, 0), 3);
+  expect(proof.request).toBeDefined();
+  expect(read(toPhone(new Uint8Array(77).fill(3), proof.request!))).toHaveLength(1);
+});

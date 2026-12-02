@@ -27,20 +27,20 @@ export const boardIdSuffix = (device: string) => device.slice(-6);
  * W04 and W06 screens, so the owner sees which step a board is at and at which step it failed.
  */
 export type BoardCheckStep = 'scanning' | 'scanned' | 'connecting' | 'secure' | 'status' | 'document' | 'checked' |
-  'register' | 'clock' | 'clock-button' | 'clock-done' | 'clock-skipped';
+  'register' | 'clock' | 'registered' | 'registered-late';
 /** `left`: seconds the search still runs. */
 export type BoardCheckState = {stage: BoardCheckStep; count?: number; device?: string; left?: number} | {stage: 'failed'; at: BoardCheckStep; reason: string};
 
 /** The steps that are under way: a spinner stands beside their line. */
 export const boardCheckBusy = (state: BoardCheckState) =>
-  ['scanning', 'connecting', 'secure', 'status', 'document', 'clock', 'clock-button'].includes(state.stage);
+  ['scanning', 'connecting', 'secure', 'status', 'document', 'clock'].includes(state.stage);
 
 /** The board refused to start a registration in a session not opened while its SW4 window was open. */
 export const registrationWindowSentence = '보드의 SW4를 1초 이상 누른 뒤 120초 안에 다시 찾고 등록을 시작하세요.';
 
 const stepNames: Record<BoardCheckStep, string> = {
   scanning: '검색', scanned: '검색', connecting: '연결', secure: '보안 연결', status: '상태 요청', document: '등록서 요청',
-  checked: '보드 확인', register: '등록 시작', clock: '시각 맞추기', 'clock-button': '시각 맞추기', 'clock-done': '시각 맞추기', 'clock-skipped': '시각 맞추기',
+  checked: '보드 확인', register: '등록 시작', clock: '시각 맞추기', registered: '등록', 'registered-late': '등록',
 };
 
 export function boardCheckLine(state: BoardCheckState): string {
@@ -53,9 +53,8 @@ export function boardCheckLine(state: BoardCheckState): string {
     case 'status': case 'document': return '보드 확인 중';
     case 'checked': return `보드 확인됨 · ID 끝 6자리 ${boardIdSuffix(state.device ?? '')}`;
     case 'clock': return '보드 시각 맞추는 중';
-    case 'clock-button': return '보드에서 SW1을 눌러 시각을 맞추세요';
-    case 'clock-done': return '보드 시각을 맞췄습니다';
-    case 'clock-skipped': return '보드 시각은 맞추지 않았습니다. 휴대전화 시각을 확인하지 못했습니다.';
+    case 'registered': return '등록 완료 · 보드 시각을 휴대전화 시각으로 맞췄습니다';
+    case 'registered-late': return '등록 완료 · 보드 시각은 등록 뒤 맞추지 못했습니다';
     case 'failed': return `실패 · ${stepNames[state.at]}: ${state.reason}`;
   }
 }

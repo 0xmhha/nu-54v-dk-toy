@@ -56,7 +56,6 @@ import {color, font} from '../ui/theme.ts';
 import type {BoardWait} from './boardSteps.ts';
 import {importEnrollment, OWNER_GATT, type CommissioningPins, type Enrollment, type OwnerStatus, type SpendingStatus} from './ownerWire.ts';
 import {boardCheckBusy, boardCheckFailure, boardCheckLine, boardCheckReason, boardIdSuffix, enrollmentAuthorities, registrationWindowSentence, type BoardCheckState, type BoardCheckStep} from './boardEnrollment.ts';
-import {boardClockSaid, watchBoardClock} from './boardClock.ts';
 
 // The cloud wallet stays out of the menus in this release; its screens and code remain.
 const showCloudWallet: boolean = false;
@@ -586,31 +585,6 @@ export function WalletHome({rental, orders, permission, honorExistingRental, onP
     }
   }
 
-  /**
-   * The new owner tells the board the time, with the owner's clock path of every spending session (ownerSession.ts
-   * connect): a board that was off has a clock behind. It may ask for SW1. It moves nothing and decides nothing about
-   * the registration, which stands whatever comes of it.
-   */
-  async function setBoardClock(handle: string, board: Enrollment) {
-    if (!native) return;
-    setCheck({stage:'clock'});
-    const stop = watchBoardClock(() => { if (boardClockSaid('wallet')?.notice === 'button') setCheck({stage:'clock-button'}); });
-    const session = new OwnerSession(Ble, native, board, true, walletClock);
-    connection.current = session;
-    try {
-      await session.connect(handle);
-      setCheck({stage:session.timeTold ? 'clock-done' : 'clock-skipped'});
-    } catch (error) {
-      setCheck({stage:'failed',at:'clock',reason:boardCheckReason('clock',error)});
-    } finally {
-      stop();
-      if (connection.current === session) {
-        connection.current = undefined;
-        session.close();
-      }
-    }
-  }
-
   async function maintenanceRequest<T>(handle:string, run:(session:OwnerSession)=>Promise<T>) {
     const scope=maintenanceScope(currentStorage.current);
     if(AppState.currentState!=='active'||!native||!profile||scope.mode!=='personal'||profile.device!==scope.board||
@@ -705,7 +679,6 @@ export function WalletHome({rental, orders, permission, honorExistingRental, onP
       connection.current?.close();
       checking = !profile;
       refused = false;
-      const checked = !profile;
       const board = profile ?? await checkBoard(handle, false);
       checking = false;
       let registered = false;
@@ -731,7 +704,7 @@ export function WalletHome({rental, orders, permission, honorExistingRental, onP
         if (starting && (currentStorage.current?.verified || currentStorage.current?.spendingBoard)) await forgetBoardAccount();
         let confirmed: OwnerStatus;
         try {
-          confirmed = action === 'register' ? await session.register(confirm)
+          confirmed = action === 'register' ? await session.register(confirm, () => setCheck({stage:'clock'}))
             : action === 'revoke' ? await session.revoke(confirm) : await session.status();
         } catch (error) {
           if (action === 'register' && session.registrationRefused) {
@@ -777,6 +750,8 @@ export function WalletHome({rental, orders, permission, honorExistingRental, onP
           return;
         }
         registered = action === 'register' && confirmed.state === 'active';
+        // The board took the phone's time with the registration, or kept its own.
+        if (registered && session.registrationClock !== undefined) setCheck({stage:session.registrationClock ? 'registered' : 'registered-late'});
         setMessage(forgotten ? '보드가 다시 등록되어 이전 보드 정보를 지웠습니다. 서명 시험을 다시 하세요.' : confirmed.state === 'active'
           ? '이 휴대전화의 소유자 등록을 기기에서 확인했습니다.'
           : '기기 상태를 확인했습니다. 새 기기라면 등록을 시작할 수 있습니다.');
@@ -787,8 +762,6 @@ export function WalletHome({rental, orders, permission, honorExistingRental, onP
           connection.current = undefined;
         }
       }
-      // A board registered through its own document: its new owner now tells it the time.
-      if (registered && checked) await setBoardClock(handle, board);
     }, error => checking ? boardCheckFailure(error) : refused ? registrationWindowSentence
       : error instanceof Error && error.message === 'BOARD_PERMIT' ? boardFailure(error) : '기기 확인 결과를 받지 못했습니다. 다시 연결해 등록 상태를 확인하세요.');
   }

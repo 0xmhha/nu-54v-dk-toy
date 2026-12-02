@@ -1377,13 +1377,37 @@ export class OwnerSession {
     return reply.payload[0] ? 'reclaimed' : 'absent';
   }
 
-  async register(onConfirm: () => void): Promise<OwnerStatus> {
+  /**
+   * What the board said to the time the phone sent during its registration: true when it holds the time for the
+   * registration to apply (`button`), false for any other answer or none; undefined before a registration sent one.
+   */
+  registrationClock?: boolean;
+
+  /**
+   * The phone's time, sent in the registration's own session right after the board's challenge (board-held-enrollment,
+   * firmware 0f37830f): the board answers `button` (5) and applies the time when the registration completes. Any other
+   * answer leaves the registration to go on; only the time is not set.
+   */
+  private async sendRegistrationTime(onClock?: () => void) {
+    onClock?.();
+    this.registrationClock = false;
+    const id = fromBase64(await this.native.randomBytes(16));
+    const request = clockRequest(time(), id);
+    const {reply} = await this.invoke(request.payload, 0, clockReplySeconds, 'clock', request);
+    try {
+      this.registrationClock = readClock(reply.payload).result === 'button';
+    } catch {
+      this.registrationClock = false; // an answer that is not the protocol says nothing about the time
+    }
+  }
+
+  async register(onConfirm: () => void, onClock?: () => void): Promise<OwnerStatus> {
     const own = await this.identity();
     const status = await this.status();
     if (status.state === 'active' && status.owner === own.fingerprint) return status;
     // A reset board keeps counting generations, so an answer of the former owner never fits again.
     if (status.state !== 'released' && (status.state !== 'new' || status.generation !== 0n)) throw new Error('OWNER_ALREADY_BOUND');
-    return this.proveOwner(1,own,status,onConfirm);
+    return this.proveOwner(1,own,status,onConfirm,onClock);
   }
 
   async revoke(onConfirm: () => void): Promise<OwnerStatus> {
@@ -1399,7 +1423,7 @@ export class OwnerSession {
    */
   registrationRefused = false;
 
-  private async proveOwner(operation: 1 | 3, own: OwnershipProof, previous: OwnerStatus, onConfirm: () => void) {
+  private async proveOwner(operation: 1 | 3, own: OwnershipProof, previous: OwnerStatus, onConfirm: () => void, onClock?: () => void) {
     let begun;
     try {
       begun = await this.invoke(ownerBegin(operation,own.fingerprint),actionTtl,60);
@@ -1410,6 +1434,7 @@ export class OwnerSession {
     const {reply,id,expires} = begun;
     validateChallenge(reply.payload, {operation, device:this.profile.device, owner:own.fingerprint,
       generation:previous.generation, id, expires, now:time()});
+    if (operation === 1) await this.sendRegistrationTime(onClock);
     const signed = fromBase64(await this.native.signChallenge(toBase64(reply.payload)));
     const remaining = Number(expires - time());
     if (remaining <= 0) throw new Error('OWNER_CHALLENGE_EXPIRED');
