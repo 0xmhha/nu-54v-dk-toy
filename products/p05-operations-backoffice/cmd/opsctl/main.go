@@ -3,16 +3,23 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"crypto/ecdsa"
+	"crypto/ed25519"
 	"crypto/rand"
+	"crypto/x509"
+	"encoding/hex"
 	"encoding/json"
+	"encoding/pem"
 	"errors"
 	"flag"
 	"fmt"
+	"io"
 	"math/big"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -21,25 +28,29 @@ import (
 	"github.com/ethereum/go-ethereum/common/hexutil"
 	"github.com/ethereum/go-ethereum/crypto"
 
+	"github.com/0xmhha/nu-54v-dk-toy/packages/protocol/go/deploymentconfig"
 	"github.com/0xmhha/nu-54v-dk-toy/packages/protocol/go/networklist"
 	"github.com/0xmhha/nu-54v-dk-toy/products/p05-operations-backoffice/internal/ble"
 	"github.com/0xmhha/nu-54v-dk-toy/products/p05-operations-backoffice/internal/core"
 	"github.com/0xmhha/nu-54v-dk-toy/products/p05-operations-backoffice/internal/core/ops"
+	"github.com/0xmhha/nu-54v-dk-toy/products/p07-indexer/pkg/deployment"
 )
 
 // commands lists the groups and the WBS task that implements them; "done" marks the
 // commands that run now.
 var commands = map[string]string{
-	"merchant":     "register (done) | revoke (done) | payout-change (done) | payout-cancel (done)   (WBS2-P05-01, P05-04)",
-	"attestation":  "issue (done)                                              (WBS2-P05-01)",
-	"anchor":       "sign (done)   (TimeAnchor for the development setup)     (WBS2-P05-02)",
-	"order":        "sign (done)   (test merchant)                             (WBS2-P05-01)",
-	"rental":       "deposit (done) | provision (done) | re-anchor (done) | return (done)   (WBS2-P05-02, P05-03)",
-	"token":        "mint (done)   (test token, token-owner key)                (development setup)",
-	"withdraw":     "request | cancel | execute                                (WBS2-P05-03)",
-	"refusal":      "host (done)   (UNSUPPORTED_TYPE and MERCHANT_FORGED demos)   (WBS2-P05-04)",
-	"network-list": "sign (done)   (addresses the phone app reads each chain from)",
-	"key":          "handover   (test merchant key to kiosk secretRef)         (WBS2-P05-01)",
+	"merchant":           "register (done) | revoke (done) | payout-change (done) | payout-cancel (done)   (WBS2-P05-01, P05-04)",
+	"attestation":        "issue (done)                                              (WBS2-P05-01)",
+	"anchor":             "sign (done)   (TimeAnchor for the development setup)     (WBS2-P05-02)",
+	"order":              "sign (done)   (test merchant)                             (WBS2-P05-01)",
+	"rental":             "deposit (done) | provision (done) | re-anchor (done) | return (done)   (WBS2-P05-02, P05-03)",
+	"token":              "mint (done)   (test token, token-owner key)                (development setup)",
+	"withdraw":           "request | cancel | execute                                (WBS2-P05-03)",
+	"refusal":            "host (done)   (UNSUPPORTED_TYPE and MERCHANT_FORGED demos)   (WBS2-P05-04)",
+	"network-list":       "sign (done)   (addresses the phone app reads each chain from)",
+	"deployment-config":  "sign (done)   (order payment contract config the phone app reads)",
+	"deployment-profile": "sign (done)   (Ed25519 approval signatures for P07/P05 deployment profiles)",
+	"key":                "handover   (test merchant key to kiosk secretRef)         (WBS2-P05-01)",
 }
 
 func usage() {
@@ -60,20 +71,22 @@ func main() {
 		os.Exit(2)
 	}
 	run := map[string]func([]string) error{
-		"merchant register":      merchantRegister,
-		"merchant revoke":        merchantRevoke,
-		"merchant payout-change": merchantPayoutChange,
-		"merchant payout-cancel": merchantPayoutCancel,
-		"attestation issue":      attestationIssue,
-		"anchor sign":            anchorSign,
-		"order sign":             orderSign,
-		"rental deposit":         rentalDeposit,
-		"rental provision":       rentalProvision,
-		"rental re-anchor":       rentalReanchor,
-		"rental return":          rentalReturn,
-		"refusal host":           refusalHost,
-		"token mint":             tokenMint,
-		"network-list sign":      networkListSign,
+		"merchant register":       merchantRegister,
+		"merchant revoke":         merchantRevoke,
+		"merchant payout-change":  merchantPayoutChange,
+		"merchant payout-cancel":  merchantPayoutCancel,
+		"attestation issue":       attestationIssue,
+		"anchor sign":             anchorSign,
+		"order sign":              orderSign,
+		"rental deposit":          rentalDeposit,
+		"rental provision":        rentalProvision,
+		"rental re-anchor":        rentalReanchor,
+		"rental return":           rentalReturn,
+		"refusal host":            refusalHost,
+		"token mint":              tokenMint,
+		"network-list sign":       networkListSign,
+		"deployment-config sign":  deploymentConfigSign,
+		"deployment-profile sign": deploymentProfileSign,
 	}[os.Args[1]+" "+os.Args[2]]
 	if run == nil {
 		fmt.Fprintf(os.Stderr, "opsctl %s %s: not implemented yet (%s)\n", os.Args[1], os.Args[2], strings.TrimSpace(commands[os.Args[1]]))
@@ -432,6 +445,358 @@ func networkListSign(args []string) error {
 		return err
 	}
 	return emit(e, "network-list-sign", envelope)
+}
+
+type appOrderPaymentPin struct {
+	Chain     int64                   `json:"chain"`
+	ChainID   int64                   `json:"chainId"`
+	Contract  string                  `json:"contract"`
+	Asset     string                  `json:"asset"`
+	Token     *deploymentconfig.Token `json:"token,omitempty"`
+	RPC       string                  `json:"rpc,omitempty"`
+	ABISha256 string                  `json:"abiSha256,omitempty"`
+}
+
+func writeFileAtomic(path string, data []byte) error {
+	dir := filepath.Dir(path)
+	tmp, err := os.CreateTemp(dir, ".opsctl-tmp-*")
+	if err != nil {
+		return err
+	}
+	tmpPath := tmp.Name()
+	committed := false
+	defer func() {
+		if !committed {
+			_ = tmp.Close()
+			_ = os.Remove(tmpPath)
+		}
+	}()
+	if _, err := tmp.Write(data); err != nil {
+		return err
+	}
+	if err := tmp.Sync(); err != nil {
+		return err
+	}
+	if err := tmp.Chmod(0o600); err != nil {
+		return err
+	}
+	if err := tmp.Close(); err != nil {
+		return err
+	}
+	if err := os.Rename(tmpPath, path); err != nil {
+		return err
+	}
+	committed = true
+	return nil
+}
+
+func parseECDSAHexKey(text string) (*ecdsa.PrivateKey, error) {
+	cleaned := strings.TrimPrefix(strings.TrimSpace(text), "0x")
+	if len(cleaned) != 64 {
+		return nil, errors.New("ECDSA key must be 32-byte hex")
+	}
+	return crypto.HexToECDSA(cleaned)
+}
+
+func loadECDSASigningKey(keySpec string, e *env) (*ecdsa.PrivateKey, error) {
+	if keySpec == "" {
+		if err := checkRoles(filepath.Join(filepath.Dir(e.keystores), "testnet-accounts.env")); err != nil {
+			return nil, err
+		}
+		return e.roleKey("operator")
+	}
+	if raw, err := os.ReadFile(keySpec); err == nil {
+		if key, hexErr := parseECDSAHexKey(string(raw)); hexErr == nil {
+			return key, nil
+		}
+		if len(raw) == 32 {
+			return crypto.ToECDSA(raw)
+		}
+		return nil, fmt.Errorf("invalid ECDSA private key file %s", keySpec)
+	}
+	return parseECDSAHexKey(keySpec)
+}
+
+func loadEd25519PrivateKey(path string) (ed25519.PrivateKey, error) {
+	if path == "" {
+		return nil, errors.New("--key is required")
+	}
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		return nil, err
+	}
+	if len(raw) == 0 {
+		return nil, errors.New("empty Ed25519 key file")
+	}
+	if block, rest := pem.Decode(raw); block != nil {
+		if block.Type != "PRIVATE KEY" || len(bytes.TrimSpace(rest)) != 0 {
+			return nil, errors.New("invalid Ed25519 PEM private key")
+		}
+		parsed, err := x509.ParsePKCS8PrivateKey(block.Bytes)
+		if err != nil {
+			return nil, fmt.Errorf("parse Ed25519 PKCS#8 key: %w", err)
+		}
+		key, ok := parsed.(ed25519.PrivateKey)
+		if !ok || len(key) != ed25519.PrivateKeySize || bytes.Equal(key.Seed(), make([]byte, ed25519.SeedSize)) {
+			return nil, errors.New("PEM key is not a valid Ed25519 private key")
+		}
+		return key, nil
+	}
+	trimmed := strings.TrimPrefix(strings.TrimSpace(string(raw)), "0x")
+	if len(trimmed) == 2*ed25519.SeedSize || len(trimmed) == 2*ed25519.PrivateKeySize {
+		if decoded, err := hex.DecodeString(trimmed); err == nil {
+			return ed25519KeyFromBytes(decoded)
+		}
+	}
+	return ed25519KeyFromBytes(raw)
+}
+
+func ed25519KeyFromBytes(data []byte) (ed25519.PrivateKey, error) {
+	zeroSeed := make([]byte, ed25519.SeedSize)
+	switch len(data) {
+	case ed25519.SeedSize:
+		if bytes.Equal(data, zeroSeed) {
+			return nil, errors.New("zero Ed25519 seed is not allowed")
+		}
+		return ed25519.NewKeyFromSeed(data), nil
+	case ed25519.PrivateKeySize:
+		if bytes.Equal(data[:ed25519.SeedSize], zeroSeed) {
+			return nil, errors.New("zero Ed25519 seed is not allowed")
+		}
+		derived := ed25519.NewKeyFromSeed(data[:ed25519.SeedSize])
+		if !bytes.Equal(derived, data) {
+			return nil, errors.New("Ed25519 private key seed and public half do not match")
+		}
+		return ed25519.PrivateKey(bytes.Clone(data)), nil
+	default:
+		return nil, errors.New("Ed25519 key must be PEM PKCS#8, 32-byte seed, or 64-byte private key")
+	}
+}
+
+func defaultDeploymentABIHash(contractLabel string) string {
+	if strings.HasPrefix(contractLabel, "SettlementV2") {
+		return deploymentconfig.SettlementABIHash
+	}
+	return deploymentconfig.OrderEscrowABIHash
+}
+
+// deploymentConfigSign signs an order payment deployment configuration for the phone app.
+// The output is the file that P05_DEPLOYMENT_CONFIG_FILE points to.
+func deploymentConfigSign(args []string) error {
+	fs := flag.NewFlagSet("deployment-config sign", flag.ContinueOnError)
+	fs.SetOutput(io.Discard)
+	e := commonFlags(fs)
+	in := fs.String("in", "", "input JSON: app-order-payment.json (with --contract) or single deployment config JSON")
+	contractName := fs.String("contract", "", "contract entry name inside app-order-payment.json (e.g. \"OrderEscrow tUSDC\")")
+	last := fs.Int64("last-sequence", 0, "sequence published before; the new sequence must be strictly higher")
+	sequence := fs.Int64("sequence", 0, "explicit sequence number (default: last-sequence + 1 when not set in input)")
+	keySpec := fs.String("key", "", "operator ECDSA private key hex or path to key file (default: nu54-operator keystore)")
+	issuedAt := fs.Int64("issued-at", 0, "issuedAt unix timestamp in seconds (default: now)")
+	expiresAt := fs.Int64("expires-at", 0, "expiresAt unix timestamp in seconds (default: issuedAt + 90 days)")
+	abiSha256 := fs.String("abi-sha256", "", "contract ABI SHA-256 hex (default: inferred from contract type)")
+	outPath := fs.String("out", "", "optional output file path (written atomically; stdout + evidence log when omitted)")
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	if *in == "" {
+		return errors.New("--in is required")
+	}
+	if *last < 0 {
+		return errors.New("--last-sequence must be >= 0")
+	}
+	raw, err := os.ReadFile(*in)
+	if err != nil {
+		return err
+	}
+	if len(raw) > deploymentconfig.Limit {
+		return errors.New("input file exceeds deployment config size limit")
+	}
+
+	var cfg deploymentconfig.Config
+	if *contractName != "" {
+		var pins map[string]appOrderPaymentPin
+		decoder := json.NewDecoder(bytes.NewReader(raw))
+		decoder.DisallowUnknownFields()
+		if err := decoder.Decode(&pins); err != nil || decoder.Decode(new(any)) != io.EOF {
+			return errors.New("invalid app-order-payment input JSON")
+		}
+		pin, ok := pins[*contractName]
+		if !ok {
+			return fmt.Errorf("contract %q not found in %s", *contractName, *in)
+		}
+		if pin.Chain != 0 && pin.ChainID != 0 && pin.Chain != pin.ChainID {
+			return errors.New("conflicting chain and chainId fields in input pin")
+		}
+		chainID := pin.ChainID
+		if chainID == 0 {
+			chainID = pin.Chain
+		}
+		issued := *issuedAt
+		if issued == 0 {
+			issued = time.Now().Unix()
+		}
+		expires := *expiresAt
+		if expires == 0 {
+			expires = issued + 90*24*3600
+		}
+		seq := *sequence
+		if seq == 0 {
+			seq = *last + 1
+		}
+		abiHash := *abiSha256
+		if abiHash == "" {
+			abiHash = pin.ABISha256
+		}
+		if abiHash == "" {
+			abiHash = defaultDeploymentABIHash(*contractName)
+		}
+		cfg = deploymentconfig.Config{
+			Version:   1,
+			IssuedAt:  issued,
+			ExpiresAt: expires,
+			Sequence:  seq,
+			ChainID:   chainID,
+			Contract:  pin.Contract,
+			Asset:     pin.Asset,
+			Token:     pin.Token,
+			RPC:       pin.RPC,
+			ABISha256: abiHash,
+		}
+	} else {
+		decoder := json.NewDecoder(bytes.NewReader(raw))
+		decoder.DisallowUnknownFields()
+		if err := decoder.Decode(&cfg); err != nil || decoder.Decode(new(any)) != io.EOF {
+			return errors.New("invalid deployment config input JSON")
+		}
+		if *issuedAt != 0 {
+			cfg.IssuedAt = *issuedAt
+		}
+		if *expiresAt != 0 {
+			cfg.ExpiresAt = *expiresAt
+		}
+		if *sequence != 0 {
+			cfg.Sequence = *sequence
+		}
+		if *abiSha256 != "" {
+			cfg.ABISha256 = *abiSha256
+		}
+	}
+
+	if cfg.Sequence <= *last {
+		return errors.New("the sequence must be higher than --last-sequence")
+	}
+	if !slices.Contains(deploymentconfig.DefaultAllowedABIHashes(), cfg.ABISha256) {
+		return fmt.Errorf("unknown abiSha256 %q", cfg.ABISha256)
+	}
+	operator, err := loadECDSASigningKey(*keySpec, e)
+	if err != nil {
+		return err
+	}
+	envelope, err := deploymentconfig.Sign(cfg, operator)
+	if err != nil {
+		return err
+	}
+	signed, err := json.Marshal(envelope)
+	if err != nil {
+		return err
+	}
+	verifyAt := time.Now()
+	if *issuedAt != 0 {
+		verifyAt = time.Unix(cfg.IssuedAt, 0)
+	}
+	if _, _, err := deploymentconfig.Read(signed, core.Address(operator), verifyAt, *last); err != nil {
+		return err
+	}
+	if *outPath != "" {
+		formatted, err := json.MarshalIndent(envelope, "", "  ")
+		if err != nil {
+			return err
+		}
+		return writeFileAtomic(*outPath, append(formatted, '\n'))
+	}
+	return emit(e, "deployment-config-sign", envelope)
+}
+
+// deploymentProfileSign signs P07/P05 chainview deployment profiles with an Ed25519 approval key.
+// Output is a JSON map of generationId -> Ed25519 signature hex, matching P07_CHAINVIEW_SIGNATURES
+// and P05_SETTLEMENT_DEPLOYMENT_SIGNATURES.
+func deploymentProfileSign(args []string) error {
+	fs := flag.NewFlagSet("deployment-profile sign", flag.ContinueOnError)
+	fs.SetOutput(io.Discard)
+	e := commonFlags(fs)
+	in := fs.String("in", "", "path to deployment-profiles.json")
+	keyPath := fs.String("key", "", "path to Ed25519 approval private key file (PEM PKCS#8, hex seed/key, or raw 32/64 bytes)")
+	outPath := fs.String("out", "", "optional output file path (written atomically; stdout + evidence log when omitted)")
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	if *in == "" {
+		return errors.New("--in is required")
+	}
+	file, err := os.Open(*in)
+	if err != nil {
+		return err
+	}
+	defer file.Close()
+	const maxProfilesBytes = 1 << 20
+	raw, err := io.ReadAll(io.LimitReader(file, maxProfilesBytes+1))
+	if err != nil {
+		return err
+	}
+	if len(raw) > maxProfilesBytes {
+		return errors.New("deployment profiles file exceeds 1 MiB limit")
+	}
+
+	var profiles []deployment.Profile
+	decoder := json.NewDecoder(bytes.NewReader(raw))
+	decoder.DisallowUnknownFields()
+	if err := decoder.Decode(&profiles); err != nil || decoder.Decode(new(any)) != io.EOF {
+		return errors.New("invalid deployment-profiles JSON")
+	}
+	if len(profiles) == 0 || len(profiles) > 128 {
+		return errors.New("expected 1 to 128 deployment profiles")
+	}
+
+	privKey, err := loadEd25519PrivateKey(*keyPath)
+	if err != nil {
+		return err
+	}
+	pubKey, ok := privKey.Public().(ed25519.PublicKey)
+	if !ok {
+		return errors.New("failed to derive Ed25519 public key")
+	}
+
+	signatures := make(map[string]string, len(profiles))
+	for _, profile := range profiles {
+		if profile.StreamID == "" || profile.GenerationID == "" || profile.Version == 0 || profile.ChainID == 0 ||
+			profile.Contract == (common.Address{}) || profile.Asset == (common.Address{}) ||
+			profile.ABIHash == "" || profile.Manifest == "" || profile.CodeHash == (common.Hash{}) ||
+			profile.StartHeight <= 0 || profile.StartHash == (common.Hash{}) {
+			return fmt.Errorf("incomplete deployment profile for generation %q", profile.GenerationID)
+		}
+		if _, dup := signatures[profile.GenerationID]; dup {
+			return fmt.Errorf("duplicate generationId %q", profile.GenerationID)
+		}
+		body, err := json.Marshal(profile)
+		if err != nil {
+			return err
+		}
+		msg := append([]byte("NU54-chainview-profile-v1\x00"), body...)
+		sig := ed25519.Sign(privKey, msg)
+		if !deployment.Verify(profile, pubKey, sig) {
+			return fmt.Errorf("self-verification failed for generation %q", profile.GenerationID)
+		}
+		signatures[profile.GenerationID] = hex.EncodeToString(sig)
+	}
+
+	if *outPath != "" {
+		formatted, err := json.MarshalIndent(signatures, "", "  ")
+		if err != nil {
+			return err
+		}
+		return writeFileAtomic(*outPath, append(formatted, '\n'))
+	}
+	return emit(e, "deployment-profile-sign", signatures)
 }
 
 func orderSign(args []string) error {
