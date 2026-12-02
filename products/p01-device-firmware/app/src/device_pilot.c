@@ -257,6 +257,7 @@ static uint8_t wire[NU54_V2_FRAME_MAX + 2];
 static size_t wire_length;
 static uint32_t next_prompt;
 static atomic_t pending_prompt;
+static atomic_t window_open_cache;
 _Static_assert(sizeof(nu54_pilot_receipt) <= 128, "P01 pilot receipt exceeds ITS limit");
 _Static_assert(sizeof(nu54_pilot_refusal) <= 128, "P01 pilot refusal exceeds ITS limit");
 
@@ -630,6 +631,7 @@ static bool hw_v2_is_zero(const uint8_t *buf, size_t len)
 	return acc == 0u;
 }
 
+#if defined(CONFIG_NU54_SPENDING_HD)
 static bool hw_v2_commissioned_vault(uint8_t out[20])
 {
 	static const char hex[] = CONFIG_NU54_HW_V2_RETURN_VAULT_HEX;
@@ -637,6 +639,7 @@ static bool hw_v2_commissioned_vault(uint8_t out[20])
 	if (hex2bin(hex, 40u, out, 20u) != 20u) return false;
 	return !hw_v2_is_zero(out, 20u);
 }
+#endif
 
 static bool hw_v2_commissioned_operator_pub(uint8_t out[32])
 {
@@ -2755,6 +2758,7 @@ static int poll_install(int64_t now)
 		}
 		if (apply_install(install_bundle + 2, install_total - 2)) return -1;
 		enrollment_window = 0;
+		atomic_set(&window_open_cache, 0);
 		mbedtls_platform_zeroize(install_bundle, sizeof(install_bundle));
 		install_phase = INSTALL_ACK;
 	}
@@ -2797,10 +2801,14 @@ static void poll_tls(struct k_work *ignored)
 {
 	(void)ignored;
 	struct bt_conn *refused = NULL; /* the radio link of a management session whose message was refused */
+	bool refresh_adv = false;
 	k_mutex_lock(&pilot_lock, K_FOREVER);
 	if (!connection) goto done;
 	if (install_phase != INSTALL_IDLE) {
-		if (poll_install(k_uptime_get())) goto failed;
+		const bool had_window = enrollment_window != 0;
+		const int rc = poll_install(k_uptime_get());
+		refresh_adv = had_window && enrollment_window == 0;
+		if (rc) goto failed;
 		goto wait;
 	}
 	const nu54_install_policy *policy = device_install_policy();
@@ -2866,6 +2874,7 @@ failed:
 	reset_link();
 done:
 	k_mutex_unlock(&pilot_lock);
+	if (refresh_adv) (void)ble_links_refresh_owner_adv();
 	if (refused) {
 		bt_conn_disconnect(refused, BT_HCI_ERR_REMOTE_USER_TERM_CONN);
 		bt_conn_unref(refused);
@@ -3193,12 +3202,11 @@ bool device_pilot_window_open(void)
 {
 	/* The Bluetooth side asks while it holds its own locks, and this thread may wait for those with
 	 * the pilot lock held: it never waits here, and keeps the last answer when the lock is busy. */
-	static bool open;
 	if (!k_mutex_lock(&pilot_lock, K_NO_WAIT)) {
-		open = install_window_live(k_uptime_get());
+		atomic_set(&window_open_cache, install_window_live(k_uptime_get()) ? 1 : 0);
 		k_mutex_unlock(&pilot_lock);
 	}
-	return open;
+	return atomic_get(&window_open_cache) != 0;
 }
 
 int device_pilot_device_id(uint8_t out[32])
@@ -3237,9 +3245,12 @@ void device_pilot_enrollment_window(void)
 	reset_install_input();
 	device_install_consume_offer();
 	install_public[0] = NU54_INSTALL_BOOTSTRAP_VERSION;
+	const int64_t now = k_uptime_get();
 	enrollment_window = initialized && psa_generate_random(install_public + 1, sizeof(install_public) - 1) == PSA_SUCCESS ?
-			    k_uptime_get() + PILOT_TIMEOUT_MS : 0;
+			    now + PILOT_TIMEOUT_MS : 0;
+	atomic_set(&window_open_cache, install_window_live(now) ? 1 : 0);
 	k_mutex_unlock(&pilot_lock);
+	(void)ble_links_refresh_owner_adv();
 }
 
 int device_pilot_install_pins(uint8_t output[64])
@@ -3262,9 +3273,11 @@ bool device_pilot_recovery_window(void)
 		reset_link();
 		reset_install_input();
 		enrollment_window = 0;
+		atomic_set(&window_open_cache, 0);
 		recovery_window = k_uptime_get() + 120000;
 	}
 	k_mutex_unlock(&pilot_lock);
+	if (available) (void)ble_links_refresh_owner_adv();
 	if (prior) {
 		bt_conn_disconnect(prior, BT_HCI_ERR_REMOTE_USER_TERM_CONN);
 		bt_conn_unref(prior);

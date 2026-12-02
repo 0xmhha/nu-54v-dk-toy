@@ -7,11 +7,13 @@ list(APPEND BOARD_ROOT ${CMAKE_CURRENT_LIST_DIR}/..)
 find_package(Zephyr REQUIRED HINTS $ENV{ZEPHYR_BASE})
 project(nu54_signer)
 
+# Board-independent core, also built and tested on the host (see ../test).
+# Must come before packages/protocol/c/include so core/include/nu54_hw_v2.h (which wraps
+# the shared protocol header with firmware-core policy hooks) resolves first.
+target_include_directories(app PRIVATE ${CMAKE_CURRENT_LIST_DIR}/../core/include)
+
 # Generated protocol constants shared with the kiosk, operator tool and contracts.
 target_include_directories(app PRIVATE ${CMAKE_CURRENT_LIST_DIR}/../../../packages/protocol/c/include)
-
-# Board-independent core, also built and tested on the host (see ../test).
-target_include_directories(app PRIVATE ${CMAKE_CURRENT_LIST_DIR}/../core/include)
 if(CONFIG_NU54_COUNTED_UPDATE)
   target_sources(app PRIVATE src/device_update.c)
   target_include_directories(app PRIVATE "${ZEPHYR_MCUBOOT_MODULE_DIR}/boot/bootutil/include"

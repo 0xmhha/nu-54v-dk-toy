@@ -64,6 +64,14 @@ int ble_links_pairing_mode(uint32_t seconds, uint32_t passkey, bool just_works);
  * returns -ENOTSUP. */
 int ble_links_owner_wait(bool on);
 
+/* Refreshes the owner scan response (name and SW4 window state bit0) immediately when an
+ * owner-service advertising set is on the air (e.g. when SW4's enrollment window closes early
+ * after installation completes, or re-opens while payment mode is still advertising). Falls back
+ * to restarting advertising if the controller rejects an in-place data update. Safe to call from
+ * the system work queue or main thread without holding pilot_lock. Returns 0 when updated or when
+ * no owner advertising is on the air, or a negative errno on restart failure. */
+int ble_links_refresh_owner_adv(void);
+
 /* Remove every bond (device.reset). Safe before Bluetooth is up. */
 int ble_links_unpair_all(void);
 

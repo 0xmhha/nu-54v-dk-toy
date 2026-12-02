@@ -119,7 +119,7 @@ static int hash(const uint8_t *data, size_t length, uint8_t out[32])
 static nu54_v2_journal journal = {journal_slots, 8, hash, 0};
 static bool initialized, ready, bound, recovering, clock_only, display_confirmed;
 static int64_t clock_worker = -1;
-static int64_t deadline, recovery_window, session_began;
+static int64_t deadline, enrollment_window, recovery_window, session_began;
 static device_tls_v2_validity session_validity;
 static nu54_owner_idle owner_idle;
 static uint8_t display_challenge[32], active_quote[NU54_V2_SIGNED_SIZE], display_signature[64], rental_review_hash[32];
@@ -149,7 +149,9 @@ static bool granted = true;
 static uint64_t board_time = 1800000000; /* the board's latest possible time */
 static uint32_t shown_prompt = 99;
 static bool lamp_waits;
-static unsigned installs_polled;
+static unsigned installs_polled, adv_refreshes;
+static int install_poll_result;
+static bool install_closes_window;
 
 static nu54_vault *device_vault_owner(void) { return &vault; }
 static const nu54_install_policy *device_install_policy(void) { return granted && board_time < policy.not_after ? &policy : NULL; }
@@ -157,7 +159,23 @@ static uint64_t trusted_now(void) { return board_time; }
 static int pay_link_waiting(void) { return 0; }
 static void board_io_set_prompt(uint32_t prompt) { shown_prompt = prompt; }
 static void status_led_waiting(bool on) { lamp_waits = on; }
-static int poll_install(int64_t now) { (void)now; ++installs_polled; return 0; }
+static int ble_links_refresh_owner_adv(void)
+{
+	/* Must never be called with pilot_lock held (Bluetooth side acquires adv_lock). */
+	assert(!pilot_lock);
+	++adv_refreshes;
+	return 0;
+}
+static int poll_install(int64_t now)
+{
+	(void)now;
+	++installs_polled;
+	if (install_closes_window) {
+		enrollment_window = 0;
+		install_closes_window = false;
+	}
+	return install_poll_result;
+}
 /* SW4's window as install_window_live reports it to poll_tls, and what poll_tls keeps of it. */
 static bool window_open;
 static bool session_window;
@@ -275,10 +293,12 @@ static void fresh(void)
 	presented.until = UINT64_MAX;
 	handshake = MBEDTLS_ERR_SSL_WANT_READ;
 	granted = ready = true;
-	recovery_window = 0;
+	enrollment_window = recovery_window = 0;
 	phone.references = other.references = 0;
 	worker = -1;
-	setups = installs_polled = 0;
+	setups = installs_polled = adv_refreshes = 0;
+	install_poll_result = 0;
+	install_closes_window = false;
 	run(1);
 }
 
@@ -670,8 +690,51 @@ static void test_a_registration_outlives_the_session_deadline(void)
 	fresh();
 }
 
+/* H-06: When poll_install completes installation and clears enrollment_window early, poll_tls
+ * unlocks pilot_lock and calls ble_links_refresh_owner_adv() immediately (both on WANT_WRITE
+ * during ACK and when the ACK finishes and closes the install link). */
+static void test_install_completion_refreshes_owner_adv(void)
+{
+	/* Case 1: poll_install still in progress (window stays open) -> no adv refresh yet. */
+	fresh();
+	connection = bt_conn_ref(&phone);
+	install_phase = INSTALL_HANDSHAKE;
+	enrollment_window = uptime + PILOT_TIMEOUT_MS;
+	install_closes_window = false;
+	install_poll_result = 0;
+	worker = uptime;
+	run(1);
+	assert(installs_polled == 1 && adv_refreshes == 0 && enrollment_window > uptime);
+
+	/* Case 2: poll_install applies grant, clears enrollment_window, and waits for ACK -> refreshes once. */
+	install_closes_window = true;
+	install_poll_result = 0;
+	worker = uptime;
+	run(1);
+	assert(installs_polled == 2 && adv_refreshes == 1 && enrollment_window == 0 && connection == &phone);
+
+	/* Case 3: subsequent ACK poll with enrollment_window already 0 -> no redundant refresh. */
+	install_poll_result = -1;
+	worker = uptime;
+	run(1);
+	assert(installs_polled == 3 && adv_refreshes == 1 && !connection);
+
+	/* Case 4: poll_install applies grant, clears enrollment_window, AND completes ACK in one tick (-1) -> refreshes! */
+	fresh();
+	connection = bt_conn_ref(&phone);
+	install_phase = INSTALL_HANDSHAKE;
+	enrollment_window = uptime + PILOT_TIMEOUT_MS;
+	install_closes_window = true;
+	install_poll_result = -1;
+	worker = uptime;
+	run(1);
+	assert(installs_polled == 1 && adv_refreshes == 1 && enrollment_window == 0 && !connection);
+	fresh();
+}
+
 int main(void)
 {
+	test_install_completion_refreshes_owner_adv();
 	test_a_registration_outlives_the_session_deadline();
 	test_the_window_is_taken_at_the_bind();
 	test_a_refused_message_ends_the_radio_link();

@@ -236,8 +236,8 @@ static void owner_scan_response(void)
 		memcpy(owner_name, CONFIG_BT_DEVICE_NAME, length);
 	}
 	sd_owner[0].data_len = (uint8_t)length;
-	/* Current at every start: the button's window opens with a start (payment mode) and its end
-	 * restarts advertising (mode_end). */
+	/* Current at every start, and refreshed immediately via ble_links_refresh_owner_adv()
+	 * when SW4's enrollment window opens or closes early (e.g. install completion, SW3). */
 	nu54_adv_owner_state(IS_ENABLED(CONFIG_NU54_PILOT_TLS) && device_pilot_window_open(), owner_state);
 }
 
@@ -299,10 +299,16 @@ static nu54_adv_phase owner_wait_phase(uint16_t *min, uint16_t *max)
 #endif
 }
 
+static bool owner_set_on_air(nu54_adv_set set)
+{
+	return set == NU54_ADV_SET_OWNER_FAST || set == NU54_ADV_SET_OWNER_SLOW ||
+	       (set != NU54_ADV_SET_NONE && IS_ENABLED(CONFIG_NU54_PILOT_TLS) && device_pilot_active());
+}
+
 static int start_set(nu54_adv_set set, uint16_t owner_min, uint16_t owner_max)
 {
 	const bool owner = set == NU54_ADV_SET_OWNER_FAST || set == NU54_ADV_SET_OWNER_SLOW;
-	if (owner || (IS_ENABLED(CONFIG_NU54_PILOT_TLS) && device_pilot_active())) owner_scan_response();
+	if (owner_set_on_air(set)) owner_scan_response();
 	if (owner)
 		/* General discoverable and connectable, like the button window, at the schedule's interval. */
 		return bt_le_adv_start(BT_LE_ADV_PARAM(BT_LE_ADV_OPT_CONN, owner_min, owner_max, NULL), ad_pilot,
@@ -374,6 +380,29 @@ static void adv_retry(struct k_work *w)
 {
 	(void)w;
 	(void)advertise_as(false, true);
+}
+
+int ble_links_refresh_owner_adv(void)
+{
+	int err = 0;
+	bool need_restart = false;
+
+	k_mutex_lock(&adv_lock, K_FOREVER);
+	if (owner_set_on_air(advertising)) {
+		owner_scan_response();
+		err = bt_le_adv_update_data(ad_pilot, ARRAY_SIZE(ad_pilot), sd_owner, ARRAY_SIZE(sd_owner));
+		if (err) {
+			/* Controller rejected live update (e.g. -EAGAIN if a connection just stopped
+			 * advertising); force advertise() to re-sync or schedule retries. */
+			advertising = NU54_ADV_SET_NONE;
+			need_restart = true;
+		}
+	}
+	k_mutex_unlock(&adv_lock);
+	if (need_restart) {
+		err = advertise();
+	}
+	return err;
 }
 
 #if defined(CONFIG_NU54_OWNER_WAIT_ADV)
