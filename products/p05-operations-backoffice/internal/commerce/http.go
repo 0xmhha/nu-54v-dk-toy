@@ -91,6 +91,8 @@ type HTTP struct {
 	NetworkList               *NetworkList
 	// Customer, when set, opens the customer entrance (RegisterCustomer) and the pickup QR scan.
 	Customer *CustomerEntrance
+	// Support, when set, registers P09->P05 support escalation & operator ticket console routes.
+	Support *SupportOps
 }
 
 type request struct {
@@ -98,6 +100,7 @@ type request struct {
 	Travel            json.RawMessage        `json:"travel,omitempty"`
 	Command           json.RawMessage        `json:"command"`
 	Cart              *Cart                  `json:"cart,omitempty"`
+	TouristTaxRefund  *TouristTaxDeclaration `json:"touristTaxRefund,omitempty"`
 	ApprovalSignature string                 `json:"approvalSignature,omitempty"`
 	RentalReview      *RentalReviewChallenge `json:"rentalReview,omitempty"`
 	TerminalValue     *string                `json:"terminalValue,omitempty"`
@@ -116,6 +119,7 @@ type result struct {
 	Orders           []CustomerOrderSummary `json:"orders,omitempty"`
 	Order            *Order                 `json:"order,omitempty"`
 	Quote            *quoteReply            `json:"quote,omitempty"`
+	TaxBreakdown     *TaxBreakdownJSON      `json:"taxBreakdown,omitempty"`
 	Terminal         *TerminalSettings      `json:"terminal,omitempty"`
 	Staff            *StaffAccess           `json:"staff,omitempty"`
 	TerminalOrders   []string               `json:"terminalOrders,omitempty"`
@@ -136,13 +140,14 @@ type result struct {
 }
 
 type quoteReply struct {
-	SaleRef      string        `json:"saleRef"`
-	BranchRef    string        `json:"branchRef"`
-	OrderKey     string        `json:"orderKey"`
-	Signed       string        `json:"signedQuote"`
-	Digest       string        `json:"quoteDigest"`
-	ExpiresAt    int64         `json:"expiresAt"`
-	Presentation *Presentation `json:"presentation,omitempty"`
+	SaleRef      string            `json:"saleRef"`
+	BranchRef    string            `json:"branchRef"`
+	OrderKey     string            `json:"orderKey"`
+	Signed       string            `json:"signedQuote"`
+	Digest       string            `json:"quoteDigest"`
+	ExpiresAt    int64             `json:"expiresAt"`
+	Presentation *Presentation     `json:"presentation,omitempty"`
+	TaxBreakdown *TaxBreakdownJSON `json:"taxBreakdown,omitempty"`
 }
 
 var sku = regexp.MustCompile(`^[a-z0-9][a-z0-9_-]{0,31}$`)
@@ -223,6 +228,10 @@ func (h HTTP) Register(mux *http.ServeMux) {
 	if h.Customer != nil {
 		operators.HandleFunc("POST /v2/operations/pickup-scan/{branch}/{sale}", h.pickupScan)
 	}
+	if h.Support != nil {
+		h.Support.RegisterOperator(operators, h.operatorCredential, h.OperatorOrigin)
+		h.Support.RegisterInternal(mux)
+	}
 	mux.Handle("/v2/operations/", authority.Protect(h.Credentials, operators))
 }
 
@@ -270,8 +279,10 @@ func (h HTTP) serveFor(w http.ResponseWriter, r *http.Request, principal service
 		return
 	}
 	req, err := service.DecodeRequest(bytes.NewReader(outer.Command))
-	if err != nil || req.Contract != "C3" || (outer.Cart != nil && req.Operation != "order.create") || (outer.ApprovalSignature != "" &&
-		!slices.Contains([]string{"payment.forward", "order.lock", "order.answer", "payer.enroll", "wallet.return", "wallet.send"}, req.Operation)) {
+	if err != nil || req.Contract != "C3" || (outer.Cart != nil && req.Operation != "order.create") ||
+		(outer.TouristTaxRefund != nil && req.Operation != "order.create") ||
+		(outer.ApprovalSignature != "" &&
+			!slices.Contains([]string{"payment.forward", "order.lock", "order.answer", "payer.enroll", "wallet.return", "wallet.send"}, req.Operation)) {
 		errorResponse(w, service.BadRequest, nil)
 		return
 	}
@@ -462,13 +473,20 @@ func (h HTTP) serveFor(w http.ResponseWriter, r *http.Request, principal service
 		}
 	case "order.create":
 		err = checkCart(bound, outer.Cart)
+		if err == nil && outer.TouristTaxRefund != nil {
+			err = ValidateTouristTaxDeclaration(outer.TouristTaxRefund)
+		}
 		var counted func(held bool)
 		if err == nil && session != nil {
 			// A proven account: its balance is read from the chain immediately before the hold (customer_funds.go).
 			counted, err = h.beforeHold(ctx, clientKey(r), bound, *outer.Cart)
 		}
 		if err == nil {
-			out.ResultRef, err = h.Store.Reserve(ctx, bound, *outer.Cart)
+			if outer.TouristTaxRefund != nil {
+				out.ResultRef, out.TaxBreakdown, err = h.Store.ReserveWithTax(ctx, bound, *outer.Cart, outer.TouristTaxRefund)
+			} else {
+				out.ResultRef, err = h.Store.Reserve(ctx, bound, *outer.Cart)
+			}
 		}
 		if counted != nil {
 			counted(err == nil)
@@ -496,6 +514,11 @@ func (h HTTP) serveFor(w http.ResponseWriter, r *http.Request, principal service
 	case "order.status":
 		var order Order
 		order, err = h.status(ctx, bound, locker)
+		if err == nil {
+			if breakdown, bErr := h.Store.OrderTaxBreakdown(ctx, bound, order.ID); bErr == nil && breakdown != nil {
+				order.TaxBreakdown = breakdown
+			}
+		}
 		out.Order = &order
 	case "checkout.request":
 		var item Comparison
@@ -700,7 +723,13 @@ func (h HTTP) issueWithReview(ctx context.Context, bound service.Bound, review *
 			return nil, err
 		}
 	}
-	return &quoteReply{Presentation: presented, SaleRef: bound.Request.Object, BranchRef: bound.Request.Domain, OrderKey: hex.EncodeToString(ready.OrderID[:]), Signed: hex.EncodeToString(signed), Digest: hex.EncodeToString(digest[:]), ExpiresAt: ready.Expires.Unix()}, nil
+	var breakdown *TaxBreakdownJSON
+	if h.Store != nil {
+		if b, bErr := h.Store.OrderTaxBreakdown(ctx, bound, bound.Request.Object); bErr == nil {
+			breakdown = b
+		}
+	}
+	return &quoteReply{Presentation: presented, TaxBreakdown: breakdown, SaleRef: bound.Request.Object, BranchRef: bound.Request.Domain, OrderKey: hex.EncodeToString(ready.OrderID[:]), Signed: hex.EncodeToString(signed), Digest: hex.EncodeToString(digest[:]), ExpiresAt: ready.Expires.Unix()}, nil
 }
 
 func errorResponse(w http.ResponseWriter, err error, bound *service.Bound) {

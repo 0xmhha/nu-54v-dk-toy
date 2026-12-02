@@ -10,9 +10,22 @@ test("the store state sent with the menu reads as one of four, and anything else
   assert.deepEqual(readOrderState({mode: "closed"}), {mode: "closed"});
   assert.deepEqual(readOrderState({mode: "busy", busyMinutes: 10, taxFreeShop: "123-45-67890-001"}), {mode: "busy", busyMinutes: 10, taxFreeShop: "123-45-67890-001"});
   assert.deepEqual(readOrderState({mode: "open", autoKitchen: true}), {mode: "open", autoKitchen: true});
+  assert.deepEqual(
+    readOrderState({mode: "open", taxFreeShop: "123-45", instantTaxRefund: {enabled: true, minWon: "15000", maxWon: "1000000", feeBps: 0}}),
+    {mode: "open", taxFreeShop: "123-45", instantTaxRefund: {enabled: true, minWon: "15000", maxWon: "1000000", feeBps: 0}},
+  );
+  assert.deepEqual(
+    readOrderState({mode: "open", taxFreeShop: "123-45", instantTaxRefund: {enabled: true}}),
+    {mode: "open", taxFreeShop: "123-45", instantTaxRefund: {enabled: true}},
+  );
   assert.equal(readOrderState({mode: "open", autoKitchen: false}), undefined);
   for (const value of [undefined, null, [], "open", {mode: "busy"}, {mode: "busy", busyMinutes: 90}, {mode: "busy", busyMinutes: 2.5},
-    {mode: "paused", resumeAt: "25:00"}, {mode: "open", extra: 1}, {mode: "later"}, {mode: "open", taxFreeShop: "번호"}, {mode: "open", taxFreeShop: 5}])
+    {mode: "paused", resumeAt: "25:00"}, {mode: "open", extra: 1}, {mode: "later"}, {mode: "open", taxFreeShop: "번호"}, {mode: "open", taxFreeShop: 5},
+    {mode: "open", instantTaxRefund: {enabled: false}},
+    {mode: "open", instantTaxRefund: {enabled: true, extra: 1}},
+    {mode: "open", instantTaxRefund: {enabled: true, minWon: "0"}},
+    {mode: "open", instantTaxRefund: {enabled: true, minWon: "50000", maxWon: "10000"}},
+    {mode: "open", instantTaxRefund: {enabled: true, feeBps: 2500}}])
     assert.equal(readOrderState(value), undefined, JSON.stringify(value));
 });
 

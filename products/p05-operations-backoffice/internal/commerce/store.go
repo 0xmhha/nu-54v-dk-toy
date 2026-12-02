@@ -166,6 +166,7 @@ type Order struct {
 	MenuCheckout *MenuCheckout     `json:"menuCheckout,omitempty"`
 	CafeReview   *CafeReview       `json:"cafeReview,omitempty"`
 	Escrow       *OrderEscrow      `json:"escrow,omitempty"`
+	TaxBreakdown *TaxBreakdownJSON `json:"taxBreakdown,omitempty"`
 	accessEndsAt *time.Time
 }
 
@@ -332,6 +333,70 @@ func (s *Store) Reserve(ctx context.Context, auth service.Bound, cart Cart) (str
 		return "", service.CatalogChanged
 	}
 	return id, domainError(err)
+}
+
+// ReserveWithTax reserves an order with a tourist instant tax-free declaration (migration 131).
+// When tourist is nil, it behaves identically to Reserve.
+func (s *Store) ReserveWithTax(ctx context.Context, auth service.Bound, cart Cart, tourist *TouristTaxDeclaration) (string, *TaxBreakdownJSON, error) {
+	if tourist == nil {
+		id, err := s.Reserve(ctx, auth, cart)
+		return id, nil, err
+	}
+	if err := ValidateTouristTaxDeclaration(tourist); err != nil {
+		return "", nil, err
+	}
+	lines, err := json.Marshal(cart.Items)
+	if err != nil {
+		return "", nil, service.BadRequest
+	}
+	touristJSON, err := json.Marshal(tourist)
+	if err != nil {
+		return "", nil, service.BadRequest
+	}
+	var saleID string
+	var rawBreakdown []byte
+	err = s.db.QueryRow(ctx,
+		`SELECT sale_id::text, tax_breakdown FROM ledger.reserve_order_v3($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11)`,
+		auth.Tenant, auth.Request.Domain, auth.Subject, auth.Request.IdempotencyKey,
+		cart.Origin, cart.OriginRef, cart.MenuVersion, auth.Request.Body["asset"], lines, auth.Role, touristJSON,
+	).Scan(&saleID, &rawBreakdown)
+	var pg *pgconn.PgError
+	if errors.As(err, &pg) && pg.Code == "P0702" {
+		return "", nil, service.CatalogChanged
+	}
+	if err != nil {
+		return "", nil, domainError(err)
+	}
+	var breakdown *TaxBreakdownJSON
+	if len(rawBreakdown) > 0 && string(rawBreakdown) != "null" {
+		var parsed TaxBreakdownJSON
+		if json.Unmarshal(rawBreakdown, &parsed) == nil {
+			breakdown = &parsed
+		}
+	}
+	return saleID, breakdown, nil
+}
+
+// OrderTaxBreakdown returns the stored instant tax-free breakdown for a sale, if any.
+func (s *Store) OrderTaxBreakdown(ctx context.Context, auth service.Bound, saleID string) (*TaxBreakdownJSON, error) {
+	var raw []byte
+	err := s.db.QueryRow(ctx, "SELECT ledger.order_tax_breakdown($1,$2,$3,$4)",
+		auth.Tenant, auth.Request.Domain, auth.Subject, saleID).Scan(&raw)
+	if err != nil {
+		var pg *pgconn.PgError
+		if errors.As(err, &pg) && pg.Code == "42883" {
+			return nil, nil // migration 131 not yet applied on an older fixture database
+		}
+		return nil, domainError(err)
+	}
+	if len(raw) == 0 || string(raw) == "null" {
+		return nil, nil
+	}
+	var out TaxBreakdownJSON
+	if err := json.Unmarshal(raw, &out); err != nil {
+		return nil, nil
+	}
+	return &out, nil
 }
 
 func scanReservation(row pgx.Row) (string, error) {

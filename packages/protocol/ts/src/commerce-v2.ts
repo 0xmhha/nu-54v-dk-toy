@@ -471,6 +471,13 @@ function validOrderEscrow(order: CommerceOrder) {
   if (escrow.stage === "failed") return order.state === "checking" || order.state === "closed";
   return order.state === "paid";
 }
+export type CommerceInstantTaxRefundState = {
+  enabled: true;
+  minWon?: string;
+  maxWon?: string;
+  feeBps?: number;
+};
+
 /**
  * Whether the store takes new orders. "busy" still takes them and says how long they take; "paused" and "closed"
  * (a closed day) do not, and the server refuses a new order or quote. resumeAt is the store's own note, never applied.
@@ -483,20 +490,52 @@ export type CommerceOrderState = (
 ) & {
   /** The designation number of a tax-free shop for foreign visitors, as the store entered it. */
   taxFreeShop?: string;
+  /** Instant VAT deduction policy when the designated tax-free shop opted into on-checkout deduction. */
+  instantTaxRefund?: CommerceInstantTaxRefundState;
   /** A test store whose automatic kitchen records the stages; no person checks what was made. */
   autoKitchen?: true;
 };
+
+function readInstantTaxRefundState(value: unknown): CommerceInstantTaxRefundState | undefined {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return undefined;
+  const policy = value as Record<string, unknown>;
+  if (Object.keys(policy).some(key => !["enabled", "minWon", "maxWon", "feeBps"].includes(key))) return undefined;
+  if (policy.enabled !== true) return undefined;
+  const wholeWon = /^[1-9][0-9]{0,17}$/;
+  if (policy.minWon !== undefined && (typeof policy.minWon !== "string" || !wholeWon.test(policy.minWon))) return undefined;
+  if (policy.maxWon !== undefined && (typeof policy.maxWon !== "string" || !wholeWon.test(policy.maxWon))) return undefined;
+  if (policy.minWon !== undefined && policy.maxWon !== undefined && BigInt(policy.maxWon as string) < BigInt(policy.minWon as string)) {
+    return undefined;
+  }
+  if (policy.feeBps !== undefined && (!Number.isSafeInteger(policy.feeBps) || (policy.feeBps as number) < 0 || (policy.feeBps as number) > 2000)) {
+    return undefined;
+  }
+  return {
+    enabled: true as const,
+    ...(policy.minWon === undefined ? {} : {minWon: policy.minWon as string}),
+    ...(policy.maxWon === undefined ? {} : {maxWon: policy.maxWon as string}),
+    ...(policy.feeBps === undefined ? {} : {feeBps: policy.feeBps as number}),
+  };
+}
 
 /** Reads the state sent with the first menu page; anything unexpected reads as nothing known. */
 export function readOrderState(value: unknown): CommerceOrderState | undefined {
   if (!value || typeof value !== "object" || Array.isArray(value)) return undefined;
   const state = value as Record<string, unknown>;
-  if (Object.keys(state).some(key => !["mode", "busyMinutes", "resumeAt", "taxFreeShop", "autoKitchen"].includes(key))) return undefined;
+  if (Object.keys(state).some(key => !["mode", "busyMinutes", "resumeAt", "taxFreeShop", "instantTaxRefund", "autoKitchen"].includes(key))) return undefined;
   if (state.autoKitchen !== undefined && state.autoKitchen !== true) return undefined;
   if (state.taxFreeShop !== undefined && (typeof state.taxFreeShop !== "string" || !/^[0-9A-Za-z-]{4,40}$/.test(state.taxFreeShop)))
     return undefined;
-  const shop = {...(state.taxFreeShop === undefined ? {} : {taxFreeShop: state.taxFreeShop as string}),
-    ...(state.autoKitchen ? {autoKitchen: true as const} : {})};
+  let instantTaxRefund: CommerceInstantTaxRefundState | undefined;
+  if (state.instantTaxRefund !== undefined) {
+    instantTaxRefund = readInstantTaxRefundState(state.instantTaxRefund);
+    if (!instantTaxRefund) return undefined;
+  }
+  const shop = {
+    ...(state.taxFreeShop === undefined ? {} : {taxFreeShop: state.taxFreeShop as string}),
+    ...(instantTaxRefund === undefined ? {} : {instantTaxRefund}),
+    ...(state.autoKitchen ? {autoKitchen: true as const} : {}),
+  };
   if (state.mode === "open" || state.mode === "closed") return {mode: state.mode, ...shop};
   if (state.mode === "busy" && Number.isSafeInteger(state.busyMinutes) && (state.busyMinutes as number) >= 5 &&
       (state.busyMinutes as number) <= 60) return {mode: "busy", busyMinutes: state.busyMinutes as number, ...shop};
