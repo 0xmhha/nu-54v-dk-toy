@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 
+	"github.com/0xmhha/nu-54v-dk-toy/packages/protocol/go/headerhash"
 	"github.com/0xmhha/nu-54v-dk-toy/products/p07-indexer/pkg/finality"
 	"github.com/ethereum/go-ethereum/common"
 	"github.com/ethereum/go-ethereum/core/types"
@@ -28,7 +29,7 @@ func (c LiveChain) verifiedFailure(ctx context.Context, receipt *types.Receipt) 
 	if err != nil {
 		return false, err
 	}
-	if block.Hash() != receipt.BlockHash || block.Number().Cmp(receipt.BlockNumber) != 0 ||
+	if headerhash.Hash(block.Header()) != receipt.BlockHash || block.Number().Cmp(receipt.BlockNumber) != 0 ||
 		receipt.TransactionIndex >= uint(len(block.Transactions())) ||
 		block.Transactions()[receipt.TransactionIndex].Hash() != receipt.TxHash {
 		return false, nil

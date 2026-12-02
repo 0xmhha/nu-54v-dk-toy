@@ -11,11 +11,12 @@ import (
 	escrow "github.com/0xmhha/nu-54v-dk-toy/packages/contracts-abi/go/orderescrow"
 	v1 "github.com/0xmhha/nu-54v-dk-toy/packages/contracts-abi/go/settlement"
 	v2 "github.com/0xmhha/nu-54v-dk-toy/packages/contracts-abi/go/settlementv2"
+	"github.com/0xmhha/nu-54v-dk-toy/packages/protocol/go/headerhash"
+	"github.com/0xmhha/nu-54v-dk-toy/products/p07-indexer/pkg/deployment"
 	"github.com/0xmhha/nu-54v-dk-toy/products/p07-indexer/pkg/finality"
 	"github.com/ethereum/go-ethereum/common"
 	"github.com/ethereum/go-ethereum/common/hexutil"
 	"github.com/ethereum/go-ethereum/core/types"
-	"github.com/ethereum/go-ethereum/crypto"
 	"github.com/ethereum/go-ethereum/ethclient"
 	"github.com/ethereum/go-ethereum/rpc"
 )
@@ -23,6 +24,9 @@ import (
 type RPCSource struct {
 	client  *ethclient.Client
 	decoder *Decoder
+	// anchor is the block whose state confirmed the pinned code: the start block, or with a node that no longer
+	// keeps the start block's state, the finalized block at Dial (deployment.StateAnchor).
+	anchor common.Hash
 }
 
 func Dial(ctx context.Context, endpoint string, profile Profile) (*RPCSource, error) {
@@ -60,27 +64,44 @@ func pinnedSource(ctx context.Context, client *ethclient.Client, profile Profile
 	if start.Hash != profile.StartHash {
 		return nil, ErrDeploymentIdentity
 	}
-	var code hexutil.Bytes
-	err = client.Client().CallContext(ctx, &code, "eth_getCode", profile.Contract,
-		rpc.BlockNumberOrHashWithHash(start.Hash, true))
+	// The pinned code at the start block, or with a pruned node, the contract's creation in the start block and
+	// the pinned code at the finalized block.
+	source.anchor, err = deployment.StateAnchor(ctx, client, profile.ChainID, profile.Contract, profile.StartHeight,
+		profile.StartHash, profile.CodeHash)
+	if errors.Is(err, deployment.ErrIdentity) {
+		return nil, ErrDeploymentIdentity
+	}
 	if err != nil {
 		return nil, fmt.Errorf("deployment code at pinned block: %w", err)
-	}
-	if len(code) == 0 || crypto.Keccak256Hash(code) != profile.CodeHash {
-		return nil, ErrDeploymentIdentity
 	}
 	return source, nil
 }
 
+// stateAt is the block at which deployment state is read: the start block when the node keeps its state, or else
+// the current finalized block.
+func (s *RPCSource) stateAt(ctx context.Context) (common.Hash, error) {
+	if s.anchor == s.decoder.profile.StartHash {
+		return s.anchor, nil
+	}
+	final, err := deployment.FinalizedHeader(ctx, s.client)
+	if err != nil {
+		return common.Hash{}, err
+	}
+	return headerhash.Hash(final), nil
+}
+
 // VerifyAssetDecimals resolves token units at the configured canonical
-// deployment hash. An existing manifest without units can still show raw
+// deployment hash, or with a node that no longer keeps that block's state, at the
+// finalized block. An existing manifest without units can still show raw
 // values if its token does not expose decimals.
 func (s *RPCSource) VerifyAssetDecimals(ctx context.Context) (*uint8, error) {
 	profile := s.decoder.profile
 	var output hexutil.Bytes
 	query := map[string]any{"to": profile.Asset, "data": "0x313ce567"}
-	err := s.client.Client().CallContext(ctx, &output, "eth_call", query,
-		rpc.BlockNumberOrHashWithHash(profile.StartHash, true))
+	at, err := s.stateAt(ctx)
+	if err == nil {
+		err = s.client.Client().CallContext(ctx, &output, "eth_call", query, rpc.BlockNumberOrHashWithHash(at, true))
+	}
 	if err != nil || len(output) != 32 || !new(big.Int).SetBytes(output).IsUint64() ||
 		new(big.Int).SetBytes(output).Uint64() > math.MaxUint8 {
 		if profile.AssetDecimals == nil {
@@ -123,7 +144,8 @@ func checkedHeader(value *types.Header) (Header, error) {
 		value.Time > math.MaxInt64 {
 		return Header{}, errors.New("invalid header height or time")
 	}
-	return Header{Height: value.Number.Int64(), Hash: value.Hash(), Parent: value.ParentHash,
+	// The hash by the chain's own rule: StableNet (WBFT) leaves the round and the seals out of it.
+	return Header{Height: value.Number.Int64(), Hash: headerhash.Hash(value), Parent: value.ParentHash,
 		Time: time.Unix(int64(value.Time), 0).UTC()}, nil
 }
 

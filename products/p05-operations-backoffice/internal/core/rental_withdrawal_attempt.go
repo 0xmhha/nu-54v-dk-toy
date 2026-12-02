@@ -6,6 +6,7 @@ import (
 	"math/big"
 
 	"github.com/0xmhha/nu-54v-dk-toy/packages/contracts-abi/go/settlement"
+	"github.com/0xmhha/nu-54v-dk-toy/packages/protocol/go/headerhash"
 	"github.com/ethereum/go-ethereum"
 	"github.com/ethereum/go-ethereum/accounts/abi/bind"
 	"github.com/ethereum/go-ethereum/common"
@@ -31,11 +32,11 @@ func (c *Chain) InspectProtectedWithdrawalAttempt(ctx context.Context, signer co
 	}
 	finish := func(state string, consuming common.Hash) (ProtectedWithdrawalAttempt, error) {
 		current, err := c.client.HeaderByNumber(ctx, final.Number)
-		if err != nil || current.Hash() != final.Hash() {
+		if err != nil || headerhash.Hash(current) != headerhash.Hash(final) {
 			return unknown, errProtectedWithdrawalEvidence
 		}
 		return ProtectedWithdrawalAttempt{State: state, Original: original, Consuming: consuming,
-			FinalHeight: final.Number.Int64(), FinalHash: final.Hash()}, nil
+			FinalHeight: final.Number.Int64(), FinalHash: headerhash.Hash(final)}, nil
 	}
 	hint, err := c.client.TransactionReceipt(ctx, original)
 	if err != nil && !errors.Is(err, ethereum.NotFound) {
@@ -52,7 +53,7 @@ func (c *Chain) InspectProtectedWithdrawalAttempt(ctx context.Context, signer co
 		if err != nil {
 			return unknown, err
 		}
-		if block.Hash() != hint.BlockHash {
+		if headerhash.Hash(block) != hint.BlockHash {
 			return unknown, errProtectedWithdrawalEvidence
 		}
 		checked, err := c.finalizedRentalCloseReceipt(ctx, block, RentalCloseTransaction{Hash: original, Nonce: nonce})
@@ -94,7 +95,7 @@ func (c *Chain) ProtectedWithdrawalAnchorCurrent(ctx context.Context, height int
 		return false
 	}
 	header, err := c.client.HeaderByNumber(ctx, big.NewInt(height))
-	return err == nil && header != nil && header.Hash() == hash
+	return err == nil && header != nil && headerhash.Hash(header) == hash
 }
 
 // ProtectedRentalOperatorAt resolves PaymentSettlement's immutable operator

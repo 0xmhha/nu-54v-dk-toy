@@ -7,6 +7,7 @@ import (
 	"math/big"
 
 	"github.com/0xmhha/nu-54v-dk-toy/packages/contracts-abi/go/settlement"
+	"github.com/0xmhha/nu-54v-dk-toy/packages/protocol/go/headerhash"
 	"github.com/ethereum/go-ethereum"
 	"github.com/ethereum/go-ethereum/common"
 	"github.com/ethereum/go-ethereum/core/types"
@@ -68,7 +69,7 @@ func (c *Chain) RentalOpeningBlock(ctx context.Context, txHash common.Hash, devi
 	if err != nil {
 		return nil, err
 	}
-	if block.Hash() != receipt.BlockHash {
+	if headerhash.Hash(block) != receipt.BlockHash {
 		return nil, nil
 	}
 	tx, pending, err := c.client.TransactionByHash(ctx, txHash)

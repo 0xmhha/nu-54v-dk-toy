@@ -11,6 +11,7 @@ import (
 	"time"
 
 	v2 "github.com/0xmhha/nu-54v-dk-toy/packages/contracts-abi/go/settlementv2"
+	"github.com/0xmhha/nu-54v-dk-toy/packages/protocol/go/headerhash"
 	"github.com/0xmhha/nu-54v-dk-toy/products/p05-operations-backoffice/internal/commerce"
 	"github.com/ethereum/go-ethereum"
 	"github.com/ethereum/go-ethereum/accounts/abi"
@@ -159,7 +160,7 @@ func (w *PayoutWorker) schedule(ctx context.Context, branch string, profile comm
 	}
 	var confirmed bool
 	err = w.Store.db.QueryRow(ctx, "SELECT ledger.confirm_payout_schedule($1,$2,$3,$4,$5)", branch, plan.key,
-		pending.ChangeId[:], final.Hash().Bytes(), time.Unix(int64(pending.ReadyAt), 0)).Scan(&confirmed)
+		pending.ChangeId[:], headerhash.Hash(final).Bytes(), time.Unix(int64(pending.ReadyAt), 0)).Scan(&confirmed)
 	return confirmed, err
 }
 
@@ -229,7 +230,7 @@ func (w *PayoutWorker) process(ctx context.Context, branch string, profile comme
 		return false, err
 	}
 	canonical, err := w.Client.HeaderByNumber(ctx, receipt.BlockNumber)
-	if err != nil || canonical == nil || canonical.Hash() != receipt.BlockHash || receipt.Status != types.ReceiptStatusSuccessful {
+	if err != nil || canonical == nil || headerhash.Hash(canonical) != receipt.BlockHash || receipt.Status != types.ReceiptStatusSuccessful {
 		return false, errors.New("rotation receipt missing from finalized canonical chain or failed")
 	}
 	call := &bind.CallOpts{Context: ctx, BlockNumber: final.Number}
@@ -277,7 +278,7 @@ func (w *PayoutWorker) appliedBy(ctx context.Context, contract *v2.Settlementv2,
 	defer logs.Close()
 	for logs.Next() {
 		canonical, err := w.Client.HeaderByNumber(ctx, new(big.Int).SetUint64(logs.Event.Raw.BlockNumber))
-		if err == nil && canonical != nil && canonical.Hash() == logs.Event.Raw.BlockHash && !logs.Event.Raw.Removed {
+		if err == nil && canonical != nil && headerhash.Hash(canonical) == logs.Event.Raw.BlockHash && !logs.Event.Raw.Removed {
 			return logs.Event.Raw.TxHash, nil
 		}
 	}

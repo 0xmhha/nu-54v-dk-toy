@@ -9,6 +9,7 @@ import (
 
 	"github.com/0xmhha/nu-54v-dk-toy/packages/contracts-abi/go/settlementext"
 	"github.com/0xmhha/nu-54v-dk-toy/packages/contracts-abi/go/testusdc"
+	"github.com/0xmhha/nu-54v-dk-toy/packages/protocol/go/headerhash"
 	"github.com/ethereum/go-ethereum"
 	"github.com/ethereum/go-ethereum/accounts/abi/bind"
 	"github.com/ethereum/go-ethereum/common"
@@ -54,7 +55,7 @@ func (c *Chain) ObserveProtectedWithdrawal(ctx context.Context, device, destinat
 	if err != nil {
 		return indeterminate, err
 	}
-	state, err := ext.AccountOf(&bind.CallOpts{Context: ctx, BlockHash: final.Hash()}, device)
+	state, err := ext.AccountOf(&bind.CallOpts{Context: ctx, BlockHash: headerhash.Hash(final)}, device)
 	if err != nil || state.WithdrawAddress != destination || state.ClosedAt == nil || state.ClosedAt.Sign() == 0 ||
 		!state.ClosedAt.IsUint64() || state.ClosedAt.Uint64() != closeHeader.Time ||
 		state.Balance == nil || state.PendingWithdrawal == nil || state.WithdrawAfter == nil || !state.WithdrawAfter.IsUint64() {
@@ -64,7 +65,7 @@ func (c *Chain) ObserveProtectedWithdrawal(ctx context.Context, device, destinat
 	if err != nil {
 		return indeterminate, err
 	}
-	out := ProtectedWithdrawalEvidence{CloseHash: closeHash, Amount: requested, FinalizedHeight: final.Number.Int64(), FinalizedHash: final.Hash()}
+	out := ProtectedWithdrawalEvidence{CloseHash: closeHash, Amount: requested, FinalizedHeight: final.Number.Int64(), FinalizedHash: headerhash.Hash(final)}
 	switch {
 	case requested.Sign() == 0 && state.Balance.Sign() == 0 && state.PendingWithdrawal.Sign() == 0:
 		out.State = "withdrawal-no-payout"
@@ -88,7 +89,7 @@ func (c *Chain) ObserveProtectedWithdrawal(ctx context.Context, device, destinat
 		return indeterminate, errProtectedWithdrawalEvidence
 	}
 	current, err := c.client.HeaderByNumber(ctx, final.Number)
-	if err != nil || current.Hash() != final.Hash() {
+	if err != nil || headerhash.Hash(current) != headerhash.Hash(final) {
 		return indeterminate, errProtectedWithdrawalEvidence
 	}
 	return out, nil
@@ -125,14 +126,14 @@ func (c *Chain) protectedWithdrawalReceipt(ctx context.Context, final *types.Hea
 		return nil, nil, errProtectedWithdrawalEvidence
 	}
 	header, err := c.client.HeaderByNumber(ctx, hint.BlockNumber)
-	if err != nil || header.Hash() != hint.BlockHash {
+	if err != nil || headerhash.Hash(header) != hint.BlockHash {
 		return nil, nil, errProtectedWithdrawalEvidence
 	}
-	block, err := c.client.BlockByHash(ctx, header.Hash())
-	if err != nil || block.Hash() != header.Hash() || types.DeriveSha(block.Transactions(), trie.NewStackTrie(nil)) != header.TxHash {
+	block, err := c.client.BlockByHash(ctx, headerhash.Hash(header))
+	if err != nil || headerhash.Hash(block.Header()) != headerhash.Hash(header) || types.DeriveSha(block.Transactions(), trie.NewStackTrie(nil)) != header.TxHash {
 		return nil, nil, errProtectedWithdrawalEvidence
 	}
-	receipts, err := c.client.BlockReceipts(ctx, rpc.BlockNumberOrHashWithHash(header.Hash(), true))
+	receipts, err := c.client.BlockReceipts(ctx, rpc.BlockNumberOrHashWithHash(headerhash.Hash(header), true))
 	if err != nil || len(receipts) != len(block.Transactions()) {
 		return nil, nil, errProtectedWithdrawalEvidence
 	}
@@ -206,7 +207,7 @@ func (c *Chain) protectedWithdrawalAcceptance(ctx context.Context, final *types.
 		if err != nil {
 			return out, errProtectedWithdrawalEvidence
 		}
-		held, err := token.HeldTransfer(&bind.CallOpts{Context: ctx, BlockHash: final.Hash()}, id.Big())
+		held, err := token.HeldTransfer(&bind.CallOpts{Context: ctx, BlockHash: headerhash.Hash(final)}, id.Big())
 		if err != nil || held.Amount == nil || held.HeldAt == nil || held.HeldAt.Sign() == 0 ||
 			held.From != c.dep.Settlement || common.BytesToHash(held.To.Bytes()) != recipient || held.Amount.Cmp(out.Amount) != 0 {
 			return out, errProtectedWithdrawalEvidence

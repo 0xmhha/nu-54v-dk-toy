@@ -5,6 +5,7 @@ import (
 	"errors"
 	"math/big"
 
+	"github.com/0xmhha/nu-54v-dk-toy/packages/protocol/go/headerhash"
 	"github.com/ethereum/go-ethereum/common"
 	"github.com/ethereum/go-ethereum/common/hexutil"
 	"github.com/ethereum/go-ethereum/core/types"
@@ -16,7 +17,7 @@ var errRentalCloseNonceEvidence = errors.New("finalized protected close nonce us
 
 func (c *Chain) rentalCloseNonceAt(ctx context.Context, signer common.Address, header *types.Header) (uint64, error) {
 	var result hexutil.Uint64
-	err := c.client.Client().CallContext(ctx, &result, "eth_getTransactionCount", signer, rpc.BlockNumberOrHashWithHash(header.Hash(), true))
+	err := c.client.Client().CallContext(ctx, &result, "eth_getTransactionCount", signer, rpc.BlockNumberOrHashWithHash(headerhash.Hash(header), true))
 	return uint64(result), err
 }
 
@@ -51,8 +52,8 @@ func (c *Chain) finalizedRentalCloseNonceUse(ctx context.Context, signer common.
 	if consumed, err := c.rentalCloseNonceAt(ctx, signer, origin); err != nil || consumed <= nonce {
 		return common.Hash{}, errRentalCloseNonceEvidence
 	}
-	block, err := c.client.BlockByHash(ctx, origin.Hash())
-	if err != nil || block.Hash() != origin.Hash() || block.Number().Cmp(number) != 0 || block.TxHash() != origin.TxHash ||
+	block, err := c.client.BlockByHash(ctx, headerhash.Hash(origin))
+	if err != nil || headerhash.Hash(block.Header()) != headerhash.Hash(origin) || block.Number().Cmp(number) != 0 || block.TxHash() != origin.TxHash ||
 		types.DeriveSha(block.Transactions(), trie.NewStackTrie(nil)) != origin.TxHash {
 		return common.Hash{}, errRentalCloseNonceEvidence
 	}
@@ -66,7 +67,7 @@ func (c *Chain) finalizedRentalCloseNonceUse(ctx context.Context, signer common.
 			continue
 		}
 		current, err := c.client.HeaderByNumber(ctx, number)
-		if err != nil || current.Hash() != origin.Hash() {
+		if err != nil || headerhash.Hash(current) != headerhash.Hash(origin) {
 			return common.Hash{}, errRentalCloseNonceEvidence
 		}
 		return tx.Hash(), nil

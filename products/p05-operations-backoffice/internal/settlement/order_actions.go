@@ -15,6 +15,7 @@ import (
 	"time"
 
 	escrowabi "github.com/0xmhha/nu-54v-dk-toy/packages/contracts-abi/go/orderescrow"
+	"github.com/0xmhha/nu-54v-dk-toy/packages/protocol/go/headerhash"
 	"github.com/0xmhha/nu-54v-dk-toy/packages/protocol/go/orderescrow"
 	"github.com/0xmhha/nu-54v-dk-toy/packages/protocol/go/service"
 	"github.com/ethereum/go-ethereum"
@@ -276,7 +277,7 @@ func (c LiveChain) finalReceipt(ctx context.Context, receipt *types.Receipt) (bo
 		return false, err
 	}
 	block, err := c.HeaderByNumber(ctx, receipt.BlockNumber)
-	return err == nil && block.Hash() == receipt.BlockHash, err
+	return err == nil && headerhash.Hash(block) == receipt.BlockHash, err
 }
 
 // actionArgs are the call arguments without a signature, and the key that must sign them (nil if none).

@@ -10,6 +10,7 @@ import (
 	v2 "github.com/0xmhha/nu-54v-dk-toy/packages/contracts-abi/go/settlementv2"
 	"github.com/0xmhha/nu-54v-dk-toy/packages/contracts-abi/go/testusdc"
 	"github.com/0xmhha/nu-54v-dk-toy/packages/contracts-abi/go/testusdc3009"
+	"github.com/0xmhha/nu-54v-dk-toy/packages/protocol/go/headerhash"
 	"github.com/0xmhha/nu-54v-dk-toy/packages/protocol/go/orderescrow"
 	"github.com/0xmhha/nu-54v-dk-toy/products/p05-operations-backoffice/internal/commerce"
 	"github.com/0xmhha/nu-54v-dk-toy/products/p07-indexer/pkg/deployment"
@@ -63,7 +64,7 @@ func ReviewedDeploymentCurrent(ctx context.Context, client *ethclient.Client, ta
 		return false
 	}
 	header, err := client.HeaderByNumber(ctx, big.NewInt(approved.StartHeight))
-	return err == nil && header != nil && header.Hash().Hex() == approved.StartHash
+	return err == nil && header != nil && headerhash.Hash(header).Hex() == approved.StartHash
 }
 
 func VerifyOperatorDeployment(ctx context.Context, client *ethclient.Client, target Target, gas common.Address,
@@ -106,20 +107,19 @@ func VerifyOperatorDeployment(ctx context.Context, client *ethclient.Client, tar
 	if err != nil || !deployment.Verify(*signed, key, sig) {
 		return invalid
 	}
-	height := big.NewInt(signed.StartHeight)
-	header, err := client.HeaderByNumber(ctx, height)
-	if err != nil || header.Hash() != signed.StartHash {
-		return invalid
-	}
-	pinnedCode, err := client.CodeAtHash(ctx, signed.Contract, signed.StartHash)
-	if err != nil || len(pinnedCode) == 0 || crypto.Keccak256Hash(pinnedCode) != signed.CodeHash {
+	// The start block by the chain's own hash rule and the pinned code there, or with a node that no longer keeps
+	// that block's state, the contract's creation in it and the pinned code at the finalized block, where the
+	// reads below then run (deployment.StateAnchor).
+	anchor, err := deployment.StateAnchor(ctx, client, signed.ChainID, signed.Contract, signed.StartHeight,
+		signed.StartHash, signed.CodeHash)
+	if err != nil {
 		return invalid
 	}
 	caller, err := v2.NewSettlementv2Caller(target.Contract, client)
 	if err != nil {
 		return invalid
 	}
-	at := &bind.CallOpts{Context: ctx, BlockHash: signed.StartHash}
+	at := &bind.CallOpts{Context: ctx, BlockHash: anchor}
 	chainField := common.LeftPadBytes(new(big.Int).SetUint64(signed.ChainID).Bytes(), 32)
 	contractField := common.LeftPadBytes(signed.Contract.Bytes(), 32)
 	domain, err := caller.DomainSeparator(at)

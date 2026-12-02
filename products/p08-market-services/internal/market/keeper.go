@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"math/big"
 
+	"github.com/0xmhha/nu-54v-dk-toy/packages/protocol/go/headerhash"
 	"github.com/0xmhha/nu-54v-dk-toy/products/p07-indexer/pkg/finality"
 	"github.com/ethereum/go-ethereum"
 	"github.com/ethereum/go-ethereum/common"
@@ -57,7 +58,7 @@ func (k *Keeper) Tick(ctx context.Context, afterCommit func() error) error {
 		return err
 	}
 	from := crypto.PubkeyToAddress(k.Key.PublicKey)
-	roles, err := k.Chain.Venue(ctx, head.Hash(), "keeper")
+	roles, err := k.Chain.Venue(ctx, headerhash.Hash(head), "keeper")
 	if err != nil || roles[0].(common.Address) != from {
 		return errors.New("signing key does not match isolated keeper role")
 	}
@@ -137,7 +138,7 @@ func (k *Keeper) isCanonical(ctx context.Context, last attempt) (canonical, know
 	if err != nil || header.Number.Int64() != *last.Height {
 		return false, false
 	}
-	if header.Hash() != common.BytesToHash(last.BlockHash) {
+	if headerhash.Hash(header) != common.BytesToHash(last.BlockHash) {
 		return false, true
 	}
 	finalized, err := k.Chain.RPC.HeaderByNumber(ctx, big.NewInt(int64(rpc.FinalizedBlockNumber)))
@@ -145,7 +146,7 @@ func (k *Keeper) isCanonical(ctx context.Context, last attempt) (canonical, know
 }
 
 func (k *Keeper) candidate(ctx context.Context, head *types.Header) (job, error) {
-	at := head.Hash()
+	at := headerhash.Hash(head)
 	paused, err := k.Chain.Venue(ctx, at, "paused")
 	if err != nil || paused[0].(bool) {
 		return job{}, err
@@ -320,7 +321,7 @@ func (k *Keeper) checkEffect(ctx context.Context, proof finality.Evidence, item 
 	id, _ := units(item.Position)
 	revision, _ := units(item.Revision)
 	revision.Add(revision, big.NewInt(1))
-	at := proof.Anchor.Hash()
+	at := headerhash.Hash(proof.Anchor)
 	pos, err := k.Chain.Position(ctx, at, id)
 	if err != nil {
 		return err

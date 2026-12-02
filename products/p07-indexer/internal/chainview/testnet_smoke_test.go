@@ -21,6 +21,7 @@ import (
 
 	escrow "github.com/0xmhha/nu-54v-dk-toy/packages/contracts-abi/go/orderescrow"
 	v2 "github.com/0xmhha/nu-54v-dk-toy/packages/contracts-abi/go/settlementv2"
+	"github.com/0xmhha/nu-54v-dk-toy/packages/protocol/go/headerhash"
 )
 
 // TestTestnetChainviewSmoke reads a public test network with the deployment profiles that
@@ -32,10 +33,11 @@ import (
 //
 // Per profile:
 //   - Load: the file reads as the indexer reads it and the profile is valid.
-//   - PinnedStart: the indexer's own start (Dial and the asset decimals at the deployment block). Before Dial it
-//     says which of its two preconditions the node misses: the same block hash as go-ethereum computes from the
-//     header, and the state of the deployment block. NU54_SMOKE_SKIP_PINNED=1 skips it, so the rest can be run
-//     against a node the indexer cannot start on yet.
+//   - PinnedStart: the indexer's own start (Dial and the asset decimals). Before Dial it checks that the node's
+//     block hash is the hash the chain's own rule gives for the header (headerhash: StableNet leaves the WBFT
+//     round and seals out), and logs whether the node keeps the deployment block's state; without it the start
+//     is anchored by the creation transaction and the code at the finalized block (deployment.StateAnchor).
+//     NU54_SMOKE_SKIP_PINNED=1 skips it.
 //   - LogsAndReceipts: every log of the contract since its deployment block has an event of the pinned ABI, its
 //     transaction receipt is found, and every payment or order log decodes with the indexer's decoder.
 func TestTestnetChainviewSmoke(t *testing.T) {
@@ -105,13 +107,14 @@ func smokePinnedStart(ctx context.Context, t *testing.T, client *ethclient.Clien
 	if reported.Hash != profile.StartHash {
 		t.Errorf("the node calls block %d %s, the profile pins %s", profile.StartHeight, reported.Hash.Hex(), profile.StartHash.Hex())
 	}
-	if header.Hash() != reported.Hash {
-		t.Errorf("the node's hash of block %d is %s, go-ethereum computes %s from its header: the indexer compares "+
-			"the computed hash, so it cannot pin this chain", profile.StartHeight, reported.Hash.Hex(), header.Hash().Hex())
+	if computed := headerhash.Hash(header); computed != reported.Hash {
+		t.Errorf("the node's hash of block %d is %s, the chain's hash rule gives %s from its header: the indexer compares "+
+			"the computed hash, so it cannot pin this chain", profile.StartHeight, reported.Hash.Hex(), computed.Hex())
 	}
 	var code hexutil.Bytes
 	if err := client.Client().CallContext(ctx, &code, "eth_getCode", profile.Contract, hexutil.EncodeBig(header.Number)); err != nil {
-		t.Errorf("the node has no state at the deployment block %d, which the indexer reads at every start: %v", profile.StartHeight, err)
+		t.Logf("the node has no state at the deployment block %d (%v): the start is anchored by the creation transaction "+
+			"and the code at the finalized block", profile.StartHeight, err)
 	}
 	source, err := Dial(ctx, endpoint, profile)
 	if err != nil {

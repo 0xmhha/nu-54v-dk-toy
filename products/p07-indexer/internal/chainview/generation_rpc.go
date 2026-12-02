@@ -6,6 +6,7 @@ import (
 
 	v1 "github.com/0xmhha/nu-54v-dk-toy/packages/contracts-abi/go/settlement"
 	extended "github.com/0xmhha/nu-54v-dk-toy/packages/contracts-abi/go/settlementext"
+	"github.com/0xmhha/nu-54v-dk-toy/packages/protocol/go/headerhash"
 	"github.com/0xmhha/nu-54v-dk-toy/products/p07-indexer/pkg/finality"
 	"github.com/ethereum/go-ethereum"
 	"github.com/ethereum/go-ethereum/common"
@@ -89,7 +90,7 @@ func (s *RPCSource) generationUses(ctx context.Context, account common.Address, 
 			return nil, errGenerationUnresolved
 		}
 		block, err := s.client.BlockByHash(ctx, hash)
-		if err != nil || block.Hash() != head.Hash {
+		if err != nil || headerhash.Hash(block.Header()) != head.Hash {
 			return nil, errGenerationUnresolved
 		}
 		receipts, err := finality.BlockReceipts(ctx, s.client, block)
