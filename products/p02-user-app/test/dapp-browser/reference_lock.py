@@ -12,7 +12,7 @@ EXPECTED = {
     "@walletconnect/utils": "2.21.8",
     "decode-uri-component": "0.5.1",
     "query-string": "7.1.3",
-    "ws": "8.21.0",
+    "ws": "8.23.1",
     "@walletconnect/jsonrpc-ws-connection/node_modules/ws": "7.5.14",
 }
 
