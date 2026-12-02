@@ -73,19 +73,6 @@ def verify_fields(ui, values, stage):
 def scenario(ui):
     ui.launch()
     ui.tap("설치된 보드 연결")
-    # Public synthetic document. There is no board radio counterpart in this OS test.
-    device, pin = "34" * 32, "25" * 32
-    document = dict(version=2, device=device, boardSPKI=pin, ca="MA==", certificateChain=["MA=="])
-    encoded = json.dumps(document, separators=(",", ":"))
-    for label, value in (
-        ("발급 등록서", encoded),
-        ("기기 식별값", device),
-        ("발급 문서의 서버 공개키 지문", pin),
-    ):
-        ui.find(label, field=True)
-        paste_fixture(ui, value)
-        ui.call("shell", "input", "keyevent", "KEYCODE_BACK")
-    verify_fields(ui, (encoded, device, pin), "before denial")
     ui.tap("하드월렛 기기 찾기")
     controller = "com.google.android.permissioncontroller"
     os_control(ui, suffix=":id/permission_deny_button", package=controller)
@@ -99,12 +86,9 @@ def scenario(ui):
     assert all(granted(ui).values()), "OS Settings did not grant both Nearby devices permissions"
     for _ in range(3):
         ui.call("shell", "input", "keyevent", "KEYCODE_BACK")
-    verify_fields(ui, (encoded, device, pin), "after Settings")
     ui.tap("개인 기기 검색 다시 시도")
     if not ui.find("기기 검색을 마쳤습니다", contains=True, attempts=8, optional=True):
-        if ui.find("등록 정보나 블루투스 권한을 확인", contains=True, attempts=4, optional=True):
-            if ui.find("발급 등록서", field=True, attempts=4, optional=True):
-                raise RuntimeError("public enrollment was not accepted after Settings returned")
+        if ui.find("블루투스 권한을 확인", contains=True, attempts=4, optional=True):
             raise RuntimeError("native Bluetooth scan failed after Settings returned")
         nodes = list(ui.tree())
         print(json.dumps({"stage": "scan-completion", "fieldLengths": [

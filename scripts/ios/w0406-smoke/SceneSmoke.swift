@@ -69,7 +69,7 @@ final class OwnerRecoveryChooserSmoke: XCTestCase {
       XCTAssertTrue(app.textFields["w06-\(field)-fingerprint"].exists)
     }
     XCTAssertTrue(app.textViews["w06-trust-document"].exists)
-    XCTAssertFalse(app.buttons["새 기기 찾기"].isEnabled)
+    XCTAssertTrue(app.buttons["새 기기 찾기"].isEnabled)
     tap(app,"w06-recovery-back")
     tap(app,"w06-choice-cloud")
     text(app,"이 설치에서는 클라우드 휴대전화 복구를 사용할 수 없습니다.")

@@ -64,9 +64,6 @@ test('a wired commissioning QR previews pins and fills no registration field', a
     const action = (label: string) => tree.root.findAll(node =>
       node.props.accessibilityLabel === label && typeof node.props.onPress === 'function',
     )[0];
-    const field = (label: string) => tree.root.findAllByType(TextInput).find(node =>
-      node.props.accessibilityLabel === label,
-    )!.props.value;
     await ReactTestRenderer.act(async () => action('설치된 보드 연결').props.onPress());
     expect(JSON.stringify(tree.toJSON())).toContain(boardSPKI);
     expect(tree.root.findAllByType(TextInput).filter(n => ['발급 등록서', '기기 식별값', '발급 문서의 서버 공개키 지문'].includes(n.props.accessibilityLabel))).toHaveLength(0);
