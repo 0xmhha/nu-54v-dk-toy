@@ -145,3 +145,5 @@ add_test(NAME board_restart COMMAND ${Python3_EXECUTABLE} -B ${CMAKE_CURRENT_SOU
 add_test(NAME board_recovery COMMAND ${Python3_EXECUTABLE} -B ${CMAKE_CURRENT_SOURCE_DIR}/recovery_test.py $<TARGET_FILE:order-board>)
 # The phone's time told at its registration, taken when the registration completes.
 add_test(NAME board_registration_clock COMMAND ${Python3_EXECUTABLE} -B ${CMAKE_CURRENT_SOURCE_DIR}/clock_registration_test.py $<TARGET_FILE:order-board>)
+# The registering phone hears at once when SW1 took the registration (APPROVAL_PROGRESS).
+add_test(NAME board_registration_progress COMMAND ${Python3_EXECUTABLE} -B ${CMAKE_CURRENT_SOURCE_DIR}/registration_progress_test.py $<TARGET_FILE:order-board>)

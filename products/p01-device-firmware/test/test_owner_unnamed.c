@@ -97,6 +97,7 @@ static bool listed(nu54_v2_command command, uint8_t op, uint8_t operation, bool 
 	if (command == NU54_V2_CLOCK) return window && op == NU54_CLOCK_SET_OP;
 	if (command != NU54_V2_MANAGE) return false;
 	if (op == 1) return window && operation == NU54_OWNER_REGISTER;
+	if (op == NU54_V2_APPROVAL_PROGRESS_OP) return window; /* to hear when SW1 took the registration */
 	return op == 2 || op == 3 || op == NU54_OWNER_DOCUMENT_OP || op == NU54_SPEND_RESET_NONCE_OP ||
 	       op == NU54_SPEND_OPERATOR_RESET_OP;
 }
@@ -135,18 +136,18 @@ static void test_who_may_ask_what(void)
 {
 	const uint8_t stranger[32] = {0x51}, owner[32] = {0x77};
 	nu54_vault vault = {.enabled = true, .record.identity = {42}};
-	/* new board: ops 1 (window), 2, 3, 0x86, 0x7d, 0x7e, and the time (window) */
-	assert(sweep(&vault, stranger, NULL) == 7);
+	/* new board: ops 1 (window), 2, 3, 0x76 (window), 0x86, 0x7d, 0x7e, and the time (window) */
+	assert(sweep(&vault, stranger, NULL) == 8);
 	vault.record = (nu54_vault_record){.generation = 3, .flags = NU54_VAULT_REVOKED | NU54_VAULT_RELEASED};
-	assert(sweep(&vault, stranger, NULL) == 7); /* released by a reset */
+	assert(sweep(&vault, stranger, NULL) == 8); /* released by a reset */
 	vault.record = (nu54_vault_record){.generation = 3, .flags = NU54_VAULT_REVOKED};
-	assert(sweep(&vault, stranger, NULL) == 7); /* revoked: the session itself is refused (session_pin) */
+	assert(sweep(&vault, stranger, NULL) == 8); /* revoked: the session itself is refused (session_pin) */
 	vault.record = (nu54_vault_record){.generation = 4};
 	memcpy(vault.record.owner, owner, 32);
-	assert(sweep(&vault, stranger, owner) == 7); /* owned: the owner asks anything */
+	assert(sweep(&vault, stranger, owner) == 8); /* owned: the owner asks anything */
 	/* A vault that is off says nothing about who owns the board: only the list. */
 	vault.enabled = false;
-	assert(sweep(&vault, owner, NULL) == 7);
+	assert(sweep(&vault, owner, NULL) == 8);
 	assert(!nu54_owner_session_admits(NULL, owner, NU54_V2_MANAGE, (const uint8_t[]){3}, 1, true));
 }
 

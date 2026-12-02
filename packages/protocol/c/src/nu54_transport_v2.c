@@ -180,7 +180,9 @@ static bool matches_outstanding(const nu54_v2_link *link, const nu54_v2_request 
             !memcmp(body + 164, link->pending_review_quote_hash, 32) &&
             read_be(body + 224, 8) == request->expires;
     }
-    return link->approval_generation && link->pending_command == NU54_V2_PAY_PREPARE &&
+    /* An order (PAY_PREPARE), or a registration's proof (MANAGE) whose SW1 starts the PIN. */
+    return link->approval_generation &&
+        (link->pending_command == NU54_V2_PAY_PREPARE || link->pending_command == NU54_V2_MANAGE) &&
         link->pending_fresh && !link->pending_reported && request->payload_length == NU54_V2_APPROVAL_PROGRESS_SIZE &&
         request->payload[0] == 1 && read_be(request->payload + 1, 8) == link->approval_generation;
 }

@@ -1770,7 +1770,7 @@ static void test_a_stranger_asks_only_the_list(void)
 			const unsigned before = managed;
 			uint8_t body[34] = {(uint8_t)op, NU54_OWNER_REGISTER};
 			const bool listed = op == 2 || op == 3 || op == NU54_OWNER_DOCUMENT_OP || op == NU54_SPEND_RESET_NONCE_OP ||
-					    op == NU54_SPEND_OPERATOR_RESET_OP || (op == 1 && window);
+					    op == NU54_SPEND_OPERATOR_RESET_OP || ((op == 1 || op == NU54_V2_APPROVAL_PROGRESS_OP) && window);
 			const int took = phone_asks(NU54_V2_MANAGE, body, op == 1 ? sizeof(body) : 1, real + 90);
 			if (listed) {
 				assert(!took && managed == before + 1 && !link.closed);
@@ -1780,7 +1780,7 @@ static void test_a_stranger_asks_only_the_list(void)
 			}
 		}
 	}
-	assert(passed == 2 * 5 + 1);
+	assert(passed == 2 * 5 + 2); /* and 1 and 0x76 with the window */
 	/* The other commands a management session carries (nu54_transport_v2.c, allowed): refused
 	 * before their handlers. */
 	static const nu54_v2_command others[] = {NU54_V2_STATUS, NU54_V2_PAY_PREPARE, NU54_V2_CLOCK};

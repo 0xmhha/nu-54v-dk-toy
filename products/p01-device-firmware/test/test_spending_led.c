@@ -264,6 +264,13 @@ static struct {
 	nu54_install_clock_told told;
 	bool pending;
 } registration_clock;
+/* No phone here offered to hear the registration's progress (op 0x76). */
+int nu54_v2_approval_progress_body(uint8_t tag, uint64_t generation, uint8_t out[NU54_V2_APPROVAL_PROGRESS_SIZE])
+{
+	(void)tag; (void)generation; (void)out;
+	assert(!"no progress offered here");
+	return -1;
+}
 static int clock_take(const nu54_install_clock_told *told, bool button, uint8_t reply[NU54_CLOCK_SET_REPLY_SIZE])
 {
 	(void)told; (void)button; (void)reply;

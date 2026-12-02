@@ -32,6 +32,9 @@ PATTERN(P_LOCKED, false, 60, 100, 60, 100, 60, 100, 60, 100, 60, 0);
 PATTERN(P_PIN_LOCKED, false, 1000, 300, 1000, 300, 1000, 0);
 PATTERN(P_RESET_ARMED, true, 80, 80);
 PATTERN(P_RESET_DONE, false, 1500, 300, 1500, 0);
+/* While the PIN is entered: one LED at a time, LED1 to LED4 and round again, 0.3 s each (1.2 s a
+ * round; owner decision of 2026-12-02). The PIN's own lights play over it with all four. */
+PATTERN(P_PIN_CHASE, true, 300, 0);
 
 #define SIGNED_MS 30000
 
@@ -40,6 +43,7 @@ static int64_t signed_until;
 static const pattern_t *oneshot; /* plays over the ongoing pattern, then ends */
 static const pattern_t *playing;
 static uint8_t step; /* index of the half-step (on, off, on, off, ...) */
+static uint8_t chase; /* the LED P_PIN_CHASE lights next */
 
 static void tick(struct k_work *w);
 static K_WORK_DELAYABLE_DEFINE(tick_work, tick);
@@ -56,7 +60,7 @@ static void lamp(bool on)
 static const pattern_t *ongoing(void)
 {
 	if (pin_active) {
-		return NULL;
+		return &P_PIN_CHASE;
 	}
 	if (reset_armed) {
 		return &P_RESET_ARMED;
@@ -106,7 +110,15 @@ static void tick(struct k_work *w)
 	bool on = (step % 2) == 0;
 	uint16_t ms = playing->steps[step];
 	step++;
-	lamp(on && ms > 0);
+	if (playing == &P_PIN_CHASE) {
+		/* One LED on, the others dark; its off half (0 ms) changes nothing. */
+		if (on) {
+			for (uint8_t i = 0; i < BOARD_IO_COUNT; i++) board_led_set(i, i == chase);
+			chase = (uint8_t)((chase + 1) % BOARD_IO_COUNT);
+		}
+	} else {
+		lamp(on && ms > 0);
+	}
 	k_spin_unlock(&lock, key);
 	k_work_reschedule(&tick_work, K_MSEC(ms > 0 ? ms : 1));
 }
@@ -239,6 +251,7 @@ void status_led_pin(status_pin_t what)
 {
 	k_spinlock_key_t key = k_spin_lock(&lock);
 	pin_active = true;
+	if (what == STATUS_PIN_START) chase = 0; /* each entry's round starts at LED1 */
 	k_spin_unlock(&lock, key);
 	play(what == STATUS_PIN_START ? &P_PIN_START : what == STATUS_PIN_TAP ? &P_PIN_TAP :
 	     what == STATUS_PIN_CLEAR ? &P_PIN_CLEAR : &P_PIN_KEEP);

@@ -1224,6 +1224,21 @@ static int manage(nu54_v2_request *request, uint64_t now, const nu54_install_pol
 #endif
 	case NU54_V2_APPROVAL_PROGRESS_OP: {
 		uint64_t generation = vault->record.generation;
+#if defined(CONFIG_NU54_SPENDING_PROFILE)
+		if (vault->enabled && owner_absent(vault)) {
+			/* The registering phone asks to hear at once when SW1 took its registration and the PIN
+			 * entry begins (device_pilot_button). It names the generation the registration gives. */
+			if (generation == UINT64_MAX) return -1;
+			generation++;
+			if (recovering || !session_window || enrollment.issued || link.peer != NU54_V2_OWNER ||
+			    link.approval_generation || request->expires <= now || policy->payer_generation != generation ||
+			    !nu54_v2_approval_progress_offer(request->payload, request->payload_length, generation))
+				return -1;
+			request->command = NU54_V2_REPLY;
+			if (nu54_v2_link_send(&link, request, send_frame, NULL)) return -1;
+			return nu54_v2_link_enable_approval_progress(&link, generation);
+		}
+#endif
 		if (recovering || enrollment.issued || !vault->enabled ||
 		    (vault->record.flags & NU54_VAULT_REVOKED) ||
 		    !payment_generation_current(policy) || policy->payer_role != NU54_V2_OWNER_ROLE ||
@@ -2100,6 +2115,18 @@ void device_pilot_button(uint32_t prompt, bool approved)
 		if (recovering && (!enrollment.independent || k_uptime_get() >= recovery_window)) goto failed;
 		if (approved) {
 			bool virgin = !recovering && owner_absent(device_vault_owner());
+#if defined(CONFIG_NU54_SPENDING_PROFILE)
+			if (virgin && link.approval_generation) {
+				/* SW1 took the registration: the PIN entry begins now. A phone that offered to hear
+				 * it (op 0x76) is told at once, before the PIN, so it can show how to enter it. */
+				uint8_t progress[NU54_V2_APPROVAL_PROGRESS_SIZE];
+				nu54_v2_request note = {.command = NU54_V2_APPROVAL_PROGRESS, .expires = link.pending_expiry,
+					.payload = progress, .payload_length = sizeof(progress)};
+				memcpy(note.id, link.pending_id, sizeof(note.id));
+				if (!nu54_v2_approval_progress_body(1, link.approval_generation, progress))
+					(void)nu54_v2_link_send(&link, &note, send_frame, NULL);
+			}
+#endif
 			int pin = pilot_pin(virgin, prompt);
 #if defined(CONFIG_NU54_SPENDING_PROFILE)
 			unowned_pin = virgin;

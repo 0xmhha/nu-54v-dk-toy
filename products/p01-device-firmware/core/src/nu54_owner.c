@@ -52,6 +52,8 @@ bool nu54_owner_session_admits(const nu54_vault *vault, const uint8_t peer[32], 
 	switch (payload[0]) {
 	case 1:
 		return window && length >= 2 && payload[1] == NU54_OWNER_REGISTER;
+	case NU54_V2_APPROVAL_PROGRESS_OP: /* to hear when SW1 took the registration */
+		return window;
 	case 2:
 	case 3:
 	case NU54_OWNER_DOCUMENT_OP:
