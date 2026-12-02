@@ -421,9 +421,13 @@ BEGIN
         SELECT max(m.version) INTO newest FROM ledger.menu_release m WHERE m.branch_id = branch_
             AND m.published_at <= statement_timestamp() AND m.expires_at > statement_timestamp();
     END IF;
+    -- On sale now, as migration 128 decided: the release's own dates and the hours of its price list.
+    -- A paused store or a closed day keeps its rows; the state beside them says so.
     live := EXISTS (SELECT FROM ledger.menu_release m WHERE m.branch_id = branch_ AND m.version = newest
             AND m.published_at <= statement_timestamp() AND m.expires_at > statement_timestamp())
-        AND ledger.catalog_is_open(branch_, newest, statement_timestamp());
+        AND coalesce((SELECT (statement_timestamp() AT TIME ZONE (p.hours->>'zone'))::time >= (p.hours->>'opens')::time
+                         AND (statement_timestamp() AT TIME ZONE (p.hours->>'zone'))::time < (p.hours->>'closes')::time
+                        FROM ledger.catalog_pricing p WHERE p.branch_id = branch_ AND p.version = newest), true);
     RETURN QUERY
     WITH prices AS MATERIALIZED (
         SELECT m.version, m.expires_at, p.sku, p.option_key, p.label AS name, p.asset_ref, p.unit_price::numeric AS unit_price,
