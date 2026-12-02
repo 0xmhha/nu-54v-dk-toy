@@ -706,13 +706,17 @@ export function WalletHome({rental, orders, permission, honorExistingRental, onP
                 (current.state === 'active' && current.generation === BigInt(checkpoint.claim.generation + 1))))
             throw new Error('INSTALL_PROOF_STALE');
         }
-        const confirm = () => waitOnBoard({flow:'register',step:'approve',note:'길게 누르면 승인으로 처리되지 않습니다. 이어서 보드 버튼으로 PIN을 정합니다.'},'보드 버튼으로 이 휴대전화의 등록을 승인하거나 거절하세요.');
+        const confirm = () => waitOnBoard({flow:'register',step:'approve',note:'길게 누르면 승인으로 처리되지 않습니다. 이어서 보드 버튼으로 PIN을 정합니다.'},'보드에서 SW1을 눌러 등록을 승인하세요.');
+        // The board says when SW1 was taken (firmware 0b83272b); a board that does not say so keeps the approval step.
+        const pinStarted = () => waitOnBoard({flow:'register',step:'pin',title:'보드에서 PIN을 정하세요',
+          substeps:['처음 입력','같은 PIN 한 번 더(확인)'],
+          note:'앱은 보드가 몇 번째 입력을 기다리는지 볼 수 없습니다. 보드가 두 번째 입력을 기다리면 같은 PIN을 다시 입력하세요.'},'보드에서 PIN을 정하세요');
         const before = action === 'register' ? await session.status() : undefined;
         const starting = before?.state === 'new' || before?.state === 'released';
         if (starting && (currentStorage.current?.verified || currentStorage.current?.spendingBoard)) await forgetBoardAccount();
         let confirmed: OwnerStatus;
         try {
-          confirmed = action === 'register' ? await session.register(confirm, () => setCheck({stage:'clock'}))
+          confirmed = action === 'register' ? await session.register(confirm, () => setCheck({stage:'clock'}), pinStarted)
             : action === 'revoke' ? await session.revoke(confirm) : await session.status();
         } catch (error) {
           if (action === 'register' && session.registrationRefused) {

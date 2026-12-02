@@ -1401,13 +1401,26 @@ export class OwnerSession {
     }
   }
 
-  async register(onConfirm: () => void, onClock?: () => void): Promise<OwnerStatus> {
+  /**
+   * Asks the board, before a registration begins, to say when SW1 starts the PIN (firmware 0b83272b): MANAGE
+   * [0x76, the generation the registration gives], echoed by the board. After it, the proof's SW1 comes as one
+   * APPROVAL_PROGRESS [1, that generation].
+   */
+  private async offerRegistrationProgress(generation: bigint) {
+    const link = this.link;
+    const {reply} = await this.invoke(encodeApprovalProgressOffer(generation), this.brief(), 6);
+    if (this.ended || this.link !== link || !link) throw this.over();
+    link.acceptApprovalProgressOffer(reply.payload, generation);
+  }
+
+  async register(onConfirm: () => void, onClock?: () => void, onPinStart?: () => void): Promise<OwnerStatus> {
     const own = await this.identity();
     const status = await this.status();
     if (status.state === 'active' && status.owner === own.fingerprint) return status;
     // A reset board keeps counting generations, so an answer of the former owner never fits again.
     if (status.state !== 'released' && (status.state !== 'new' || status.generation !== 0n)) throw new Error('OWNER_ALREADY_BOUND');
-    return this.proveOwner(1,own,status,onConfirm,onClock);
+    await this.offerRegistrationProgress(status.generation + 1n);
+    return this.proveOwner(1,own,status,onConfirm,onClock,onPinStart);
   }
 
   async revoke(onConfirm: () => void): Promise<OwnerStatus> {
@@ -1423,7 +1436,8 @@ export class OwnerSession {
    */
   registrationRefused = false;
 
-  private async proveOwner(operation: 1 | 3, own: OwnershipProof, previous: OwnerStatus, onConfirm: () => void, onClock?: () => void) {
+  private async proveOwner(operation: 1 | 3, own: OwnershipProof, previous: OwnerStatus, onConfirm: () => void, onClock?: () => void,
+    onPinStart?: () => void) {
     let begun;
     try {
       begun = await this.invoke(ownerBegin(operation,own.fingerprint),actionTtl,60);
@@ -1439,7 +1453,10 @@ export class OwnerSession {
     const remaining = Number(expires - time());
     if (remaining <= 0) throw new Error('OWNER_CHALLENGE_EXPIRED');
     onConfirm();
-    const proven = await this.invoke(ownerProof(reply.payload,own.publicKey,signed),remaining);
+    // The board says once, while the proof waits, that SW1 was pressed and the PIN begins.
+    // Taken whether or not the caller listens: a progress nobody waits for would end the session.
+    const pinStarted = operation === 1 ? (active: boolean) => { if (active) onPinStart?.(); } : undefined;
+    const proven = await this.invoke(ownerProof(reply.payload,own.publicKey,signed),remaining,remaining,'manage',undefined,undefined,pinStarted);
     const final = readStatus(proven.reply.payload,this.profile.device);
     const expectedState = operation === 1 ? 'active' : 'revoked';
     const expectedOwner = operation === 1 ? own.fingerprint : '0'.repeat(64);

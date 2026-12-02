@@ -326,8 +326,9 @@ export class V2Link {
       if (!this.pending || this.pending.expires !== request.expires || !equalBytes(this.pending.id, request.id)) {
         throw new Error("reply does not match the outstanding request");
       }
+      // An order (pay.prepare), or a registration's proof (manage) whose SW1 starts the PIN (C matches_outstanding).
       if (request.command === "approval.progress" &&
-          (!this.approvalGeneration || this.pending.command !== "pay.prepare" ||
+          (!this.approvalGeneration || (this.pending.command !== "pay.prepare" && this.pending.command !== "manage") ||
            !this.pending.fresh || this.pending.reported || request.payload.length !== APPROVAL_PROGRESS_SIZE || request.payload[0] !== 1 ||
            view(request.payload).getBigUint64(1) !== this.approvalGeneration)) {
         throw new Error("invalid approval progress");

@@ -52,6 +52,23 @@ const pinLed: [number, number][] = [[1, 1], [1, 299], [0, 1], [0, 199], [1, 1], 
 const locateFrames: [number, number][] = [[1, 1], [1, 399], [0, 1], [0, 649], [1, 1], [1, 399], [0, 1], [0, 649],
   [1, 1], [1, 399], [0, 1], [0, 649], [1, 1], [1, 399], [0, 1], [0, 2050]];
 
+/**
+ * The PIN chaser (status_led.c P_PIN_CHASE): while a PIN is entered one LED lights at a time, LED1 to LED4 and round
+ * again, 0.3 s each; the PIN's own lights play over it. Which LEDs the chaser lights at tick `tick`.
+ */
+export const pinChaseMs = 300;
+export const pinChase = (tick: number) => [0, 1, 2, 3].map(i => (((tick % 4) + 4) % 4 === i ? 1 : 0));
+
+function useChase(enabled: boolean) {
+  const [tick, setTick] = useState(0);
+  useEffect(() => {
+    if (!enabled) return;
+    const timer = setInterval(() => setTick(value => value + 1), pinChaseMs);
+    return () => clearInterval(timer);
+  }, [enabled]);
+  return tick;
+}
+
 function useReducedMotion() {
   const [reduced, setReduced] = useState(false);
   useEffect(() => {
@@ -70,6 +87,7 @@ function BoardDrawing({step, t}: {step: BoardStepId; t: (ko: string) => string})
   const tap = useLoop(tapFrames, !reduced && !!a.tap);
   const first = useLoop(pinPress, !reduced && !!a.seq);
   const next = useLoop(pinNext, !reduced && !!a.seq);
+  const chase = useChase(!reduced && a.led === 'pin');
   const led = useLoop(a.led === 'wait' ? blinkFrames : a.led === 'pin' ? pinLed : a.led === 'locate' ? locateFrames : a.led === 'mode' ? modeFrames : [],
     !reduced && (a.led === 'wait' || a.led === 'pin' || a.led === 'locate' || a.led === 'mode'));
 
@@ -91,7 +109,7 @@ function BoardDrawing({step, t}: {step: BoardStepId; t: (ko: string) => string})
   return <View style={styles.board} accessible accessibilityRole="image" accessibilityLabel={label}>
     <View style={styles.module}><Text style={styles.moduleText}>NU-54V</Text></View>
     <View style={styles.leds}><View style={styles.ledRow}>{[0, 1, 2, 3].map(i => {
-      const lit = ledAnimated ? (reduced ? 1 : led) : ledOn[i] ? 1 : 0;
+      const lit = ledAnimated ? (reduced ? 1 : a.led === 'pin' && pinChase(chase)[i] ? 1 : led) : ledOn[i] ? 1 : 0;
       return <View key={i} style={styles.ledSlot}><View style={styles.ledOff} />
         <Animated.View style={[styles.ledOn, {opacity: lit}]} /></View>;
     })}</View><Text style={styles.ledText}>LED</Text></View>
@@ -140,10 +158,12 @@ export function BoardStepPanel({wait, t}: {wait: BoardWait; t: (ko: string) => s
     <View style={styles.now}>
       <BoardDrawing step={wait.step} t={t} />
       <View style={styles.nowText}>
-        <Text style={styles.caption}>{t(position ? '지금 할 일' : '결과')}</Text>
+        <Text style={styles.caption}>{t(wait.title ?? (position ? '지금 할 일' : '결과'))}</Text>
         <Text style={styles.doText} accessibilityLiveRegion="polite">{t(step.do)}</Text>
         {step.buttons.map(([button, how]) => <View key={button} style={styles.key}>
           <Text style={styles.keyName}>{button}</Text><Text style={styles.keyHow}>{t(how)}</Text></View>)}
+        {!!wait.substeps?.length && <View accessibilityRole="list" testID="board-step-substeps">{wait.substeps.map((part, i) =>
+          <Text key={part} style={styles.small}>{`${i + 1}. ${t(part)}`}</Text>)}</View>}
         {!!step.led && <Text style={styles.small}>{t('표시등') + ' · ' + t(step.led)}</Text>}
       </View>
     </View>

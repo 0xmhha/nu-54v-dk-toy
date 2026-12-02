@@ -163,6 +163,10 @@ test('a board that ends the session on the registration start is told apart from
           if (!message) return;
           const {id, expires, payload} = message.request;
           if (payload[0] === endOn) { closed = true; return; }
+          if (payload[0] === 0x76) { // the registration's progress offer, echoed
+            for (const response of board.send({command: 'reply', id, expires, payload})) replies.push(encodeV2StreamFrame(response));
+            return;
+          }
           const reply = revoke ? concat(Uint8Array.of(3, 1, 2, 1, 0), bigToBytes(1n, 8), hexToBytes(device), phone)
             : concat(Uint8Array.of(3, 0, 2, 1, 0), bigToBytes(0n, 8), hexToBytes(device), new Uint8Array(32));
           for (const response of board.send({command: 'reply', id, expires, payload: reply})) replies.push(encodeV2StreamFrame(response));

@@ -159,3 +159,24 @@ test("progress fails closed across roles, negotiation, generations, replay, expi
   assert.throws(() => terminalBoard.enableApprovalProgress(5n), /progress/);
   assert.throws(() => terminalBoard.send(progress), /role/);
 });
+
+test("progress also observes a pending manage request, the proof of a registration, and no other", () => {
+  const ownerLink = new V2Link("management", "owner", epoch, board, new V2Journal(2));
+  const boardLink = new V2Link("management", "board", epoch, owner, new V2Journal(2));
+  ownerLink.enableApprovalProgress(5n);
+  boardLink.enableApprovalProgress(5n);
+  const proof: V2Request = { ...request, command: "manage", payload: Uint8Array.of(2) };
+  ownerLink.send(proof).forEach((fragment) => boardLink.receive(fragment, 2n));
+  const step = { ...progress, id: proof.id, expires: proof.expires };
+  assert.deepEqual(ownerLink.receive(boardLink.send(step)[0], 2n)?.request, step);
+  assert.throws(() => boardLink.send(step), /progress/);
+  assert.deepEqual(ownerLink.receive(boardLink.send({ ...finalReply, id: proof.id, expires: proof.expires })[0], 3n)?.request.command, "reply");
+  // A clock request is no request a progress may stand for.
+  const clockOwner = new V2Link("management", "owner", epoch, board, new V2Journal(2));
+  const clockBoard = new V2Link("management", "board", epoch, owner, new V2Journal(2));
+  clockOwner.enableApprovalProgress(5n);
+  clockBoard.enableApprovalProgress(5n);
+  const clock: V2Request = { ...request, command: "clock", payload: hexToBytes("810000000000000001"), expires: 91n };
+  clockOwner.send(clock).forEach((fragment) => clockBoard.receive(fragment, 2n));
+  assert.throws(() => clockBoard.send({ ...progress, id: clock.id, expires: clock.expires }), /progress/);
+});

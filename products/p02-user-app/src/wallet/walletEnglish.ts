@@ -615,6 +615,16 @@ export const english: Record<string,string> = {
     'Check that the last 6 digits of the board ID match the board label, then press SW1 on the board and enter the PIN twice.',
   '보드 ID 끝자리':'Board ID ends in',
   '진행 중':'In progress',
+  '보드에서 SW1을 눌러 등록을 승인하세요.':'Press SW1 on the board to approve the registration.',
+  '보드에서 PIN을 정하세요':'Set the PIN on the board',
+  '처음 입력':'First entry',
+  '같은 PIN 한 번 더(확인)':'The same PIN once more (confirmation)',
+  '앱은 보드가 몇 번째 입력을 기다리는지 볼 수 없습니다. 보드가 두 번째 입력을 기다리면 같은 PIN을 다시 입력하세요.':
+    'The app cannot see which entry the board waits for. When the board waits for the second entry, enter the same PIN again.',
+  'PIN 입력 중':'Entering the PIN',
+  'LED 하나씩 차례로':'One LED at a time',
+  '시작할 때 두 번, 입력하는 동안 LED 하나씩 차례로(1→2→3→4, 0.3초씩), 누를 때마다 짧게, 다음 자리로 넘어갈 때 0.5초, SW2로 지우면 짧게 한 번 뒤 0.3초':
+    'Two blinks at the start, one LED at a time while entering (1→2→3→4, 0.3 s each), a short flash per press, 0.5 s when moving to the next digit, a short flash then 0.3 s when SW2 clears',
   '보드 라벨의 끝 6자리와 같은지 확인하세요. 다르면 보드에서 SW2를 눌러 거절하세요.':
     'Check that it matches the last 6 digits on the board label. If it does not, press SW2 on the board to refuse.',
   '기기 목록에서 보드를 선택하세요. 앱이 운영자가 발급한 보드인지 확인합니다.':'Choose your board. The app checks that the operator issued it.',

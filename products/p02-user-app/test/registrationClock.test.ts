@@ -17,8 +17,12 @@ const device = 'd1'.repeat(32), pin = 'd2'.repeat(32);
 const status = (state: number, generation: bigint, who: Uint8Array = new Uint8Array(32)) =>
   concat(Uint8Array.of(3, state, 2, 1, 0), bigToBytes(generation, 8), hexToBytes(device), who);
 
-/** A board that registers this phone; `clockResult` is its answer to CLOCK, or 'none' to end the session there. */
-function harness(clockResult: number, existingOwner = false) {
+/**
+ * A board that registers this phone; `clockResult` is its answer to CLOCK. It echoes the progress offer (0x76) unless
+ * `noProgress` (a board that ends the session on it), and tells the proof's SW1 with one APPROVAL_PROGRESS when it was
+ * offered.
+ */
+function harness(clockResult: number, existingOwner = false, options: {silentSw1?: boolean} = {}) {
   const epoch = new Uint8Array(16).fill(7);
   const board = new V2Link('management', 'board', epoch, owner, new V2Journal(16));
   const decoder = new V2StreamDecoder();
@@ -40,6 +44,12 @@ function harness(clockResult: number, existingOwner = false) {
         const {command, id, expires, payload} = message.request;
         seen.push({command, payload: payload.slice(), expires, at: now});
         let reply: Uint8Array;
+        if (payload[0] === 0x76 && command === 'manage') {
+          reply = payload;
+          for (const response of board.send({command: 'reply', id, expires, payload: reply})) replies.push(encodeV2StreamFrame(response));
+          board.enableApprovalProgress(bytesToBig(payload.subarray(1)));
+          return;
+        }
         if (command === 'clock') {
           reply = concat(Uint8Array.of(0x81, clockResult), bigToBytes(now - 480n, 8), bigToBytes(now - 470n, 8), bigToBytes(now + 3000n, 8), new Uint8Array(4));
         } else if (payload[0] === 3) {
@@ -48,6 +58,10 @@ function harness(clockResult: number, existingOwner = false) {
           challenge = concat(Uint8Array.of(1, payload[1]), hexToBytes(device), bigToBytes(active ? 1n : 0n, 8), owner, new Uint8Array(32).fill(11), id, bigToBytes(expires, 8));
           reply = challenge;
         } else {
+          // SW1 taken: the board says so once, with the generation the registration gives, before the PIN.
+          if (challenge[1] === 1 && !options.silentSw1)
+            for (const response of board.send({command: 'approval.progress', id, expires, payload: concat(Uint8Array.of(1), bigToBytes(1n, 8))}))
+              replies.push(encodeV2StreamFrame(response));
           reply = challenge[1] === 1 ? status(1, 1n, owner) : status(3, 2n);
           active = challenge[1] === 1;
         }
@@ -66,11 +80,11 @@ test('the registration sends the phone time between the board challenge and the 
     await session.connect('board-1');
     const final = await session.register(() => steps.push('confirm'), () => steps.push('clock'));
     expect(final).toMatchObject({state: 'active', generation: 1n});
-    expect(seen.map(entry => entry.command === 'clock' ? 'clock' : entry.payload[0])).toEqual([3, 1, 'clock', 2]);
+    expect(seen.map(entry => entry.command === 'clock' ? 'clock' : entry.payload[0])).toEqual([3, 0x76, 1, 'clock', 2]);
     expect(steps).toEqual(['clock', 'confirm']);
     expect(session.registrationClock).toBe(true);
     // CLOCK: op 0x81 and the phone's UNIX seconds (8, big-endian), expiring 90 s after that time.
-    const clock = seen[2];
+    const clock = seen[3];
     expect(clock.payload.length).toBe(9);
     expect(clock.payload[0]).toBe(0x81);
     const sent = bytesToBig(clock.payload.subarray(1));
@@ -87,7 +101,7 @@ test('any other answer to the time leaves the registration to complete, without 
       await session.connect('board-1');
       expect(await session.register(() => {})).toMatchObject({state: 'active', generation: 1n});
       expect(session.registrationClock).toBe(false);
-      expect(seen.map(entry => entry.command === 'clock' ? 'clock' : entry.payload[0])).toEqual([3, 1, 'clock', 2]);
+      expect(seen.map(entry => entry.command === 'clock' ? 'clock' : entry.payload[0])).toEqual([3, 0x76, 1, 'clock', 2]);
     } finally { session.close(); }
   }
 });
@@ -99,5 +113,37 @@ test('a revocation sends no time', async () => {
     await session.revoke(() => {});
     expect(seen.some(entry => entry.command === 'clock')).toBe(false);
     expect(session.registrationClock).toBeUndefined();
+  } finally { session.close(); }
+});
+
+test('before it begins, the registration offers progress with the generation it gives; the board then tells SW1 once', async () => {
+  const {session, seen} = harness(5);
+  const steps: string[] = [];
+  try {
+    await session.connect('board-1');
+    await session.register(() => steps.push('confirm'), () => steps.push('clock'), () => steps.push('pin'));
+    const offer = seen[1];
+    expect(offer.command).toBe('manage');
+    expect([...offer.payload]).toEqual([0x76, 0, 0, 0, 0, 0, 0, 0, 1]);
+    expect(steps).toEqual(['clock', 'confirm', 'pin']);
+  } finally { session.close(); }
+});
+
+test('a board that never tells SW1 still completes the registration, and no PIN step is announced', async () => {
+  const {session} = harness(5, false, {silentSw1: true});
+  const steps: string[] = [];
+  try {
+    await session.connect('board-1');
+    expect(await session.register(() => steps.push('confirm'), undefined, () => steps.push('pin'))).toMatchObject({state: 'active'});
+    expect(steps).toEqual(['confirm']);
+  } finally { session.close(); }
+});
+
+test('a revocation offers no progress', async () => {
+  const {session, seen} = harness(5, true);
+  try {
+    await session.connect('board-1');
+    await session.revoke(() => {});
+    expect(seen.some(entry => entry.payload[0] === 0x76)).toBe(false);
   } finally { session.close(); }
 });

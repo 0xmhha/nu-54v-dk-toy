@@ -68,6 +68,45 @@ test('the stand-in answers the document after the board status as the next messa
     status: readStatusOf(status(0, 0n)), now}).generation).toBe(1n);
 });
 
+test('the stand-in echoes the registration progress offer and tells the proof SW1 once, in line with the session', () => {
+  const epoch = new Uint8Array(16).fill(9), phone = new Uint8Array(32).fill(5), at = () => now;
+  const toBoard = new V2Link('management', 'owner', epoch, hexToBytes(boardSPKI), new V2Journal(16));
+  const board = new V2Link('management', 'board', epoch, phone, new V2Journal(16));
+  const sends = new SendStandIn(paymentToken({contract: '0x' + '3'.repeat(40), asset: '0x' + '2'.repeat(40)} as never));
+  sends.phone(Uint8Array.of(1));
+  const toPhone = (payload: Uint8Array, request: {id: Uint8Array; expires: bigint}) =>
+    sends.board(concat(...board.send({command: 'reply', id: request.id, expires: request.expires, payload}).map(frame => encodeV2StreamFrame(frame))));
+  const read = (bytes: Uint8Array) => {
+    const got: {command: string; payload: Uint8Array}[] = [];
+    new V2StreamDecoder().feed(bytes, frame => { const reply = toBoard.receive(frame, at()); if (reply) got.push({command: reply.request.command, payload: reply.request.payload}); });
+    return got;
+  };
+  const ask = (command: 'manage' | 'clock', payload: Uint8Array, n: number) => {
+    const out = sends.phone(concat(...toBoard.send({command, id: new Uint8Array(16).fill(n), expires: now + 8n, payload}).map(frame => encodeV2StreamFrame(frame))));
+    let request: {id: Uint8Array; expires: bigint} | undefined;
+    new V2StreamDecoder().feed(out.forward, frame => { const got = board.receive(frame, at()); if (got) request = got.request; });
+    return {out, request};
+  };
+  const asked = ask('manage', Uint8Array.of(3), 1);
+  expect(read(toPhone(status(0, 0n), asked.request!))).toHaveLength(1);
+  const offer = concat(Uint8Array.of(0x76), bigToBytes(1n, 8));
+  const offered = ask('manage', offer, 2);
+  expect(offered.out.forward).toHaveLength(0);
+  const [echo] = read(offered.out.answer!);
+  expect(echo.payload).toEqual(offer);
+  toBoard.acceptApprovalProgressOffer(echo.payload, 1n);
+  const begin = ask('manage', concat(Uint8Array.of(1, 1), phone), 3);
+  expect(read(toPhone(new Uint8Array(130).fill(1), begin.request!))).toHaveLength(1);
+  const clock = ask('clock', concat(Uint8Array.of(0x81), bigToBytes(now, 8)), 4);
+  expect(read(clock.out.answer!)[0].payload[1]).toBe(5);
+  const proof = ask('manage', concat(Uint8Array.of(2), new Uint8Array(295).fill(7)), 5);
+  expect(proof.request).toBeDefined();
+  const [progress] = read(sends.pinStarted()!);
+  expect(progress).toEqual({command: 'approval.progress', payload: concat(Uint8Array.of(1), bigToBytes(1n, 8))});
+  expect(sends.pinStarted()).toBeUndefined();
+  expect(read(toPhone(new Uint8Array(77).fill(3), proof.request!)).map(entry => entry.command)).toEqual(['reply']);
+});
+
 test('the stand-in answers the time sent during a registration, and the rest of the session lines up again', () => {
   const epoch = new Uint8Array(16).fill(8), phone = new Uint8Array(32).fill(5), at = () => now;
   const toBoard = new V2Link('management', 'owner', epoch, hexToBytes(boardSPKI), new V2Journal(16));

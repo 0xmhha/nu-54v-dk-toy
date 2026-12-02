@@ -12,6 +12,7 @@ const mockRegister = jest.fn(), mockBeginLost = jest.fn(), mockClock = jest.fn()
 let mockName = 'NU54V', mockClockAnswer: 'told' | 'none' = 'told';
 /** Where a session double waits for the test; by default it does not. */
 let mockHold: () => Promise<unknown> = async () => {};
+let mockPinStart = false, mockAfterConfirm: () => Promise<unknown> = async () => {};
 let mockConnectFails = false, mockRefuse = false, mockScanHold: () => Promise<unknown> = async () => {}, mockHeard = ['other-111111', 'board-222222'];
 const mockDevice = '34'.repeat(29) + 'a1b2c3', mockOwner = 'ab'.repeat(32), mockAuthority = '04' + '5a'.repeat(64);
 const mockEnrollment = {version: 2, device: mockDevice, boardSPKI: '24'.repeat(32), ca: 'Q0E=', certificateChain: ['MA==']};
@@ -47,7 +48,7 @@ jest.mock('../src/wallet/ownerSession.ts', () => ({OwnerSession: class {
   close() {}
   async identity() { return {fingerprint: mockOwner}; }
   async status() { return {state: 'new', device: mockDevice, owner: '00'.repeat(32), generation: 0n, root: 2, profile: 1, backedUp: false}; }
-  async register(confirm: () => void, onClock?: () => void) {
+  async register(confirm: () => void, onClock?: () => void, onPinStart?: () => void) {
     await mockRegister(this.mockProfile);
     if (mockRefuse) { this.registrationRefused = true; throw new Error('OWNER_DISCONNECTED'); }
     // The phone's time, sent in the registration session between the challenge and the proof.
@@ -56,6 +57,8 @@ jest.mock('../src/wallet/ownerSession.ts', () => ({OwnerSession: class {
     await mockHold();
     this.registrationClock = mockClockAnswer === 'told';
     confirm();
+    await mockAfterConfirm();
+    if (mockPinStart) { onPinStart?.(); await mockAfterConfirm(); }
     return {state: 'active', device: mockDevice, owner: mockOwner, generation: 1n, root: 2, profile: 1, backedUp: false};
   }
   async beginLostPhone() {
@@ -89,6 +92,8 @@ beforeEach(() => {
   mockHold = async () => {};
   mockRefuse = false;
   mockConnectFails = false;
+  mockPinStart = false;
+  mockAfterConfirm = async () => {};
   mockScanHold = async () => {};
   mockHeard = ['other-111111', 'board-222222'];
   mockName = 'NU54V';
@@ -418,4 +423,45 @@ test('the NU54 names: with an ID suffix, the fixed name, and none', () => {
   expect(boardName('NU54-HW-Wallet')).toBe('NU54 하드월렛');
   expect(boardName('')).toBe('하드월렛 보드');
   for (const name of ['NU54 E18F0A', 'NU54 e18f0', 'NU54  e18f0a', 'xNU54 e18f0a', 'NU54 e18f0a ']) expect(boardNameSuffix(name)).toBeUndefined();
+});
+
+test('the board telling SW1 switches the registration to the PIN guide; before it, the approval step stands', async () => {
+  const gates: (() => void)[] = [];
+  mockAfterConfirm = () => new Promise<void>(resolve => { gates.push(resolve); });
+  mockPinStart = true;
+  const panel = (tree: Renderer.ReactTestRenderer) => JSON.stringify(tree.root.findAll(node => node.props.testID === 'board-step-panel')
+    .flatMap(node => node.findAll(child => typeof child.props.children === 'string').map(child => child.props.children)));
+  let tree!: Renderer.ReactTestRenderer;
+  try {
+    await Renderer.act(async () => { tree = Renderer.create(app()); });
+    await tap(tree, '설치된 보드 연결');
+    await tap(tree, '하드월렛 기기 찾기');
+    await tap(tree, '기기 등록 시작', 0);
+    expect(screen(tree)).toContain('보드에서 SW1을 눌러 등록을 승인하세요.');
+    expect(panel(tree)).toContain('승인하려면 SW1, 거절하려면 SW2를 짧게 누르세요.');
+    expect(panel(tree)).not.toContain('보드에서 PIN을 정하세요');
+    await Renderer.act(async () => { gates.shift()!(); await new Promise(resolve => setTimeout(resolve, 0)); });
+    const guide = panel(tree);
+    for (const text of ['보드에서 PIN을 정하세요', '1. 처음 입력', '2. 같은 PIN 한 번 더(확인)', '20초', '90초', 'SW1', 'SW3', 'SW2',
+      '보드가 두 번째 입력을 기다리면 같은 PIN을 다시 입력하세요', 'LED 하나씩 차례로(1→2→3→4, 0.3초씩)'])
+      expect(guide).toContain(text);
+    expect(guide).not.toContain('승인하려면 SW1, 거절하려면 SW2를 짧게 누르세요.');
+    await Renderer.act(async () => { gates.shift()!(); });
+  } finally { await Renderer.act(async () => tree?.unmount()); }
+});
+
+test('a board that does not tell SW1 keeps the approval step until the registration ends', async () => {
+  const gates: (() => void)[] = [];
+  mockAfterConfirm = () => new Promise<void>(resolve => { gates.push(resolve); });
+  let tree!: Renderer.ReactTestRenderer;
+  try {
+    await Renderer.act(async () => { tree = Renderer.create(app()); });
+    await tap(tree, '설치된 보드 연결');
+    await tap(tree, '하드월렛 기기 찾기');
+    await tap(tree, '기기 등록 시작', 0);
+    expect(screen(tree)).not.toContain('보드에서 PIN을 정하세요');
+    expect(screen(tree)).toContain('승인하려면 SW1, 거절하려면 SW2를 짧게 누르세요.');
+    await Renderer.act(async () => { gates.shift()!(); });
+    expect(screen(tree)).not.toContain('보드에서 PIN을 정하세요');
+  } finally { await Renderer.act(async () => tree?.unmount()); }
 });

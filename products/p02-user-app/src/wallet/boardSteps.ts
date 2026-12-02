@@ -9,7 +9,9 @@ export type BoardStepId = 'window' | 'display' | 'approve' | 'pin' | 'recovery' 
 export type BoardFlowId = 'register' | 'sign' | 'order' | 'address' | 'return' | 'send' | 'reset' | 'replace' | 'backup' | 'install' | 'update' | 'locate' | 'erase' | 'account';
 
 export type BoardStep = {label: string; do: string; buttons: [BoardButton, string][]; led?: string; app: string; pending?: string};
-export type BoardWait = {flow: BoardFlowId; step: BoardStepId; /** Replaces the step's own note. */ note?: string};
+export type BoardWait = {flow: BoardFlowId; step: BoardStepId; /** Replaces the step's own note. */ note?: string;
+  /** Replaces "지금 할 일" above the step. */ title?: string;
+  /** Parts of the step in their order, listed under its buttons. */ substeps?: string[]};
 
 export const boardSteps: Record<BoardStepId, BoardStep> = {
   window: {label: '연결 창 열기', do: '보드의 SW4를 1초 이상 길게 누르세요.',
@@ -22,7 +24,7 @@ export const boardSteps: Record<BoardStepId, BoardStep> = {
     app: '길게 누르면 승인으로 처리되지 않습니다. 내용 대조가 필요한 요청은 독립 표시 장치에서 먼저 대조합니다.'},
   pin: {label: '보드 PIN 입력', do: '보드 버튼으로 4자리 PIN을 입력하세요. 버튼을 누르지 않고 20초가 지나거나 시작한 뒤 90초가 지나면 입력이 끝납니다. 처음 등록할 때는 같은 PIN을 한 번 더 입력해 확인합니다.',
     buttons: [['SW1', '짧게 · 현재 자리 숫자 올림'], ['SW3', '짧게 · 다음 자리'], ['SW2', '짧게 · 모두 지우기']],
-    led: '시작할 때 두 번, 누를 때마다 짧게, 다음 자리로 넘어갈 때 0.5초, SW2로 지우면 짧게 한 번 뒤 0.3초',
+    led: '시작할 때 두 번, 입력하는 동안 LED 하나씩 차례로(1→2→3→4, 0.3초씩), 누를 때마다 짧게, 다음 자리로 넘어갈 때 0.5초, SW2로 지우면 짧게 한 번 뒤 0.3초',
     app: 'PIN은 보드에서만 입력하며 숫자와 입력 위치는 휴대전화로 전송되지 않습니다. 앱은 PIN 단계라는 것과 버튼 사용법만 안내합니다.'},
   recovery: {label: '복구 창 열기', do: '원래 보드의 SW3을 1초 이상 길게 누르세요.',
     buttons: [['SW3', '1초 이상 길게 · 복구 창']], app: '복구 창이 열린 뒤 앱에서 같은 보드에 다시 연결합니다.'},

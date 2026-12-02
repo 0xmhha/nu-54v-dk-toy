@@ -3,12 +3,14 @@
 // The board's enrollment document (0x86) is answered here too (boardDocument.ts), and so is the phone's time sent
 // during a registration (CLOCK between the registration's begin and its proof, firmware 0f37830f): the board process
 // of this branch does not hold it, so the answer is `button` (5), "applied when the registration completes", and the
-// sequence numbers of the rest of that session are moved by the one message the board process never saw.
+// sequence numbers of the rest of that session are moved by the one message the board process never saw. Likewise the
+// registration's progress offer (0x76 before its begin) is echoed here, and the SW1 of its proof is told to the phone
+// with one APPROVAL_PROGRESS (firmware 0b83272b).
 // The real firmware core answers everything else. Remove this when the firmware signs sends.
 import {boardDocument} from './boardDocument';
 import {bytesToBig, bytesToHex, concat, encodeV2StreamFrame, fromBoard, recoverSigner, type PaymentToken, V2StreamDecoder, walletReturnDigestFor} from '@nu54/protocol';
 
-const clockCommand = 8, clockOperation = 0x81;
+const clockCommand = 8, clockOperation = 0x81, manageCommand = 1, progressCommand = 6, progressOffer = 0x76;
 const statusOperation = 0x7f, sendOperation = 0x80, documentOperation = 0x86, ownerStatusOperation = 3, replyCommand = 5, frameHead = 22, bodyHead = 25, chunk = 192;
 type Transfer = {token: string; to: string; amount: bigint; validBefore: bigint; nonce: string};
 type Frame = {epoch: Uint8Array; sequence: number; head: Uint8Array; payload: Uint8Array};
@@ -56,8 +58,12 @@ export class SendStandIn {
   private ownerStatus?: Uint8Array;
   /** A registration began in this session (op 1, operation 1) and its proof has not come yet. */
   private registering = false;
-  /** Messages answered here that the board process never saw, in each direction. */
+  /** Messages of the phone that the board process never saw (answered here), and messages the phone got from here. */
   private offset = 0;
+  private toPhone = 0;
+  /** The generation a registration's progress offer named, and the head of its proof while it waits for SW1. */
+  private offered?: bigint;
+  private proof?: {epoch: Uint8Array; head: Uint8Array};
 
   reset() {
     this.fromPhone = new V2StreamDecoder();
@@ -67,7 +73,21 @@ export class SendStandIn {
     this.waiting = undefined;
     this.ownerStatus = undefined;
     this.registering = false;
-    this.offset = 0;
+    this.offset = this.toPhone = 0;
+    this.offered = this.proof = undefined;
+  }
+
+  /** SW1 of a registration's proof whose progress was offered: the one APPROVAL_PROGRESS [1, generation], or nothing. */
+  pinStarted(): Uint8Array | undefined {
+    const proof = this.proof, generation = this.offered;
+    this.proof = undefined;
+    if (!proof || generation === undefined) return undefined;
+    const payload = new Uint8Array(9);
+    payload[0] = 1;
+    new DataView(payload.buffer).setBigUint64(1, generation);
+    const sent = message(proof.epoch, this.replies + this.toPhone, concat(Uint8Array.of(progressCommand), proof.head.subarray(1), payload));
+    this.toPhone++;
+    return sent;
   }
   forget() { this.spent = 0n; }
 
@@ -90,10 +110,24 @@ export class SendStandIn {
         view.setBigUint64(2, now);
         view.setBigUint64(10, now);
         view.setBigUint64(18, now + 3000n);
-        answer = message(found.epoch, this.replies + this.offset, concat(Uint8Array.of(replyCommand), found.head.subarray(1), reply));
+        answer = message(found.epoch, this.replies + this.toPhone, concat(Uint8Array.of(replyCommand), found.head.subarray(1), reply));
         this.offset++;
+        this.toPhone++;
         return;
       }
+      // A registration's progress offer, on a board without an owner: echoed here.
+      if (found && found.head[0] === manageCommand && found.payload.length === 9 && found.payload[0] === progressOffer &&
+          this.ownerStatus && [0, 3, 4].includes(this.ownerStatus[1])) {
+        this.offered = new DataView(found.payload.buffer, found.payload.byteOffset).getBigUint64(1);
+        answer = message(found.epoch, this.replies + this.toPhone, concat(Uint8Array.of(replyCommand), found.head.subarray(1), found.payload));
+        this.offset++;
+        this.toPhone++;
+        return;
+      }
+      // The proof is longer than one frame: its head is in the first one.
+      if (frame[20] === 0 && frame.length > frameHead + bodyHead && frame[frameHead] === manageCommand && frame[frameHead + bodyHead] === 2 &&
+          this.registering && this.offered !== undefined)
+        this.proof = {epoch: frame.slice(0, 16), head: frame.slice(frameHead, frameHead + bodyHead)};
       if (found?.head[0] !== clockCommand && found?.payload[0] === 1 && found.payload.length === 34) this.registering = found.payload[1] === 1;
       if (found?.payload[0] === 2) this.registering = false;
       if (found && this.asked === documentOperation && found.payload.length === 1 && this.ownerStatus) {
@@ -119,7 +153,7 @@ export class SendStandIn {
     const out: Uint8Array[] = [];
     this.fromBoard.feed(bytes, frame => {
       this.replies++;
-      frame = renumber(frame, this.offset);
+      frame = renumber(frame, this.toPhone);
       const found = whole(frame);
       if (found && found.head[0] === replyCommand && this.asked === ownerStatusOperation && found.payload.length === 77) this.ownerStatus = found.payload.slice();
       if (!found || !this.able || found.head[0] !== replyCommand || this.asked !== statusOperation || found.payload.length !== 71) { out.push(encodeV2StreamFrame(frame)); return; }
