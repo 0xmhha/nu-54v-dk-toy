@@ -228,7 +228,9 @@ BUILD_ASSERT(sizeof(owner_name) + 2 + 4 + sizeof(owner_state) + 2 <= 31, "the ow
 static void owner_scan_response(void)
 {
 	uint8_t device[32];
-	size_t length = device_pilot_device_id(device) ? 0 : nu54_adv_owner_name(device, owner_name);
+	/* Only the pilot TLS build has a board identity to name; the others keep the common name. */
+	size_t length = !IS_ENABLED(CONFIG_NU54_PILOT_TLS) || device_pilot_device_id(device) ? 0 :
+			nu54_adv_owner_name(device, owner_name);
 	if (!length) {
 		length = sizeof(CONFIG_BT_DEVICE_NAME) - 1;
 		memcpy(owner_name, CONFIG_BT_DEVICE_NAME, length);
