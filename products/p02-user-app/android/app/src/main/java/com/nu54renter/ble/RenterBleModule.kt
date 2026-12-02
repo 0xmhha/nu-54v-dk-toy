@@ -19,6 +19,7 @@ import android.content.IntentFilter
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
+import android.os.SystemClock
 import android.os.ParcelUuid
 import android.util.Base64
 import androidx.core.content.ContextCompat
@@ -140,12 +141,15 @@ class RenterBleModule(private val context: ReactApplicationContext) : NativeRent
   private var pairingScan = true
   private val main = Handler(Looper.getMainLooper())
   private val stopLater = Runnable { stopScanning() }
+  /** When the list scan last heard each address (elapsed realtime, ms): an address heard just now is still on air. */
+  private val heard = java.util.concurrent.ConcurrentHashMap<String, Long>()
 
   private val scanCallback = object : ScanCallback() {
     override fun onScanResult(type: Int, result: ScanResult) {
       val record = result.scanRecord ?: return
       // Pairing mode only: the device sets LE Limited Discoverable there and not in payment mode.
       if (pairingScan && (record.advertiseFlags < 0 || record.advertiseFlags and 0x01 == 0)) return
+      heard[result.device.address] = SystemClock.elapsedRealtime()
       val json = JSONObject()
         .put("address", result.device.address)
         .put("name", record.deviceName ?: result.device.name ?: "")
@@ -220,7 +224,14 @@ class RenterBleModule(private val context: ReactApplicationContext) : NativeRent
   // by the time the user taps (GATT 133). Scan the owner service again for up to FRESH_MS and connect to
   // the address on air now: the listed one if it is still advertising, otherwise the strongest advertiser
   // of the service. Which board answered is settled afterwards by TLS and its grant, not by the address.
+  // Android throttles scanning (five starts in 30 s, then silent empty results), so an address the list scan
+  // heard within FRESH_MS is connected to at once without another scan.
   override fun connectOwner(address: String, service: String, rx: String, tx: String, promise: Promise) {
+    val last = heard[address]
+    if (last != null && SystemClock.elapsedRealtime() - last <= FRESH_MS) {
+      stopScanning()
+      return openGatt(address, service, rx, tx, false, promise)
+    }
     val scanner = manager.adapter?.bluetoothLeScanner
       ?: return openGatt(address, service, rx, tx, false, promise)
     stopScanning()
