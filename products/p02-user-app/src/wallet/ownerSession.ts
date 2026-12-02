@@ -149,6 +149,8 @@ export class OwnerSession {
   private handle?: string;
   /** The TLS peer of a session that was not pinned (discover): what the board's document must name. */
   private seen?: {leaf: Uint8Array; fingerprint: string};
+  /** Told when a link of `discover` reached Bluetooth and its TLS starts. */
+  private linked?: () => void;
 
   /**
    * A session with a board the phone does not know yet (board-held-enrollment.md 3.2 and 6): its TLS is not pinned
@@ -172,13 +174,17 @@ export class OwnerSession {
    * signed grant (readBoardDocument). Gives what the phone keeps of that board and the board's status. A board with
    * another phone as its owner is refused before its document is asked for, unless `replacing` (a lost phone).
    */
-  async discover(handle: string, authorities: readonly string[], replacing = false): Promise<{enrollment: Enrollment; status: OwnerStatus}> {
+  async discover(handle: string, authorities: readonly string[], replacing = false,
+    progress?: (step: 'secure' | 'status' | 'document') => void): Promise<{enrollment: Enrollment; status: OwnerStatus}> {
     if (!this.discovering) throw new Error('OWNER_SESSION_STATE');
+    this.linked = () => progress?.('secure');
     await this.connect(handle);
+    progress?.('status');
     const seen = this.seen;
     if (!seen) throw new Error('OWNER_TLS_PIN');
     const status = readStatusOf((await this.invoke(Uint8Array.of(3), ownerTtl, 10)).reply.payload);
     if (!replacing && status.state === 'active' && status.owner !== (await this.identity()).fingerprint) throw new Error('OWNER_ALREADY_BOUND');
+    progress?.('document');
     const {reply} = await this.invoke(Uint8Array.of(boardDocumentOperation), briefTtl, 10);
     const document = readBoardDocument(reply.payload, {authorities, peer: seen, status, now: time()});
     return {enrollment: enrollmentFromDocument(document, status, this.profile.certificateChain[0]), status};
@@ -395,6 +401,7 @@ export class OwnerSession {
       this.mtu = Math.min(mtu - 3, 244);
       this.stage = 'bluetooth';
       if (this.reached === 'none') this.reached = 'bluetooth';
+      this.linked?.();
       this.opened = Date.now();
       this.listeners = [
         this.ble.onFragment(chunk => this.schedule(async () => this.accept(await this.native.feedTls(chunk)))),

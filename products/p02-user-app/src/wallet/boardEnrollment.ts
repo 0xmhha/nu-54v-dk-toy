@@ -22,6 +22,46 @@ export function enrollmentAuthorities(bound: readonly string[] | undefined = app
 /** The last six hex digits of the board's ID, which the board's label shows (board-held-enrollment.md 11, decision 2). */
 export const boardIdSuffix = (device: string) => device.slice(-6);
 
+/**
+ * Where the search, the check of a board and, after its registration, the setting of its clock stand: one line on the
+ * W04 and W06 screens, so the owner sees which step a board is at and at which step it failed.
+ */
+export type BoardCheckStep = 'scanning' | 'scanned' | 'connecting' | 'secure' | 'status' | 'document' | 'checked' |
+  'clock' | 'clock-button' | 'clock-done' | 'clock-skipped';
+export type BoardCheckState = {stage: BoardCheckStep; count?: number; device?: string} | {stage: 'failed'; at: BoardCheckStep; reason: string};
+
+const stepNames: Record<BoardCheckStep, string> = {
+  scanning: '검색', scanned: '검색', connecting: '연결', secure: '보안 연결', status: '상태 요청', document: '등록서 요청',
+  checked: '보드 확인', clock: '시각 맞추기', 'clock-button': '시각 맞추기', 'clock-done': '시각 맞추기', 'clock-skipped': '시각 맞추기',
+};
+
+export function boardCheckLine(state: BoardCheckState): string {
+  switch (state.stage) {
+    case 'scanning': return `검색 중 · 후보 ${state.count ?? 0}개`;
+    case 'scanned': return `검색 끝 · 후보 ${state.count ?? 0}개`;
+    case 'connecting': return '연결 중';
+    case 'secure': return '연결됨 · 보안 연결 중';
+    case 'status': case 'document': return '보드 확인 중';
+    case 'checked': return `보드 확인됨 · ID 끝 6자리 ${boardIdSuffix(state.device ?? '')}`;
+    case 'clock': return '보드 시각 맞추는 중';
+    case 'clock-button': return '보드에서 SW1을 눌러 시각을 맞추세요';
+    case 'clock-done': return '보드 시각을 맞췄습니다';
+    case 'clock-skipped': return '보드 시각은 맞추지 않았습니다. 휴대전화 시각을 확인하지 못했습니다.';
+    case 'failed': return `실패 · ${stepNames[state.at]}: ${state.reason}`;
+  }
+}
+
+/** Why a step failed, naming the request a silent board did not answer. */
+export function boardCheckReason(at: BoardCheckStep, error: unknown): string {
+  const reason = error instanceof Error ? error.message : '';
+  if (reason === 'OWNER_DISCONNECTED' || reason === 'BOARD_TAKEN') {
+    if (at === 'status' || at === 'document') return `보드가 응답하지 않음(${stepNames[at]})`;
+    if (at === 'connecting') return '블루투스 연결이 끝나지 않음';
+    if (at === 'secure') return '보안 연결이 끝나지 않음';
+  }
+  return boardCheckFailure(error);
+}
+
 /** What the owner is told when a board was not taken, by the check that refused it (board-held-enrollment.md 6). */
 export function boardCheckFailure(error: unknown): string {
   const reason = error instanceof Error ? error.message : '';

@@ -78,7 +78,10 @@ test('an unpinned session reads the status and the document, and gives the board
   const {ble, native, asked, started} = harness();
   const session = await OwnerSession.discovery(ble, native);
   try {
-    const {enrollment, status} = await session.discover('board-1', [authority]);
+    const steps: string[] = [];
+    const {enrollment, status} = await session.discover('board-1', [authority], false, step => steps.push(step));
+    // The owner sees each step: Bluetooth up and TLS starting, then the status and the document asked for.
+    expect(steps).toEqual(['secure', 'status', 'document']);
     // No CA and no pin; the phone presents the certificate it signed itself.
     expect(started).toEqual([['', [certificate()], '']]);
     expect(asked).toEqual([3, 0x86]);

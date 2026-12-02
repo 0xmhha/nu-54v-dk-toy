@@ -55,7 +55,8 @@ import {useScreenProtection} from '../ui/screenProtection.ts';
 import {color, font} from '../ui/theme.ts';
 import type {BoardWait} from './boardSteps.ts';
 import {importEnrollment, OWNER_GATT, type CommissioningPins, type Enrollment, type OwnerStatus, type SpendingStatus} from './ownerWire.ts';
-import {boardCheckFailure, boardIdSuffix, enrollmentAuthorities} from './boardEnrollment.ts';
+import {boardCheckFailure, boardCheckLine, boardCheckReason, boardIdSuffix, enrollmentAuthorities, type BoardCheckState, type BoardCheckStep} from './boardEnrollment.ts';
+import {boardClockSaid, watchBoardClock} from './boardClock.ts';
 
 // The cloud wallet stays out of the menus in this release; its screens and code remain.
 const showCloudWallet: boolean = false;
@@ -328,6 +329,8 @@ export function WalletHome({rental, orders, permission, honorExistingRental, onP
   const [publicKey, setPublicKey] = useState('');
   const [retiring, setRetiring] = useState(false);
   const [found, setFound] = useState<{address: string; name: string}[]>([]);
+  /** Where the search, the check and the clock of a board stand (W04, W06). */
+  const [check, setCheck] = useState<BoardCheckState>();
   const [trustDoc, setTrustDoc] = useState('');
   const [pins, setPins] = useState(['','','']);
   const [backup, setBackup] = useState<{requestId:string; expires:string}>();
@@ -497,11 +500,20 @@ export function WalletHome({rental, orders, permission, honorExistingRental, onP
       setOwnerPermissionDenied(false);
       if(readOnly && (!stored.verified || profile?.device!==stored.verified.boardFingerprint)) throw new Error('PROFILE_REQUIRED');
       setFound([]);
+      // A board the phone does not know yet advertises the owner service from a private address it changes every few
+      // seconds: one board, many addresses. It is listed once, under the address heard last; the connection rescans
+      // for the address on air (RenterBleModule connectOwner) and the board's signed document says which board it is.
+      const merged = recoveryOrigin ? !recoveryBoard : !profile;
+      const heard = new Set<string>();
+      setCheck({stage:'scanning',count:0});
       const listener = Ble.onScan(value => {
         try {
           const item = JSON.parse(value);
           if (typeof item.address !== 'string' || item.address.length > 64 || typeof item.name !== 'string') return;
-          setFound(previous => previous.some(entry => entry.address === item.address) ? previous : [...previous, item]);
+          heard.add(merged ? OWNER_GATT.service : item.address);
+          setCheck({stage:'scanning',count:heard.size});
+          if (merged) setFound([{address:item.address,name:item.name || '하드월렛 보드'}]);
+          else setFound(previous => previous.some(entry => entry.address === item.address) ? previous : [...previous, item]);
         } catch {
           // Raw BLE advertisements cannot alter the wallet state.
         }
@@ -512,6 +524,7 @@ export function WalletHome({rental, orders, permission, honorExistingRental, onP
         listener.remove();
       }
       setOwnerScanComplete(true);
+      setCheck({stage:'scanned',count:heard.size});
       setMessage(profile ? '기기 목록에서 선택하세요. 앱이 등록서에 지정된 기기인지 확인합니다.'
         : '기기 목록에서 보드를 선택하세요. 앱이 운영자가 발급한 보드인지 확인합니다.');
     }, '블루투스 권한을 확인하고 다시 검색하세요.');
@@ -526,17 +539,23 @@ export function WalletHome({rental, orders, permission, honorExistingRental, onP
    */
   async function checkBoard(handle: string, scoped: boolean): Promise<Enrollment> {
     if (!native || !currentStorage.current) throw new Error('PROFILE_REQUIRED');
-    const session = await OwnerSession.discovery(Ble, native);
-    connection.current = session;
+    let at: BoardCheckStep = 'connecting';
+    const step = (next: BoardCheckStep) => { at = next; setCheck({stage:next}); };
+    step('connecting');
+    let session: OwnerSession | undefined;
     try {
+      session = await OwnerSession.discovery(Ble, native);
+      connection.current = session;
       let found;
       try {
-        found = await session.discover(handle, enrollmentAuthorities(), scoped);
+        found = await session.discover(handle, enrollmentAuthorities(), scoped, step);
       } catch (error) {
         if (!session.permitRefused) throw error;
         setPermitNeeded(true);
         throw new Error('BOARD_PERMIT');
       }
+      at = 'checked';
+      setCheck({stage:'checked',device:found.enrollment.device});
       const {enrollment} = found;
       const head = currentStorage.current;
       if (!scoped && fromInstall && (head.installation?.state !== 'consumed' || enrollment.device !== head.installation.claim.device))
@@ -553,9 +572,37 @@ export function WalletHome({rental, orders, permission, honorExistingRental, onP
       }
       return enrollment;
     } catch (error) {
-      if (connection.current === session) connection.current = undefined;
-      session.close();
+      setCheck({stage:'failed',at,reason:boardCheckReason(at,error)});
+      if (session) {
+        if (connection.current === session) connection.current = undefined;
+        session.close();
+      }
       throw error;
+    }
+  }
+
+  /**
+   * The new owner tells the board the time, with the owner's clock path of every spending session (ownerSession.ts
+   * connect): a board that was off has a clock behind. It may ask for SW1. It moves nothing and decides nothing about
+   * the registration, which stands whatever comes of it.
+   */
+  async function setBoardClock(handle: string, board: Enrollment) {
+    if (!native) return;
+    setCheck({stage:'clock'});
+    const stop = watchBoardClock(() => { if (boardClockSaid('wallet')?.notice === 'button') setCheck({stage:'clock-button'}); });
+    const session = new OwnerSession(Ble, native, board, true, walletClock);
+    connection.current = session;
+    try {
+      await session.connect(handle);
+      setCheck({stage:session.timeTold ? 'clock-done' : 'clock-skipped'});
+    } catch (error) {
+      setCheck({stage:'failed',at:'clock',reason:boardCheckReason('clock',error)});
+    } finally {
+      stop();
+      if (connection.current === session) {
+        connection.current = undefined;
+        session.close();
+      }
     }
   }
 
@@ -652,8 +699,10 @@ export function WalletHome({rental, orders, permission, honorExistingRental, onP
       setSpending(undefined);
       connection.current?.close();
       checking = !profile;
+      const checked = !profile;
       const board = profile ?? await checkBoard(handle, false);
       checking = false;
+      let registered = false;
       const session = new OwnerSession(Ble, native, board);
       connection.current = session;
       try {
@@ -712,6 +761,7 @@ export function WalletHome({rental, orders, permission, honorExistingRental, onP
           setMessage('기기가 이 휴대전화의 관리 권한을 철회했습니다. 자산 키는 기기에 보존됩니다.');
           return;
         }
+        registered = action === 'register' && confirmed.state === 'active';
         setMessage(forgotten ? '보드가 다시 등록되어 이전 보드 정보를 지웠습니다. 서명 시험을 다시 하세요.' : confirmed.state === 'active'
           ? '이 휴대전화의 소유자 등록을 기기에서 확인했습니다.'
           : '기기 상태를 확인했습니다. 새 기기라면 등록을 시작할 수 있습니다.');
@@ -722,6 +772,8 @@ export function WalletHome({rental, orders, permission, honorExistingRental, onP
           connection.current = undefined;
         }
       }
+      // A board registered through its own document: its new owner now tells it the time.
+      if (registered && checked) await setBoardClock(handle, board);
     }, error => checking ? boardCheckFailure(error)
       : error instanceof Error && error.message === 'BOARD_PERMIT' ? boardFailure(error) : '기기 확인 결과를 받지 못했습니다. 다시 연결해 등록 상태를 확인하세요.');
   }
@@ -1779,6 +1831,8 @@ export function WalletHome({rental, orders, permission, honorExistingRental, onP
         if (stored) work(async () => { await save({...stored, language: next}); setLanguage(next); }, '언어 설정을 저장할 수 없습니다.');
       }} /></View>}
       {!!message && <Text style={styles.body} accessibilityLiveRegion="polite">{t(message)}</Text>}
+      {check && (isOwner || screen === 'replace-phone' || screen === 'recovery') &&
+        <Text style={styles.body} testID="board-check-status" accessibilityLiveRegion="polite">{boardCheckLine(check)}</Text>}
       {boardWait && <BoardStepPanel wait={boardWait} t={t} />}
       {/* The board has no screen: its label carries the last six digits of its ID (board-held-enrollment.md 11). */}
       {isOwner && profile && !stored?.verified && <Text style={styles.body} testID="board-id-suffix">
