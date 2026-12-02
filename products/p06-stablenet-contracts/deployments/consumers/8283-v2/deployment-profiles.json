@@ -1,0 +1,44 @@
+[
+  {
+    "streamId": "6273dba7-16c0-52b3-8acc-33100f160262",
+    "generationId": "790361d9-239f-50aa-ba81-3c702938e68e",
+    "version": 3,
+    "chainId": 8283,
+    "contract": "0x19470d31730d4e37026b83a699b668abec435acc",
+    "asset": "0x31a89de62bcd75b32f8294c71afb657eb574c35d",
+    "assetDecimals": 6,
+    "abiSha256": "59373002ebf06dcdaa3ab586f32b818d6025cd9d026871ec476824769b2f144b",
+    "manifestSha256": "9bfebfff73d161d85966a1b91f4a6b9d2f3468692822f77065e11936a941d2ae",
+    "codeHash": "0xf5f6c542518a9fd483bf19c2c08f149cf355f340b5ef1a45584380d239730fad",
+    "startHeight": 26466644,
+    "startHash": "0x4eedda7ca2dce5eafe2e6021313c8823c662ee238b2f70d33797481fe030cf21"
+  },
+  {
+    "streamId": "7108fc2b-406e-50f0-84d7-4a670be29d43",
+    "generationId": "c01fef06-2710-5083-b913-a756e433398c",
+    "version": 3,
+    "chainId": 8283,
+    "contract": "0x7f331e90121513ec0246331509bdc58a15668997",
+    "asset": "0x6cc9a40694b62d37708c498f4f767f13807765ea",
+    "assetDecimals": 2,
+    "abiSha256": "59373002ebf06dcdaa3ab586f32b818d6025cd9d026871ec476824769b2f144b",
+    "manifestSha256": "a267df56cf9fc866eaf278b78537f2c49c0f6db444a7c12625f0a630eb2065bc",
+    "codeHash": "0xff8885fbced92b8e12762ad7c1de49fd89d46ccaa196b9156f4610d80bb9e61e",
+    "startHeight": 26466649,
+    "startHash": "0x2de0b46f084e35e36a333d28bfb36f7cb754ff785027f072fd11b2e325339212"
+  },
+  {
+    "streamId": "bf18e788-906b-59dc-a4d8-8f8f63d76551",
+    "generationId": "e95fec15-3d70-5290-ae1f-d71919e62b29",
+    "version": 2,
+    "chainId": 8283,
+    "contract": "0xdcd7f913463070d5fc468f29b19c514cfc0f16d1",
+    "asset": "0x31a89de62bcd75b32f8294c71afb657eb574c35d",
+    "assetDecimals": 6,
+    "abiSha256": "c1d469235afb4c231347d070e3c501b5d9cd5a5193477cf69d623a2f0dbe4dca",
+    "manifestSha256": "898149d86401ed122b217132bd30b16095d92e539204297fa59787e26cf6971a",
+    "codeHash": "0xb34c759a75a6c1d5b30e3bc90df645c426d88502b2d90c9b3c986a23cfab3c56",
+    "startHeight": 26466610,
+    "startHash": "0x52a6561800dea7be34749d262f58fae433ea4d48ad1d4ee2f1167e01873e67af"
+  }
+]

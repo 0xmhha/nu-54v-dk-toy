@@ -1,0 +1,25 @@
+{
+  "testOnly": "TEST ONLY. The accounts below are the shared StableNet test holder and peer (deployments/8283-v2.json roles test-holder-stablenet and test-peer-stablenet). They stand in for a store's quote signer, beneficiary and refund signer so the consumer settings can be generated and checked against the chain. A real store replaces every value, including the branch IDs and merchant IDs.",
+  "branches": {
+    "7e570000-0000-4000-8000-000000000001": {
+      "contract": "SettlementV2",
+      "merchantId": "7e57000000000000000000000000000000000000000000000000000000000001",
+      "signer": "0xF62B0bF2c5e411456b4cc5bAEEad2B337D597Aa7",
+      "beneficiary": "0xDD6FF7beF8e96896f7a64E7eC4375B4aAE9Bdcd4",
+      "refundSigner": "0xF62B0bF2c5e411456b4cc5bAEEad2B337D597Aa7",
+      "refundKeyVersion": 1
+    },
+    "7e570000-0000-4000-8000-000000000002": {
+      "contract": "OrderEscrow tUSDC",
+      "merchantId": "7e57000000000000000000000000000000000000000000000000000000000002",
+      "signer": "0xF62B0bF2c5e411456b4cc5bAEEad2B337D597Aa7",
+      "beneficiary": "0xDD6FF7beF8e96896f7a64E7eC4375B4aAE9Bdcd4"
+    },
+    "7e570000-0000-4000-8000-000000000003": {
+      "contract": "OrderEscrow tKRW",
+      "merchantId": "7e57000000000000000000000000000000000000000000000000000000000003",
+      "signer": "0xF62B0bF2c5e411456b4cc5bAEEad2B337D597Aa7",
+      "beneficiary": "0xDD6FF7beF8e96896f7a64E7eC4375B4aAE9Bdcd4"
+    }
+  }
+}

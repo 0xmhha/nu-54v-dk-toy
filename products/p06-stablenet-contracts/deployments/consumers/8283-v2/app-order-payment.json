@@ -1,0 +1,20 @@
+{
+  "OrderEscrow tUSDC": {
+    "chain": 8283,
+    "contract": "0x19470d31730d4e37026b83a699b668abec435acc",
+    "asset": "0x31a89de62bcd75b32f8294c71afb657eb574c35d",
+    "rpc": "https://api.test.stablenet.network/"
+  },
+  "OrderEscrow tKRW": {
+    "chain": 8283,
+    "contract": "0x7f331e90121513ec0246331509bdc58a15668997",
+    "asset": "0x6cc9a40694b62d37708c498f4f767f13807765ea",
+    "token": {
+      "name": "NU54 Test KRW",
+      "symbol": "tKRW",
+      "label": "tKRW",
+      "decimals": 2
+    },
+    "rpc": "https://api.test.stablenet.network/"
+  }
+}

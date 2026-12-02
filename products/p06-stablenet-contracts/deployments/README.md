@@ -6,6 +6,26 @@
 
 충전 계약을 배포하면 `script/DeployCharge.s.sol`의 입금 단계가 입금 계약에서 다시 읽은 값을 `charge-deposit.json`에 쓰고, StableNet의 풀 단계가 그 파일을 읽는다([배포 스크립트](../script/README.md)).
 
+## 쓰는 쪽 설정 (`consumers/`)
+
+indexer(P07), 매장 서버(P05), 폰 앱(P02)이 읽는 설정은 배포 기록에서 만든다. `scripts/testnet_consumer_config.py`가 기록의 주소와, 체인에서 읽은 값(런타임 코드 해시, 배포 블록 해시, 결제 계약의 자산, 토큰 이름·심볼·decimals)으로 `consumers/<기록 이름>/`에 파일을 쓴다. 체인은 `eth_chainId`, `eth_getBlockByNumber`, `eth_getCode`, `eth_call`로 읽기만 하고 거래는 보내지 않는다. 같은 기록과 체인에서는 같은 바이트가 나온다.
+
+| 파일 | 쓰는 곳 |
+|---|---|
+| `deployment-profiles.json` | P07 `P07_CHAINVIEW_PROFILES`, P05 `P05_SETTLEMENT_DEPLOYMENT_PROFILES`(서명 파일과 함께) |
+| `network-list.json` | 서명 전 망 목록. `opsctl network-list sign --in`으로 서명해 `P05_NETWORK_LIST_FILE`에 둔다 |
+| `app-order-payment.json` | P02 `approvedOrderPayment` 후보(OrderEscrow마다 하나). 고르는 것은 릴리스 담당이다 |
+
+가맹점 값(지점 ID, merchantId, 견적 서명자, 수령 주소, 환불 서명자)이 필요한 `P05_SETTLEMENT_TARGETS`와 `P05_COMMERCE_PROFILES`는 `--merchants <파일> --merchant-out <폴더>`로 이 폴더 밖에 쓴다. `scripts/testnet_consumer_merchants.TEST-ONLY.json`은 시험 계정(holder·peer)을 넣은 예시이며 실제 매장 설정이 아니다.
+
+```bash
+python3 -B scripts/testnet_consumer_config.py            # 8283-v2.json → consumers/8283-v2/
+python3 -B scripts/testnet_consumer_config.py --check    # 커밋한 파일이 새로 만든 결과와 같은지
+make testnet-consumer-smoke SKIP_PINNED=1                # 읽기 전용 확인(P05 시작 검사, P07 프로필·로그·영수증)
+```
+
+P07 `chainview`는 지금 공개 RPC에서 시작하지 못한다(블록 해시 규칙 차이와 배포 블록 상태 없음, [P07 안내](../../p07-indexer/README.md#stablenet-시험망-v2-계약-2026-12-02)). 다시 배포했을 때 쓰는 쪽 주소를 바꾸는 절차는 [계약 주소 교체 계획](../../../docs/content/commercial/architecture/contract-address-rollover.md)에 있다.
+
 ## StableNet 테스트넷 (8283)
 
 [`8283.json`](8283.json). 2026-10-01(UTC 9/30) 배포, 소스 커밋 `66a5f43`(브랜치 커밋). 스쿼시 머지 시점의 main 커밋 `a8c0c44`도 `src`, `foundry.toml`, `lib`가 동일하다. 기존 바이트코드를 재현하려면 이 기록의 커밋과 solc 0.8.30, Prague, optimizer 200회 설정을 사용한다. 현재 checkout의 solc 0.8.39 빌드는 새 배포 후보의 입력이다. 6주차 컨트랙트 게이트를 통과했다([게이트 기록](../../../docs/content/acceptance/gate-w6.md)).
