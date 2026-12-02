@@ -201,7 +201,7 @@ class GrantTest(Operator):
             "revision": 1, "payer_generation": 1, "not_after": int(time.time()) + 1800, "max_amount": 30_000_000,
             "payer_role": 1, "merchant_key_version": 1, "beneficiary_version": 1, "contract": "11" * 20,
             "token": "22" * 20, "beneficiary": "33" * 20, "merchant_signer": "44" * 20, "merchant": "55" * 32,
-            "owner": "66" * 32, "terminal": "77" * 32, **changed}))
+            "terminal": "77" * 32, **changed}))
         keys = {**self.keys, **(keys or {})}
         done = subprocess.run([*TOOL, "issue", "--commercial-testnet", *extra, "--offer", str(offer),
                                "--policy", str(policy), "--ca", str(self.ca), "--board-certificate", str(self.leaf),
@@ -220,8 +220,8 @@ class GrantTest(Operator):
         first = self.boot("--spending")
         self.assertEqual(b"N54Q", first[1].read_bytes()[:4])
         second_boot = self.boot("--spending", revision=2)
-        after_reset = self.boot("--spending", revision=3, payer_generation=3, owner="88" * 32)
-        third_boot = self.boot("--spending", revision=4, payer_generation=3, owner="88" * 32)
+        after_reset = self.boot("--spending", revision=3, payer_generation=3)
+        third_boot = self.boot("--spending", revision=4, payer_generation=3)
         line = "role=1 testnet=1 generation={} cap=30000000".format
         self.assertEqual([line(1), line(1), line(3), line(3)],
                          self.installed(first, second_boot, after_reset, third_boot))
