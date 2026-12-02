@@ -119,8 +119,10 @@ int nu54_install_accept(const uint8_t *bundle, size_t length, const uint8_t chal
 	    !nonzero(decoded.allowlist.contract, 20) || !nonzero(decoded.allowlist.token, 20) ||
 	    !nonzero(decoded.allowlist.beneficiary, 20) || !nonzero(decoded.merchant_signer, 20) ||
 	    !nonzero(decoded.merchant, 32) ||
-	    !nonzero(decoded.owner, 32) || !nonzero(decoded.terminal, 32) ||
-	    !memcmp(decoded.owner, decoded.terminal, 32) || decoded.display[0] != 4 ||
+	    /* The owner field names no phone in a new grant (zero) and names one the board no longer
+	     * asks for in an older grant (board-held-enrollment.md 4.4). */
+	    !nonzero(decoded.terminal, 32) ||
+	    (nonzero(decoded.owner, 32) && !memcmp(decoded.owner, decoded.terminal, 32)) || decoded.display[0] != 4 ||
 	    decoded.recovery[0] != 4 || !memcmp(decoded.display, decoded.recovery, 65) ||
 	    (previous->revision && memcmp(previous->recovery, decoded.recovery, 65)))
 		return -1;
@@ -157,6 +159,13 @@ uint64_t nu54_install_resume(const nu54_install_clock *saved, uint64_t floor_tim
 {
 	uint64_t time = floor_time > replay_floor ? floor_time : replay_floor;
 	return saved && saved->earliest > time ? saved->earliest : time;
+}
+
+void nu54_install_told_carry(nu54_install_clock_told *told, int64_t uptime)
+{
+	if (!told || uptime <= told->received) return;
+	const uint64_t waited = (uint64_t)(uptime - told->received) / 1000u;
+	told->expires = told->expires > UINT64_MAX - waited ? UINT64_MAX : told->expires + waited;
 }
 
 int64_t nu54_install_clock_wait_ms(uint64_t latest, uint64_t not_after, uint32_t interval_seconds)

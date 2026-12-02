@@ -143,6 +143,43 @@ target_include_directories(test_pin_attempt PRIVATE ../core/include)
 target_compile_options(test_pin_attempt PRIVATE -Wall -Wextra -Werror)
 add_test(NAME pin_attempt_durability COMMAND test_pin_attempt)
 
+# Board-held enrollment (docs/content/commercial/architecture/board-held-enrollment.md): who may ask
+# what while the board has no owner, and registration when the grant names no phone.
+add_executable(test_owner_unnamed test_owner_unnamed.c ../core/src/nu54_owner.c ../core/src/nu54_vault.c
+  ../../../packages/protocol/c/src/nu54_transport_v2.c)
+target_include_directories(test_owner_unnamed PRIVATE ../core/include ../../../packages/protocol/c/include)
+target_link_libraries(test_owner_unnamed PRIVATE OpenSSL::Crypto)
+target_compile_options(test_owner_unnamed PRIVATE -Wall -Wextra -Werror)
+add_test(NAME owner_unnamed COMMAND test_owner_unnamed)
+
+# The enrollment document is the stored grant in use: the board's storage code with
+# device_install_document, over the fake flash of test_install_store.
+add_custom_command(OUTPUT ${CMAKE_CURRENT_BINARY_DIR}/document/board_install_store.h
+  COMMAND ${CMAKE_COMMAND} -E make_directory ${CMAKE_CURRENT_BINARY_DIR}/document
+  COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/extract_c.py ${CMAKE_CURRENT_BINARY_DIR}/document/board_install_store.h
+    ${CMAKE_CURRENT_SOURCE_DIR}/../app/src/device_install.c INSTALL_FLOOR INSTALL_REPLAY_FLOOR INSTALL_GRANT
+    INSTALL_CLOCK INSTALL_GRANT_PART GRANT_PART_SIZE GRANT_PARTS CLOCK_SAVE_SECONDS CLOCK_SESSION_SECONDS
+    CLOCK_FREE_SECONDS OFFER_TTL_MS storage_found removed clock_load clock_store grant_store grant_read device_install_forget device_install_earliest
+    device_install_fence_wallet_expiry device_install_load no_owner device_install_restore device_install_document
+    hold_after device_install_keep_time device_install_set_time device_install_hold_order device_install_order_hold
+    device_install_now device_install_policy
+  DEPENDS extract_c.py ../app/src/device_install.c VERBATIM)
+add_executable(test_board_document test_board_document.c install_store_fixture.h ../core/src/nu54_install.c
+  ${CMAKE_CURRENT_BINARY_DIR}/document/board_install_store.h)
+target_include_directories(test_board_document BEFORE PRIVATE fakes-spending ${CMAKE_CURRENT_BINARY_DIR}/document)
+target_compile_definitions(test_board_document PRIVATE CONFIG_NU54_SPENDING_PROFILE=1 CONFIG_NU54_CLOCK_SAVE_SECONDS=600
+  CONFIG_NU54_CLOCK_SESSION_SECONDS=15 CONFIG_NU54_CLOCK_FREE_SECONDS=86400)
+target_link_libraries(test_board_document PRIVATE nu54_crypto)
+target_compile_options(test_board_document PRIVATE -Wall -Wextra -Werror)
+add_test(NAME board_document COMMAND test_board_document)
+
+# What the PIN entry tells the registering phone: the entry and the digits kept, never a digit.
+add_executable(test_pin_progress test_pin_progress.c ../app/src/device_recovery_pin.c
+    ../core/src/nu54_pin_entry.c ../core/src/nu54_pin_attempt.c)
+target_include_directories(test_pin_progress PRIVATE fakes-owner-idle ../app/src ../core/include ../../../packages/protocol/c/include)
+target_compile_options(test_pin_progress PRIVATE -Wall -Wextra -Werror)
+add_test(NAME pin_progress COMMAND test_pin_progress)
+
 add_executable(test_local_approval test_local_approval.c ../core/src/nu54_local_approval.c)
 target_include_directories(test_local_approval PRIVATE ../core/include)
 target_compile_options(test_local_approval PRIVATE -Wall -Wextra -Werror)

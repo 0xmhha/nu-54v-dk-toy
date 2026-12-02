@@ -165,7 +165,7 @@ test('W15 uses a separate zero-only review and reloads the original hash before 
     expect(mockSigner).not.toHaveBeenCalled();
     expect(methods()).not.toContain('eth_sendRawTransaction');
     await tap('토큰 사용 권한 철회 검토');
-    await tap('개인 기기 찾기');
+    await tap('하드월렛 기기 찾기');
     allowance=41n;
     await tap('기기에 토큰 권한 철회 승인 요청');
     expect(mockSigner).not.toHaveBeenCalled();

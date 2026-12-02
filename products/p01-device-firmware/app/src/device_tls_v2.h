@@ -18,14 +18,16 @@ typedef struct {
 } device_tls_v2_validity;
 
 bool device_tls_v2_certificate_current(const mbedtls_x509_crt *, uint64_t);
-/* A null expected peer admits only a CA-authenticated owner into restricted recovery.
+/* The management route takes an owner certificate that chains to the grant's CA or one the phone
+ * signed itself (board-held-enrollment.md 3.3), the payment route only one that chains. A null
+ * expected peer pins no key; the caller decides what such a session may do.
  *
  * `validity` is NULL everywhere but for the pinned owner of a board that keeps its grant through a
  * restart. Such a board's clock is late, so the owner's certificate may have been issued after the
  * time the board has reached. With `validity` given, that certificate still binds the session and
  * the period is reported; the caller must then let the session do nothing but tell the time until
  * `validity->from` is reached (nu54_install_session_admits). A certificate that has ended, the
- * chain to the grant's CA, the role and the pinned key are checked as always. */
+ * issuer rule above, the role and the pinned key are checked as always. */
 int device_tls_v2_bind(mbedtls_ssl_context *tls, nu54_v2_link *link, nu54_v2_profile route,
 		       const uint8_t expected_peer[NU54_V2_PEER_SIZE], nu54_v2_journal *journal, uint64_t now,
 		       device_tls_v2_validity *validity);

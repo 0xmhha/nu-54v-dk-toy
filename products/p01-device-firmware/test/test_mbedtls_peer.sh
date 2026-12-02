@@ -52,4 +52,43 @@ for role in board owner terminal; do
     openssl x509 -req -in "$role.csr" -CA ca.crt -CAkey ca.key -CAcreateserial \
         -out "$role.crt" -days 1 -extfile "$role.ext"
 done
+# Certificates outside the CA for the management route's optional client verification:
+# self-signed owners, a self-signed terminal and server, an owner of another CA, one of a CA that
+# copies the real CA's name, a self-signed owner sent with another certificate, and one whose
+# self-signature is broken.
+self_signed() {
+    printf 'basicConstraints=CA:FALSE\nkeyUsage=digitalSignature\nextendedKeyUsage=%s\nsubjectAltName=URI:urn:nu54:role:%s\n' \
+        "$2" "$3" >"$1.ext"
+    openssl req -new -newkey ec -pkeyopt ec_paramgen_curve:P-256 -noenc -keyout "$1.key" -out "$1.csr" -subj "/CN=NU54 $1"
+    openssl x509 -req -in "$1.csr" -key "$1.key" -out "$1.crt" -days 1 -extfile "$1.ext"
+}
+self_signed selfowner clientAuth owner
+self_signed selfowner2 clientAuth owner
+self_signed selfterminal clientAuth terminal
+self_signed selfserver serverAuth owner
+printf 'basicConstraints=CA:FALSE\nkeyUsage=digitalSignature\nextendedKeyUsage=clientAuth\nsubjectAltName=URI:urn:nu54:role:owner\n' >selfp384.ext
+openssl req -new -newkey ec -pkeyopt ec_paramgen_curve:P-384 -noenc -keyout selfp384.key -out selfp384.csr -subj "/CN=NU54 selfp384"
+openssl x509 -req -in selfp384.csr -key selfp384.key -sha256 -out selfp384.crt -days 1 -extfile selfp384.ext
+openssl req -new -x509 -newkey ec -pkeyopt ec_paramgen_curve:P-256 -keyout rogueca.key -out rogueca.crt \
+    -noenc -subj /CN=nu54-rogue-ca -days 2
+openssl req -new -x509 -newkey ec -pkeyopt ec_paramgen_curve:P-256 -keyout fakeca.key -out fakeca.crt \
+    -noenc -subj /CN=nu54-fixture-ca -days 2
+for issued in rogueowner:rogueca forgedowner:fakeca; do
+    name=${issued%%:*} issuer=${issued#*:}
+    openssl req -new -newkey ec -pkeyopt ec_paramgen_curve:P-256 -noenc -keyout "$name.key" -out "$name.csr" -subj "/CN=$name"
+    openssl x509 -req -in "$name.csr" -CA "$issuer.crt" -CAkey "$issuer.key" -CAcreateserial \
+        -out "$name.crt" -days 1 -extfile owner.ext
+done
+cat selfowner.crt rogueca.crt >selfchain.crt
+cp selfowner.key selfchain.key
+cp selfowner.key badsig.key
+openssl x509 -in selfowner.crt -outform der -out selfowner.der
+python3 -B - <<'PY'
+import base64
+der = bytearray(open("selfowner.der", "rb").read())
+der[-1] ^= 1  # the last byte of the signature's s value: still well-formed, no longer a valid signature
+text = base64.encodebytes(bytes(der)).decode().replace("\n", "")
+lines = "\n".join(text[i:i + 64] for i in range(0, len(text), 64))
+open("badsig.crt", "w").write("-----BEGIN CERTIFICATE-----\n" + lines + "\n-----END CERTIFICATE-----\n")
+PY
 ./peer

@@ -87,7 +87,7 @@ def main(runner):
             "revision": 1, "payer_generation": 1, "not_after": int(time.time()) + 1800, "max_amount": 100,
             "payer_role": 1, "merchant_key_version": 1, "beneficiary_version": 1,
             "contract": "11" * 20, "token": "22" * 20, "beneficiary": "33" * 20, "merchant_signer": "44" * 20,
-            "merchant": "55" * 32, "owner": "66" * 32, "terminal": "77" * 32,
+            "merchant": "55" * 32, "terminal": "77" * 32,
         }))
         boards = []
         for index in range(2):

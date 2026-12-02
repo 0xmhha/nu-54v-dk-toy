@@ -36,6 +36,17 @@ struct bt_gatt_attr;
 #define BT_GATT_ERR(error) (-(error))
 static struct bt_conn *bt_conn_ref(struct bt_conn *conn) { ++conn->references; return conn; }
 static void bt_conn_unref(struct bt_conn *conn) { --conn->references; }
+/* The radio links the board ended, and the last one (poll_tls, a refused management message). */
+#define BT_HCI_ERR_REMOTE_USER_TERM_CONN 0x13
+static unsigned disconnects;
+static struct bt_conn *disconnected;
+static int bt_conn_disconnect(struct bt_conn *conn, uint8_t reason)
+{
+	assert(reason == BT_HCI_ERR_REMOTE_USER_TERM_CONN && conn->references > 0);
+	++disconnects;
+	disconnected = conn;
+	return 0;
+}
 
 static struct {uint8_t bytes[8192]; size_t used;} pilot_rx;
 #define ring_buf_reset(ring) ((ring)->used = 0)
@@ -147,6 +158,15 @@ static int pay_link_waiting(void) { return 0; }
 static void board_io_set_prompt(uint32_t prompt) { shown_prompt = prompt; }
 static void status_led_waiting(bool on) { lamp_waits = on; }
 static int poll_install(int64_t now) { (void)now; ++installs_polled; return 0; }
+/* SW4's window as install_window_live reports it to poll_tls, and what poll_tls keeps of it. */
+static bool window_open;
+static bool session_window;
+static bool install_window_live(int64_t now) { (void)now; return window_open; }
+/* The registering phone's time (device_pilot.c); bind_session clears it for a new session. */
+static struct {
+	nu54_install_clock_told told;
+	bool pending;
+} registration_clock;
 
 /* What the phone's certificate says, and the key its handshake proved (as device_tls_v2_bind). */
 static struct {
@@ -377,7 +397,7 @@ static void test_the_work_item_binds_and_feeds_it(void)
 	run(100);
 	assert(frames.count == 2 && frames.length == 30 && frames.first == 0x43 && !asked_pin);
 
-	/* A board without an owner binds to the phone its grant names, and asks for no period: only a
+	/* A board without an owner pins its session to no phone, since grants name none, and asks for no period: only a
 	 * registered owner comes in with a certificate that is not valid yet. */
 	fresh();
 	vault.record.generation = 0;
@@ -385,7 +405,7 @@ static void test_the_work_item_binds_and_feeds_it(void)
 	handshake = 0;
 	open_and_send(NU54_V2_MANAGEMENT, 40);
 	run(100);
-	assert(bound && asked_pin == policy.owner && !asked_period && !session_validity.until && !clock_only);
+	assert(bound && !asked_pin && !asked_period && !session_validity.until && !clock_only);
 	fresh();
 	vault.record.generation = 0;
 	memcpy(presented.key, policy.owner, 32);
@@ -504,8 +524,158 @@ static void test_a_time_that_waits_for_the_button(void)
 	assert(connection && bound);
 }
 
+/* A board without an owner pins its management session to no phone, since grants name none. Only a
+ * management session that was bound while SW4's window was open may start a registration
+ * (board-held-enrollment.md 4.3): the window closing later does not take that from it, a window
+ * opened after the bind does not give it, and a payment session never has it. */
+static void test_the_window_is_taken_at_the_bind(void)
+{
+	const uint8_t stranger[32] = {0x51};
+	for (int open = 0; open < 2; ++open) {
+		fresh();
+		vault.record.generation = 0;
+		memcpy(presented.key, stranger, 32);
+		window_open = open;
+		session_window = !open; /* whatever an earlier session left */
+		handshake = 0;
+		open_and_send(NU54_V2_MANAGEMENT, 40);
+		run(100);
+		assert(bound && !asked_pin && !asked_period && session_window == (bool)open);
+		window_open = !open;
+		run(100);
+		assert(bound && session_window == (bool)open);
+	}
+	fresh();
+	window_open = true;
+	memcpy(presented.key, policy.terminal, 32);
+	handshake = 0;
+	open_and_send(NU54_V2_PAYMENT, 40);
+	run(100);
+	assert(bound && !session_window);
+	/* An owned board still pins its owner, window or not. */
+	fresh();
+	window_open = true;
+	handshake = 0;
+	open_and_send(NU54_V2_MANAGEMENT, 40);
+	run(100);
+	assert(bound && asked_pin == vault.record.owner && session_window);
+	window_open = false;
+	fresh();
+}
+
+/* A message the board refuses ends a management session's radio link as well, so that the phone
+ * learns it at once; a payment session's link is left as before. A refused message is one frame()
+ * answers with -1. */
+static void test_a_refused_message_ends_the_radio_link(void)
+{
+	fresh();
+	handshake = 0;
+	frames.result = -1;
+	disconnects = 0;
+	open_and_send(NU54_V2_MANAGEMENT, 40);
+	run(100);
+	assert(frames.count == 1 && !connection && disconnects == 1 && disconnected == &phone);
+	assert(phone.references == 0); /* the reference poll_tls took is given back */
+	fresh();
+	handshake = 0;
+	frames.result = -1;
+	memcpy(presented.key, policy.terminal, 32);
+	open_and_send(NU54_V2_PAYMENT, 40);
+	run(100);
+	assert(frames.count == 1 && !connection && disconnects == 1);
+	/* A message that is taken ends nothing. */
+	fresh();
+	handshake = 0;
+	frames.result = 0;
+	open_and_send(NU54_V2_MANAGEMENT, 40);
+	run(100);
+	assert(frames.count == 1 && connection && disconnects == 1);
+	fresh();
+}
+
+/* A board without an owner may be behind the phone (decision of 2026-12-02): its management session
+ * does not refuse a request for an expiry far ahead (nu54_v2_link_allow_late_clock). An owner's
+ * session and a payment session keep the five minutes. */
+static void test_a_board_without_an_owner_takes_late_requests(void)
+{
+	fresh();
+	vault.record.generation = 0;
+	memcpy(presented.key, policy.owner, 32);
+	handshake = 0;
+	open_and_send(NU54_V2_MANAGEMENT, 40);
+	run(100);
+	assert(bound && link.late_clock);
+	fresh();
+	vault.record.generation = 3;
+	vault.record.flags = NU54_VAULT_REVOKED | NU54_VAULT_RELEASED;
+	memset(vault.record.owner, 0, 32);
+	memcpy(presented.key, policy.owner, 32);
+	handshake = 0;
+	open_and_send(NU54_V2_MANAGEMENT, 40);
+	run(100);
+	assert(bound && link.late_clock); /* released by a reset */
+	fresh();
+	handshake = 0;
+	open_and_send(NU54_V2_MANAGEMENT, 40);
+	run(100);
+	assert(bound && !link.late_clock); /* the owner's */
+	fresh();
+	vault.record.generation = 0;
+	memcpy(presented.key, policy.terminal, 32);
+	handshake = 0;
+	open_and_send(NU54_V2_PAYMENT, 40);
+	run(100);
+	assert(bound && !link.late_clock);
+	fresh();
+}
+
+/* A registration whose proof waits for SW1 and the PINs lives until its expiry, not only 120 s
+ * (owner decision of 2026-12-02); any other session keeps the 120 s. */
+static void open_registration(bool proven)
+{
+	fresh();
+	vault.record.generation = 0;
+	memcpy(presented.key, policy.owner, 32);
+	window_open = true;
+	handshake = 0;
+	open_and_send(NU54_V2_MANAGEMENT, 40);
+	run(100);
+	assert(bound && session_window);
+	enrollment = (nu54_owner_enrollment){.issued = true, .proven = proven, .expiry = board_time + 300};
+	enrollment.record[1] = NU54_OWNER_REGISTER;
+}
+
+static void test_a_registration_outlives_the_session_deadline(void)
+{
+	const uint64_t started = board_time;
+	open_registration(true);
+	run(200000);
+	board_time += 200;
+	run(100);
+	assert(connection && bound && enrollment.proven); /* 200 s and still waiting for the PINs */
+	board_time = started + 300; /* the registration's own expiry */
+	run(100);
+	assert(!connection && !enrollment.issued);
+	board_time = started;
+
+	open_registration(false); /* started, not proven: the 120 s as before */
+	run(121000);
+	assert(!connection);
+
+	open_registration(true); /* a registration started outside SW4's window: no longer */
+	session_window = false;
+	run(121000);
+	assert(!connection);
+	window_open = false;
+	fresh();
+}
+
 int main(void)
 {
+	test_a_registration_outlives_the_session_deadline();
+	test_the_window_is_taken_at_the_bind();
+	test_a_refused_message_ends_the_radio_link();
+	test_a_board_without_an_owner_takes_late_requests();
 	test_the_start();
 	test_the_first_write_opens_the_session();
 	test_the_work_item_binds_and_feeds_it();

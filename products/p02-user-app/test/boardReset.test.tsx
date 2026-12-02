@@ -57,7 +57,7 @@ afterEach(async () => { await Renderer.act(async () => { tree.unmount(); }); });
 
 test('a released board makes the phone forget the destroyed account', async () => {
   await connect();
-  await tap('개인 기기 찾기');
+  await tap('하드월렛 기기 찾기');
   await tap('등록 상태 확인');
   expect([saved().verified, saved().spendingBoard]).toEqual([undefined, undefined]);
   expect(saved().enrollment.device).toBe(mockDevice);
@@ -66,7 +66,7 @@ test('a released board makes the phone forget the destroyed account', async () =
 test('another generation of the same board replaces the account and asks for the signing test again', async () => {
   mockBoard = {state: 'active', generation: 2n};
   await connect();
-  await tap('개인 기기 찾기');
+  await tap('하드월렛 기기 찾기');
   await tap('등록 상태 확인');
   expect(saved().verified).toMatchObject({address: mockNewAccount, generation: 2});
   expect(saved().spendingBoard).toBeUndefined();
@@ -74,7 +74,7 @@ test('another generation of the same board replaces the account and asks for the
 
 test('registration forgets the old account before it starts and needs a new signing test', async () => {
   await connect();
-  await tap('개인 기기 찾기');
+  await tap('하드월렛 기기 찾기');
   await tap('기기 등록 시작');
   expect([mockAtRegister?.verified, mockAtRegister?.spendingBoard]).toEqual([undefined, undefined]);
   expect([saved().verified, saved().spendingBoard]).toEqual([undefined, undefined]);
@@ -83,7 +83,7 @@ test('registration forgets the old account before it starts and needs a new sign
 test('the same registration keeps its account', async () => {
   mockBoard = {state: 'active', generation: 1n};
   await connect();
-  await tap('개인 기기 찾기');
+  await tap('하드월렛 기기 찾기');
   await tap('등록 상태 확인');
   expect(saved()).toMatchObject({verified: {address: oldAccount, generation: 1}, spendingBoard: {account: oldAccount}});
 });

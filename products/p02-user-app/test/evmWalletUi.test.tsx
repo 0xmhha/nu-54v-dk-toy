@@ -72,7 +72,7 @@ test.each([
     await ReactTestRenderer.act(async()=>{tap('거절하고 초안으로');});
     expect(mockRpc).toHaveBeenCalledTimes(1);
     expect(JSON.stringify(tree!.toJSON())).toContain('서명 0건 · 제출 0건');
-    expect(ui).toContain('개인 기기 찾기');
+    expect(ui).toContain('하드월렛 기기 찾기');
   } finally {
     await ReactTestRenderer.act(async()=>{tree?.unmount();});
     fontScale.mockRestore();

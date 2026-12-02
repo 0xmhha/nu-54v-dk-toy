@@ -13,6 +13,7 @@
  *   refused, failed or cancelled          three short flashes, then dark
  *   PIN entry: start / tap / keep digit   two long flashes / one short / one 0.5 s
  *   PIN entry: SW2 starts again           one short, then one 0.3 s
+ *   PIN entry, between those              one LED at a time, LED1 to LED4 and round, 0.3 s each
  *   button accepted                       on for 0.6 s
  *   PIN wait not over yet                 five very short flashes
  *   PIN locked after ten wrong ones       three 1 s flashes

@@ -250,7 +250,11 @@ def issue(args):
         raise ValueError("Invalid policy expiry, payer role, or profile cap")
     attributes = struct.pack(">6QB", *(policy[name] for name in settings), policy["payer_role"])
     attributes += b"".join(exact_hex(policy[name], 20) for name in ("contract", "token", "beneficiary", "merchant_signer"))
-    attributes += b"".join(exact_hex(policy[name], 32) for name in ("merchant", "owner", "terminal"))
+    # The grant names no phone (board-held enrollment, owner decision 2 of 2026-12-02): the first phone that registers
+    # in the board's SW4 window, with SW1 and the PIN, becomes the owner. The field stays in the format, all zero.
+    if "owner" in policy:
+        raise ValueError("A grant no longer names a phone: remove \"owner\" from the policy")
+    attributes += exact_hex(policy["merchant"], 32) + bytes(32) + exact_hex(policy["terminal"], 32)
     attributes += point(public_file(args.display_public)) + point(public_file(args.recovery_public))
 
     ca = x509.load_pem_x509_certificate(args.ca.read_bytes())

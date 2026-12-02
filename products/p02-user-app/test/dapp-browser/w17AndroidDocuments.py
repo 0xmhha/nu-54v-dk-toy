@@ -69,7 +69,7 @@ def run(args):
         click("Bitcoin 공동서명")
 
     launch()
-    click("개인 기기 찾기")
+    click("하드월렛 기기 찾기")
     click("공동서명 지갑 확인 · Loopback P01 demo board")
     click("보드에 공동서명 정책 등록")
     click("공동서명 PSBT 가져오기")

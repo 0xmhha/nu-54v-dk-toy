@@ -20,7 +20,7 @@ final class WalletSendNativeJourney: XCTestCase {
     assertText { $0.contains("서명 0건 · 제출 0건") }
     XCTAssertEqual(try state()["boardCalls"] as? Int, 0)
     tap("전송 내용 검토")
-    tap("개인 기기 찾기")
+    tap("하드월렛 기기 찾기")
     tap("기기에 전송 승인 요청")
     tap("이 네트워크에 전송")
     var reference: String?
@@ -56,7 +56,7 @@ final class WalletSendNativeJourney: XCTestCase {
     replace("수취인 주소", try XCTUnwrap(fixture["destination"] as? String))
     replace("보낼 금액", try XCTUnwrap(fixture["amount"] as? String), numeric:true)
     if chain == 3 && !commissioned { replace("목적지 태그","0",numeric:true) }
-    tap("개인 기기 찾기")
+    tap("하드월렛 기기 찾기")
     tap("거래 원문 검토 · Loopback P01 demo board")
     assertText { $0 == "검증된 거래 원문" }
     let expected = (["Input count", "Last valid block height", "DestinationTag · 0"])[chain-1]
@@ -64,7 +64,7 @@ final class WalletSendNativeJourney: XCTestCase {
     tap("거절하고 초안으로")
     XCTAssertEqual(try state()["signatures"] as? Int,0)
     XCTAssertEqual(try state()["submissions"] as? Int,0)
-    if !app.buttons["거래 원문 검토 · Loopback P01 demo board"].exists { tap("개인 기기 찾기") }
+    if !app.buttons["거래 원문 검토 · Loopback P01 demo board"].exists { tap("하드월렛 기기 찾기") }
     tap("거래 원문 검토 · Loopback P01 demo board")
     assertText { $0 == "검증된 거래 원문" }
     let approval = app.buttons["기기에 전송 승인 요청 · Loopback P01 demo board"]
@@ -133,7 +133,7 @@ final class WalletSendNativeJourney: XCTestCase {
     tap("등록된 시험망 확인")
     replace("수취인 주소",try XCTUnwrap(fixture["destination"] as? String))
     replace("보낼 금액",try XCTUnwrap(fixture["amount"] as? String),numeric:true)
-    tap("개인 기기 찾기")
+    tap("하드월렛 기기 찾기")
     tap("거래 원문 검토 · Loopback P01 demo board")
     assertText(stage:"W26 staking refusal") {$0 == "스테이킹 요청을 거절했습니다. 서명 0건 · 제출 0건"}
     let observed=try state()
@@ -158,7 +158,7 @@ final class WalletSendNativeJourney: XCTestCase {
     tap("숨긴 계정 선택 · Previous archive · 4")
     assertText(stage:"W25 derivation account") {$0.contains("계정 4 · 파생 인덱스 3")}
     XCTAssertFalse(app.buttons["숨긴 계정 표시"].isEnabled)
-    tap("개인 기기 찾기")
+    tap("하드월렛 기기 찾기")
     tap("보드와 수신 주소 확인 · Loopback P01 demo board")
     tap("숨긴 계정 표시")
     assertText(stage:"W25 original receiving address") {$0.contains("Address: "+initial)}
@@ -197,7 +197,7 @@ final class WalletSendNativeJourney: XCTestCase {
   func testSignetWatchConsentDismissAndRestore() throws {
     continueAfterFailure = false
     start("다른 체인 받기")
-    tap("개인 기기 찾기")
+    tap("하드월렛 기기 찾기")
     let entry = "읽기 전용 Bitcoin 계정 내보내기 · Loopback P01 demo board"
     tap(entry)
     assertText { $0.contains("Bitcoin Signet · Native SegWit") }
@@ -237,7 +237,7 @@ final class WalletSendNativeJourney: XCTestCase {
     let stateBefore=try state()
     start("다른 체인 보내기")
     tap("Bitcoin 공동서명")
-    tap("개인 기기 찾기")
+    tap("하드월렛 기기 찾기")
     tap("공동서명 지갑 확인 · Loopback P01 demo board")
     let policy="보드에 공동서명 정책 등록"
     seek(app.buttons[policy])
@@ -436,7 +436,7 @@ final class WalletSendNativeJourney: XCTestCase {
 
   private func verifyDiscoveryBoard() {
     let board = app.buttons["보드와 수신 주소 확인 · Loopback P01 demo board"]
-    if !board.exists { tap("개인 기기 찾기") }
+    if !board.exists { tap("하드월렛 기기 찾기") }
     let scroll = app.scrollViews.firstMatch
     for _ in 0..<36 {
       guard board.exists else { break }

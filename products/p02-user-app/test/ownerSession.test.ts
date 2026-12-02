@@ -67,6 +67,11 @@ function harness(options: {commerce?:{bytes:Uint8Array; mode:'ready'|'mismatch'|
         if ([24,26,28,33,34].includes(payload[0]))
           wireDisplay={operation:payload[0],session:bytesToHex(epoch,false),request:bytesToHex(id,false),expires:expires.toString()};
         let reply: Uint8Array;
+        if (payload[0] === 0x76 && !options.commerce) { // a registration offers progress first (firmware 0b83272b): echoed
+          for(const response of board.send({command:'reply',id,expires,payload}))replies.push(encodeV2StreamFrame(response));
+          board.enableApprovalProgress(new DataView(payload.buffer,payload.byteOffset).getBigUint64(1));
+          return;
+        }
         if (payload[0] === 0x76) {
           const commerce = options.commerce!;
           commerce.calls.push('probe');
@@ -235,6 +240,9 @@ function harness(options: {commerce?:{bytes:Uint8Array; mode:'ready'|'mismatch'|
             closed = true;
             break;
           }
+          case 0x81: // the phone's time sent during a registration (firmware 0f37830f): held for the registration
+            reply = concat(Uint8Array.of(0x81,5),new Uint8Array(28));
+            break;
           default: throw new Error('unexpected request');
         }
         for (const response of board.send({command:'reply',id,expires,payload:reply})) replies.push(encodeV2StreamFrame(response));

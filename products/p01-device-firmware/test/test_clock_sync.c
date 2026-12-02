@@ -28,6 +28,7 @@ static nu54_owner_enrollment enrollment;
 static nu54_local_approval approval;
 static nu54_spend_action spend_action;
 static bool recovering, clock_only, display_confirmed;
+static bool session_window; /* poll_tls's: these sessions are bound outside SW4's window */
 static device_tls_v2_validity session_validity;
 static int64_t session_began;
 static uint32_t next_prompt;
@@ -186,6 +187,21 @@ static bool device_spending_return_address(uint8_t out[20])
 }
 static int bind_session(const nu54_vault *, const uint8_t *, uint64_t);
 static int frame(const uint8_t *, size_t);
+/* The registering phone's time, kept for its registration (device_pilot.c), as the board has it. */
+static struct {
+	nu54_install_clock_told told;
+	bool pending;
+} registration_clock;
+static bool owner_absent(const nu54_vault *owned)
+{
+	return !owned->record.generation || (owned->record.flags & NU54_VAULT_RELEASED);
+}
+/* device_install_clock_answer, with the fixture's time. */
+static void device_install_clock_answer(int result, uint8_t reply[NU54_CLOCK_SET_REPLY_SIZE])
+{
+	const nu54_install_clock clock = {device_install_earliest(), max_offset, clock_saved.phone_days, 0};
+	nu54_install_clock_reply(result, &clock, policy.not_after, reply);
+}
 #include "board_clock.h"
 
 #define FREE ((uint64_t)CONFIG_NU54_CLOCK_FREE_SECONDS)
@@ -1734,6 +1750,126 @@ static void test_a_session_from_before_the_owner(void)
 	assert(!tell_time(real) && told().result == NU54_CLOCK_MOVED && device_install_earliest() == real && !link.closed);
 }
 
+/* Board-held enrollment (board-held-enrollment.md 4.2): on a board without an owner, a phone that is
+ * not the owner asks only what nu54_owner_session_admits lists. frame refuses everything else, of
+ * every command, before any handler sees it, and ends the session. The start of a registration
+ * passes only in a session bound while SW4's window was open. */
+static void test_a_stranger_asks_only_the_list(void)
+{
+	uint8_t record[GRANT_SIZE];
+	wipe(0, 0);
+	end_session();
+	real = calendar;
+	make_grant(record, 1, 1, real, real + 31 * DAY);
+	assert(!install(record));
+	unsigned passed = 0;
+	for (unsigned op = 0; op < 256; ++op) {
+		for (int window = 0; window < 2; ++window) {
+			assert(!connect_as(policy.owner, 1, UINT64_MAX)); /* not the owner: there is none */
+			session_window = window;
+			const unsigned before = managed;
+			uint8_t body[34] = {(uint8_t)op, NU54_OWNER_REGISTER};
+			const bool listed = op == 2 || op == 3 || op == NU54_OWNER_DOCUMENT_OP || op == NU54_SPEND_RESET_NONCE_OP ||
+					    op == NU54_SPEND_OPERATOR_RESET_OP || ((op == 1 || op == NU54_V2_APPROVAL_PROGRESS_OP) && window);
+			const int took = phone_asks(NU54_V2_MANAGE, body, op == 1 ? sizeof(body) : 1, real + 90);
+			if (listed) {
+				assert(!took && managed == before + 1 && !link.closed);
+				++passed;
+			} else {
+				assert(took == -1 && managed == before && link.closed);
+			}
+		}
+	}
+	assert(passed == 2 * 5 + 2); /* and 1 and 0x76 with the window */
+	/* The other commands a management session carries (nu54_transport_v2.c, allowed): refused
+	 * before their handlers. */
+	static const nu54_v2_command others[] = {NU54_V2_STATUS, NU54_V2_PAY_PREPARE, NU54_V2_CLOCK};
+	for (size_t i = 0; i < sizeof(others) / sizeof(others[0]); ++i) {
+		assert(!connect_as(policy.owner, 1, UINT64_MAX));
+		session_window = true;
+		const unsigned before = managed;
+		uint8_t body[NU54_CLOCK_SET_REQUEST_SIZE] = {NU54_CLOCK_SET_OP};
+		put64(body + 1, real);
+		assert(phone_asks(others[i], body, sizeof(body), real + 90) == -1 && managed == before && !answered &&
+		       link.closed);
+	}
+	session_window = false;
+	end_session();
+}
+
+/* A board without an owner that restarted behind the phone (decision of 2026-12-02): its session
+ * takes the phone's requests although they end further ahead of the board's clock than five
+ * minutes, but not ones that have ended, and not the time. After the registration the owner's own
+ * session tells the time; a move past the day the phone may make alone asks for SW1. */
+static void board_behind_without_owner(uint64_t late)
+{
+	uint8_t record[GRANT_SIZE];
+	const uint64_t granted = calendar - late - 600;
+	wipe(0, 0);
+	end_session();
+	real = granted;
+	make_grant(record, 1, 1, granted, granted + 31 * DAY);
+	assert(!install(record));
+	on_for(600);
+	real += late;
+	assert(board_restart() == 0 && device_install_earliest() == calendar - late);
+}
+
+static void test_registration_on_a_board_that_is_behind(void)
+{
+	static const uint64_t behind[] = {600, DAY + 3600};
+	for (size_t i = 0; i < sizeof(behind) / sizeof(behind[0]); ++i) {
+		board_behind_without_owner(behind[i]);
+		assert(!connect_as(policy.owner, 1, UINT64_MAX) && link.late_clock); /* no owner: a late board */
+		const unsigned before = managed;
+		assert(!status() && managed == before + 1 && !link.closed); /* ends 90 s ahead by the phone's clock */
+		assert(phone_asks(NU54_V2_MANAGE, (const uint8_t[]){3}, 1, device_install_earliest()) == -1 && link.closed);
+		assert(!connect_as(policy.owner, 1, UINT64_MAX));
+		assert(tell_time(real) == -1 && link.closed); /* the time is the owner's to tell */
+		/* The registration completes (the owner and its generation; test_owner_unnamed.c runs it). */
+		vault.record.generation = 1;
+		memcpy(vault.record.owner, phone_key, 32);
+		end_session();
+		assert(!connect_as(phone_key, 1, UINT64_MAX) && !link.late_clock); /* an owner's session is not late */
+		const int result = tell_time(real);
+		if (behind[i] < DAY) {
+			assert(!result && told().result == NU54_CLOCK_MOVED && device_install_earliest() == real);
+		} else {
+			assert(!result && told().result == NU54_CLOCK_BUTTON && device_install_earliest() == calendar - behind[i]);
+			assert(button(true) == 0 && device_install_earliest() > calendar - behind[i]);
+		}
+		end_session();
+	}
+}
+
+/* The registration's time waits for SW1 and both PINs (owner decision of 2026-12-02): 100 s and 200 s
+ * after it arrived it is still a well-formed message that moves the clock, because its end moves with
+ * its time (nu54_install_told_carry). Without the carry the end lies behind the time. */
+static void test_a_registration_time_that_waited(void)
+{
+	static const int64_t waits[] = {100, 200};
+	for (size_t i = 0; i < sizeof(waits) / sizeof(waits[0]); ++i) {
+		const nu54_install_clock current = {.earliest = UINT64_C(1800000000), .offset = 4};
+		const nu54_install_clock_told arrived = {.time = current.earliest + 600, .expires = current.earliest + 690,
+			.session_seconds = 2, .received = 5000};
+		const int64_t now = arrived.received + waits[i] * 1000;
+		const uint64_t waited = (uint64_t)(now - arrived.received) / 1000u;
+		nu54_install_clock next;
+		nu54_install_clock_told carried = arrived;
+		nu54_install_told_carry(&carried, now);
+		assert(carried.time == arrived.time && carried.session_seconds == 2 && carried.received == arrived.received &&
+		       carried.expires == arrived.expires + waited);
+		/* As device_install_set_time builds the word, with the registration's button. */
+		nu54_install_clock_word word = {.time = carried.time + waited, .expires = carried.expires,
+			.session_seconds = carried.session_seconds, .button = true};
+		assert(nu54_install_clock_set(&current, current.earliest + 31 * DAY, &word, &build_limits, &next) == NU54_CLOCK_MOVED &&
+		       next.earliest == arrived.time + waited);
+		word.expires = arrived.expires; /* without the carry */
+		assert(nu54_install_clock_set(&current, current.earliest + 31 * DAY, &word, &build_limits, &next) == -1);
+	}
+	nu54_install_told_carry(NULL, 1); /* nothing to carry */
+}
+
 /* The audit's eighth finding named tests that were missing. Here: a write the storage refuses with
  * the power on. */
 #define ORDER_RECORD 0x5550 /* ORDER_RECORD_UID of device_order.c */
@@ -2148,6 +2284,9 @@ int main(int argc, char **argv)
 	test_the_latest_time_comes_down();
 	test_the_phone_alone_moves_a_day();
 	test_a_session_from_before_the_owner();
+	test_a_stranger_asks_only_the_list();
+	test_registration_on_a_board_that_is_behind();
+	test_a_registration_time_that_waited();
 	test_a_write_that_fails();
 	test_orders_approved_after_the_clock_moved();
 	test_an_approval_that_cannot_be_saved();

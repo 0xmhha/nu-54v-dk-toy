@@ -10,6 +10,7 @@ import java.io.FileNotFoundException
 import java.security.KeyFactory
 import java.security.KeyPairGenerator
 import java.security.KeyStore
+import java.security.MessageDigest
 import java.security.Signature
 import java.security.spec.ECGenParameterSpec
 import javax.crypto.Cipher
@@ -22,6 +23,19 @@ internal class OwnerKeys(context: Context) {
         const val PROFILE_LIMIT = 32768
         const val ENVELOPE_BYTES = 28
         val profileLock = Any()
+        // The owner certificate's fixed parts (ownerCertificateTemplate in src/wallet/ownerCertificate.ts):
+        // TBS = head, serial (16), middle, SPKI (91), tail.
+        const val CERTIFICATE_HEAD = "30820117a0030201020210"
+        const val CERTIFICATE_MIDDLE = "300a06082a8648ce3d040302" +
+            "30153113301106035504030c0a4e553534206f776e6572" +
+            "3020170d3235303130313030303030305a180f32303939313233313233353935395a" +
+            "30153113301106035504030c0a4e553534206f776e6572"
+        const val CERTIFICATE_TAIL = "a3473045" +
+            "300e0603551d0f0101ff040403020780" +
+            "30130603551d25040c300a06082b06010505070302" +
+            "301e0603551d1104173015861375726e3a6e7535343a726f6c653a6f776e6572"
+        const val SIGNATURE_ALGORITHM = "300a06082a8648ce3d040302"
+        const val SPKI_PREFIX = "3059301306072a8648ce3d020106082a8648ce3d030107034200"
     }
     private val storage = AtomicFile(File(context.noBackupFilesDir, "nu54-owner-profile.v2"))
     private val provider = "AndroidKeyStore"
@@ -60,6 +74,32 @@ internal class OwnerKeys(context: Context) {
             sign()
         }
     }
+
+    /**
+     * The owner certificate the phone signs itself (board-held-enrollment.md 3.3, src/wallet/ownerCertificate.ts):
+     * a fixed TBS in which only the public key and the serial made from it vary. Nothing from outside goes into
+     * what is signed, so this is no signing service for other data.
+     */
+    fun ownerCertificate(): ByteArray {
+        val entry = identity()
+        val spki = entry.certificate.publicKey.encoded
+        require(spki.size == 91 && spki.copyOfRange(0, 26).contentEquals(hex(SPKI_PREFIX)))
+        val serial = MessageDigest.getInstance("SHA-256").digest(spki).copyOfRange(0, 16)
+        serial[0] = ((serial[0].toInt() and 0x7f) or 0x40).toByte()
+        val tbs = hex(CERTIFICATE_HEAD) + serial + hex(CERTIFICATE_MIDDLE) + spki + hex(CERTIFICATE_TAIL)
+        val signature = Signature.getInstance("SHA256withECDSA").run {
+            initSign(entry.privateKey)
+            update(tbs)
+            sign()
+        }
+        require(signature.size in 8..72)
+        val bits = byteArrayOf(0x03, (signature.size + 1).toByte(), 0) + signature
+        val algorithm = hex(SIGNATURE_ALGORITHM)
+        val length = tbs.size + algorithm.size + bits.size
+        return byteArrayOf(0x30, 0x82.toByte(), (length shr 8).toByte(), length.toByte()) + tbs + algorithm + bits
+    }
+
+    private fun hex(text: String) = ByteArray(text.length / 2) { text.substring(it * 2, it * 2 + 2).toInt(16).toByte() }
 
     private fun secret(create: Boolean): SecretKey {
         val keys = store

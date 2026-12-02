@@ -1,4 +1,6 @@
 #include "nu54_owner.h"
+#include "nu54_spending.h"
+#include "nu54_install.h"
 
 #include <string.h>
 
@@ -34,6 +36,33 @@ bool nu54_owner_session_pin(const nu54_vault *vault, const uint8_t enrollment[32
 	if (!vault->enabled || ((vault->record.flags & NU54_VAULT_REVOKED) && !released)) return false;
 	*pin = released || !vault->record.generation ? enrollment : vault->record.owner;
 	return true;
+}
+
+bool nu54_owner_session_admits(const nu54_vault *vault, const uint8_t peer[32], nu54_v2_command command,
+			       const uint8_t *payload, size_t length, bool window)
+{
+	if (!vault || !peer) return false;
+	const bool owned = vault->enabled && vault->record.generation &&
+			   !(vault->record.flags & (NU54_VAULT_REVOKED | NU54_VAULT_RELEASED));
+	if (owned && !memcmp(vault->record.owner, peer, sizeof(vault->record.owner))) return true;
+	if (!payload || !length) return false;
+	/* The registering phone's time, kept until its registration completes (device_pilot.c). */
+	if (command == NU54_V2_CLOCK) return window && payload[0] == NU54_CLOCK_SET_OP;
+	if (command != NU54_V2_MANAGE) return false;
+	switch (payload[0]) {
+	case 1:
+		return window && length >= 2 && payload[1] == NU54_OWNER_REGISTER;
+	case NU54_V2_APPROVAL_PROGRESS_OP: /* to hear when SW1 took the registration */
+		return window;
+	case 2:
+	case 3:
+	case NU54_OWNER_DOCUMENT_OP:
+	case NU54_SPEND_RESET_NONCE_OP:
+	case NU54_SPEND_OPERATOR_RESET_OP:
+		return true;
+	default:
+		return false;
+	}
 }
 
 int nu54_owner_status(const nu54_vault *vault, const nu54_owner_crypto *crypto,
@@ -72,7 +101,8 @@ static int begin(nu54_owner_enrollment *enrollment, const nu54_vault *vault, con
 	if (lost != (operation == NU54_OWNER_REPLACE_LOST)) return -1;
 	switch (operation) {
 	case NU54_OWNER_REGISTER:
-		if (!virgin || !enrollment_peer || memcmp(peer, enrollment_peer, 32) || memcmp(peer, target, 32)) return -1;
+		/* A grant that names no phone (NULL) lets the session's own phone register. */
+		if (!virgin || (enrollment_peer && memcmp(peer, enrollment_peer, 32)) || memcmp(peer, target, 32)) return -1;
 		break;
 	case NU54_OWNER_REPLACE_LOST:
 		if (!active || memcmp(peer, target, 32) || !memcmp(peer, vault->record.owner, 32)) return -1;
@@ -95,6 +125,10 @@ static int begin(nu54_owner_enrollment *enrollment, const nu54_vault *vault, con
 	memcpy(next.record + 42, target, 32);
 	memcpy(next.record + 106, request->id, 16);
 	put64(next.record + 122, next.expiry);
+	/* The challenge repeats the expiry the phone asked for. The board waits by its own clock, and
+	 * never longer than NU54_OWNER_ENROLLMENT_SECONDS: a board that is behind the phone would
+	 * otherwise stretch the wait by however far it is behind. */
+	if (next.expiry - now > NU54_OWNER_ENROLLMENT_SECONDS) next.expiry = now + NU54_OWNER_ENROLLMENT_SECONDS;
 	memcpy(next.epoch, link->epoch, sizeof(next.epoch));
 	memcpy(next.peer, peer, sizeof(next.peer));
 	*enrollment = next;

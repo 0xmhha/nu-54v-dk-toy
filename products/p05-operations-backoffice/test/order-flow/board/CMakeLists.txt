@@ -68,6 +68,7 @@ add_custom_command(OUTPUT ${EXTRACTED}
       session_live owner_pin_live pilot_pin send_frame present load_refusal clear_legacy_bonds report_legacy_bonds
       owner_absent reset_nonce_issue journal_new_session journal_follow_time reset_of_released spending_request
       spending_erase_and_reboot device_pilot_button_reset
+      registration_pin_progress
       ${SEED_PILOT}
       spending_button manage load_receipt send_receipt
       reclaim_receipt receipt_status payment_generation_current payment_address order_request order_button
@@ -141,3 +142,9 @@ add_test(NAME token_unit COMMAND unit-test)
 add_test(NAME return_vector COMMAND return-vector ${NU54_RETURN_VECTOR} ${NU54_RETURN_AMOUNT})
 # The board itself, without an owner: no wallet key, the grant kept through a restart, a grant that ended.
 add_test(NAME board_restart COMMAND ${Python3_EXECUTABLE} -B ${CMAKE_CURRENT_SOURCE_DIR}/restart_test.py $<TARGET_FILE:order-board>)
+# The SW3 recovery session: the enrollment document, and no request that moves money or changes the wallet.
+add_test(NAME board_recovery COMMAND ${Python3_EXECUTABLE} -B ${CMAKE_CURRENT_SOURCE_DIR}/recovery_test.py $<TARGET_FILE:order-board>)
+# The phone's time told at its registration, taken when the registration completes.
+add_test(NAME board_registration_clock COMMAND ${Python3_EXECUTABLE} -B ${CMAKE_CURRENT_SOURCE_DIR}/clock_registration_test.py $<TARGET_FILE:order-board>)
+# The registering phone hears at once when SW1 took the registration (APPROVAL_PROGRESS).
+add_test(NAME board_registration_progress COMMAND ${Python3_EXECUTABLE} -B ${CMAKE_CURRENT_SOURCE_DIR}/registration_progress_test.py $<TARGET_FILE:order-board>)

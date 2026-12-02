@@ -184,6 +184,9 @@ static const struct bt_data sd_pairing[] = {
 	BT_DATA(BT_DATA_NAME_COMPLETE, CONFIG_BT_DEVICE_NAME, sizeof(CONFIG_BT_DEVICE_NAME) - 1),
 	BT_DATA_BYTES(BT_DATA_GAP_APPEARANCE, (CONFIG_BT_DEVICE_APPEARANCE & 0xff), (CONFIG_BT_DEVICE_APPEARANCE >> 8)),
 };
+/* A legacy scan response holds 31 bytes: the name with its length and type, the appearance (4). */
+BUILD_ASSERT(sizeof(CONFIG_BT_DEVICE_NAME) - 1 + 2 + 4 <= 31, "the scan response exceeds 31 bytes");
+BUILD_ASSERT(CONFIG_BT_DEVICE_APPEARANCE != 0, "the scan response names an appearance");
 
 bool ble_links_bonded(int i, bool need_passkey)
 {
@@ -210,6 +213,33 @@ static void mode_end(struct k_work *w);
 static K_WORK_DELAYABLE_DEFINE(mode_timer, mode_end);
 static void pairing_end(struct k_work *w);
 static K_WORK_DELAYABLE_DEFINE(pairing_timer, pairing_end);
+
+/* The scan response of the owner's sets: the board's own name (nu54_adv_owner_name) or, without its
+ * identifier, the common name, and the common appearance. Built when the set starts. */
+static char owner_name[MAX(NU54_ADV_OWNER_NAME_SIZE, sizeof(CONFIG_BT_DEVICE_NAME) - 1)];
+static uint8_t owner_state[NU54_ADV_OWNER_STATE_SIZE]; /* nu54_adv_owner_state: SW4's window */
+static struct bt_data sd_owner[] = {
+	{.type = BT_DATA_NAME_COMPLETE, .data_len = 0, .data = (const uint8_t *)owner_name},
+	BT_DATA_BYTES(BT_DATA_GAP_APPEARANCE, (CONFIG_BT_DEVICE_APPEARANCE & 0xff), (CONFIG_BT_DEVICE_APPEARANCE >> 8)),
+	{.type = BT_DATA_MANUFACTURER_DATA, .data_len = sizeof(owner_state), .data = owner_state},
+};
+BUILD_ASSERT(sizeof(owner_name) + 2 + 4 + sizeof(owner_state) + 2 <= 31, "the owner's scan response exceeds 31 bytes");
+
+static void owner_scan_response(void)
+{
+	uint8_t device[32];
+	/* Only the pilot TLS build has a board identity to name; the others keep the common name. */
+	size_t length = !IS_ENABLED(CONFIG_NU54_PILOT_TLS) || device_pilot_device_id(device) ? 0 :
+			nu54_adv_owner_name(device, owner_name);
+	if (!length) {
+		length = sizeof(CONFIG_BT_DEVICE_NAME) - 1;
+		memcpy(owner_name, CONFIG_BT_DEVICE_NAME, length);
+	}
+	sd_owner[0].data_len = (uint8_t)length;
+	/* Current at every start: the button's window opens with a start (payment mode) and its end
+	 * restarts advertising (mode_end). */
+	nu54_adv_owner_state(IS_ENABLED(CONFIG_NU54_PILOT_TLS) && device_pilot_window_open(), owner_state);
+}
 
 static const struct bt_data ad_pilot[] = {
 	BT_DATA_BYTES(BT_DATA_FLAGS, BT_LE_AD_GENERAL | BT_LE_AD_NO_BREDR),
@@ -271,12 +301,14 @@ static nu54_adv_phase owner_wait_phase(uint16_t *min, uint16_t *max)
 
 static int start_set(nu54_adv_set set, uint16_t owner_min, uint16_t owner_max)
 {
-	if (set == NU54_ADV_SET_OWNER_FAST || set == NU54_ADV_SET_OWNER_SLOW)
+	const bool owner = set == NU54_ADV_SET_OWNER_FAST || set == NU54_ADV_SET_OWNER_SLOW;
+	if (owner || (IS_ENABLED(CONFIG_NU54_PILOT_TLS) && device_pilot_active())) owner_scan_response();
+	if (owner)
 		/* General discoverable and connectable, like the button window, at the schedule's interval. */
 		return bt_le_adv_start(BT_LE_ADV_PARAM(BT_LE_ADV_OPT_CONN, owner_min, owner_max, NULL), ad_pilot,
-				       ARRAY_SIZE(ad_pilot), NULL, 0);
+				       ARRAY_SIZE(ad_pilot), sd_owner, ARRAY_SIZE(sd_owner));
 	if (IS_ENABLED(CONFIG_NU54_PILOT_TLS) && device_pilot_active())
-		return bt_le_adv_start(BT_LE_ADV_CONN_FAST_1, ad_pilot, ARRAY_SIZE(ad_pilot), NULL, 0);
+		return bt_le_adv_start(BT_LE_ADV_CONN_FAST_1, ad_pilot, ARRAY_SIZE(ad_pilot), sd_owner, ARRAY_SIZE(sd_owner));
 	return set == NU54_ADV_SET_PAIRING
 		       ? bt_le_adv_start(BT_LE_ADV_CONN_FAST_1, ad_pairing, ARRAY_SIZE(ad_pairing), sd_pairing, ARRAY_SIZE(sd_pairing))
 		       : bt_le_adv_start(BT_LE_ADV_CONN_FAST_1, ad_payment, ARRAY_SIZE(ad_payment), NULL, 0);

@@ -10,9 +10,9 @@ import {boardFlows, boardPosition, boardSteps, boardStepsAhead, type BoardStepId
 const order = ['SW4', 'SW3', 'SW2', 'SW1'] as const;
 type Name = typeof order[number];
 type Art = {hold?: Name[]; tap?: Name[]; seq?: Name[]; press?: Name[]; later?: Name[]; alt?: Name[];
-  led?: 'wait' | 'pin' | 'locate' | 'two'; device?: [string, string[]]; still?: boolean};
+  led?: 'wait' | 'pin' | 'locate' | 'two' | 'mode'; device?: [string, string[]]; still?: boolean};
 const art: Partial<Record<BoardStepId, Art>> = {
-  window: {hold: ['SW4']}, recovery: {hold: ['SW3']}, hold: {hold: ['SW3']},
+  window: {hold: ['SW4'], led: 'mode'}, recovery: {hold: ['SW3']}, hold: {hold: ['SW3']},
   approve: {tap: ['SW1'], alt: ['SW2'], led: 'wait'},
   pin: {seq: ['SW1', 'SW3'], alt: ['SW2'], led: 'pin'},
   update: {press: ['SW1', 'SW2'], later: ['SW3'], led: 'two'},
@@ -43,12 +43,33 @@ function useLoop(frames: [number, number][], enabled: boolean) {
 const holdFrames: [number, number][] = [[0, 200], [1, 100], [1, 1100], [0, 150], [0, 850]];
 const tapFrames: [number, number][] = [[0, 700], [1, 80], [0, 120], [0, 700]];
 const blinkFrames: [number, number][] = [[1, 1], [1, 199], [0, 1], [0, 199]];
+// The connection window (P_MODE): all four on for 0.1 s, off for 1.9 s, for as long as the 120 s window is open.
+const modeFrames: [number, number][] = [[1, 1], [1, 99], [0, 1], [0, 1899]];
 const pinPress: [number, number][] = [[0, 1050], [1, 60], [0, 200], [0, 140], [1, 60], [0, 200], [0, 2290]];
 const pinNext: [number, number][] = [[0, 1950], [1, 60], [0, 200], [0, 1790]];
 const pinLed: [number, number][] = [[1, 1], [1, 299], [0, 1], [0, 199], [1, 1], [1, 299], [0, 1], [0, 299],
   [1, 1], [1, 79], [0, 1], [0, 319], [1, 1], [1, 79], [0, 1], [0, 419], [1, 1], [1, 499], [0, 1], [0, 1499]];
 const locateFrames: [number, number][] = [[1, 1], [1, 399], [0, 1], [0, 649], [1, 1], [1, 399], [0, 1], [0, 649],
   [1, 1], [1, 399], [0, 1], [0, 649], [1, 1], [1, 399], [0, 1], [0, 2050]];
+
+/**
+ * The PIN chaser (status_led.c P_PIN_CHASE): while a PIN is entered one LED lights at a time, LED1 to LED4 and round
+ * again, 0.3 s each; the PIN's own lights play over it. Which LEDs the chaser lights at tick `tick`.
+ */
+export const pinChaseMs = 300;
+/** Four boxes, as many filled as digits the board kept: the count only, never a digit. */
+export const pinBoxes = (kept: number) => '●'.repeat(Math.max(0, Math.min(4, kept))) + '○'.repeat(4 - Math.max(0, Math.min(4, kept)));
+export const pinChase = (tick: number) => [0, 1, 2, 3].map(i => (((tick % 4) + 4) % 4 === i ? 1 : 0));
+
+function useChase(enabled: boolean) {
+  const [tick, setTick] = useState(0);
+  useEffect(() => {
+    if (!enabled) return;
+    const timer = setInterval(() => setTick(value => value + 1), pinChaseMs);
+    return () => clearInterval(timer);
+  }, [enabled]);
+  return tick;
+}
 
 function useReducedMotion() {
   const [reduced, setReduced] = useState(false);
@@ -68,8 +89,9 @@ function BoardDrawing({step, t}: {step: BoardStepId; t: (ko: string) => string})
   const tap = useLoop(tapFrames, !reduced && !!a.tap);
   const first = useLoop(pinPress, !reduced && !!a.seq);
   const next = useLoop(pinNext, !reduced && !!a.seq);
-  const led = useLoop(a.led === 'wait' ? blinkFrames : a.led === 'pin' ? pinLed : a.led === 'locate' ? locateFrames : [],
-    !reduced && (a.led === 'wait' || a.led === 'pin' || a.led === 'locate'));
+  const chase = useChase(!reduced && a.led === 'pin');
+  const led = useLoop(a.led === 'wait' ? blinkFrames : a.led === 'pin' ? pinLed : a.led === 'locate' ? locateFrames : a.led === 'mode' ? modeFrames : [],
+    !reduced && (a.led === 'wait' || a.led === 'pin' || a.led === 'locate' || a.led === 'mode'));
 
   if (a.device) {
     const [name, rows] = a.device;
@@ -85,11 +107,11 @@ function BoardDrawing({step, t}: {step: BoardStepId; t: (ko: string) => string})
   const label = t('보드 그림') + (marked.length ? ' · ' + t('강조한 버튼') + ' ' + marked.join('·') : a.still ? ' · ' + t('버튼을 누르지 않는 단계') : '');
   const pressScale = (value: Animated.Value) => value.interpolate({inputRange: [0, 1], outputRange: [1, 0.68]});
   const ledOn = a.led === 'two' ? [true, true, false, false] : [false, false, false, false];
-  const ledAnimated = a.led === 'wait' || a.led === 'pin' || a.led === 'locate';
+  const ledAnimated = a.led === 'wait' || a.led === 'pin' || a.led === 'locate' || a.led === 'mode';
   return <View style={styles.board} accessible accessibilityRole="image" accessibilityLabel={label}>
     <View style={styles.module}><Text style={styles.moduleText}>NU-54V</Text></View>
     <View style={styles.leds}><View style={styles.ledRow}>{[0, 1, 2, 3].map(i => {
-      const lit = ledAnimated ? (reduced ? 1 : led) : ledOn[i] ? 1 : 0;
+      const lit = ledAnimated ? (reduced ? 1 : a.led === 'pin' && pinChase(chase)[i] ? 1 : led) : ledOn[i] ? 1 : 0;
       return <View key={i} style={styles.ledSlot}><View style={styles.ledOff} />
         <Animated.View style={[styles.ledOn, {opacity: lit}]} /></View>;
     })}</View><Text style={styles.ledText}>LED</Text></View>
@@ -138,10 +160,17 @@ export function BoardStepPanel({wait, t}: {wait: BoardWait; t: (ko: string) => s
     <View style={styles.now}>
       <BoardDrawing step={wait.step} t={t} />
       <View style={styles.nowText}>
-        <Text style={styles.caption}>{t(position ? '지금 할 일' : '결과')}</Text>
+        <Text style={styles.caption}>{t(wait.title ?? (position ? '지금 할 일' : '결과'))}</Text>
         <Text style={styles.doText} accessibilityLiveRegion="polite">{t(step.do)}</Text>
         {step.buttons.map(([button, how]) => <View key={button} style={styles.key}>
           <Text style={styles.keyName}>{button}</Text><Text style={styles.keyHow}>{t(how)}</Text></View>)}
+        {!!wait.pin && <View testID="board-pin-progress" accessible
+          accessibilityLabel={`${t(wait.pin.entry === 1 ? '처음 입력' : '확인 입력')} · ${t('4자리 중')} ${wait.pin.kept}${t('자리 입력')}`}>
+          <Text style={styles.keyHow}>{t(wait.pin.entry === 1 ? '처음 입력' : '확인 입력')}</Text>
+          <Text style={styles.pinBoxes}>{pinBoxes(wait.pin.kept)}</Text>
+        </View>}
+        {!!wait.substeps?.length && <View accessibilityRole="list" testID="board-step-substeps">{wait.substeps.map((part, i) =>
+          <Text key={part} style={styles.small}>{`${i + 1}. ${t(part)}`}</Text>)}</View>}
         {!!step.led && <Text style={styles.small}>{t('표시등') + ' · ' + t(step.led)}</Text>}
       </View>
     </View>
@@ -158,6 +187,7 @@ export function BoardStepPanel({wait, t}: {wait: BoardWait; t: (ko: string) => s
 const ink = '#f4f8ed', mint = '#d4efa7', soft = '#cfe0cf', green = '#174b38';
 const styles = StyleSheet.create({
   panel: {backgroundColor: green, borderRadius: 14, padding: 14, gap: 10},
+  pinBoxes: {color: '#fff', fontFamily: font, fontSize: 22, letterSpacing: 6},
   head: {flexDirection: 'row', justifyContent: 'space-between', gap: 10},
   headText: {color: mint, fontFamily: font, fontSize: 13, flexShrink: 1}, headCount: {color: '#fff', fontFamily: font, fontSize: 13, fontWeight: '700'},
   track: {flexDirection: 'row', gap: 4}, trackItem: {flex: 1, minWidth: 0},

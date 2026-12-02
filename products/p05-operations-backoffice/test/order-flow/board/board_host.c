@@ -291,6 +291,10 @@ static bool device_pilot_active(void) { return true; } /* a commercial board: it
 /* ---- the PIN, buttons and lamp ---- */
 static bool pin_is_right = true;
 int device_recovery_pin(bool virgin) { (void)virgin; return pin_is_right ? 0 : -1; }
+/* The PIN's progress observer (device_recovery_pin.c): this board's PIN is not entered press by
+ * press, so the observer is kept and never called. */
+static device_pin_progress pin_observer;
+void device_recovery_pin_progress(device_pin_progress observer) { pin_observer = observer; }
 int device_recovery_pin_guarded(bool virgin, device_pin_guard guard, void *context)
 {
 	return guard(context, false, 0) ? device_recovery_pin(virgin) : -1;
@@ -467,10 +471,37 @@ static int sign(void *context, const uint8_t digest[32], uint8_t signature[64]);
 void device_pilot_button(uint32_t prompt, bool approved);
 void device_pilot_button_reset(void);
 int device_install_verify_authority(const uint8_t *data, size_t length, const uint8_t signature[64]);
+/* Board-held enrollment (board-held-enrollment.md 4.1, 4.3): the enrollment document's reply and
+ * the SW4 window of the session. This board has no SW4: `connect` opens every session as if it had
+ * been pressed. */
+static bool session_window;
+static uint8_t document[NU54_OWNER_DOCUMENT_HEADER + NU54_INSTALL_BUNDLE_MAX];
+static void sys_put_be16(uint16_t value, uint8_t *out) { out[0] = (uint8_t)(value >> 8); out[1] = (uint8_t)value; }
+static int device_install_document(uint8_t *bundle, size_t capacity, size_t *length);
+/* The registering phone's time (device_pilot.c), and the answer that it waits for the registration. */
+static struct {
+	nu54_install_clock_told told;
+	bool pending;
+} registration_clock;
+static void device_install_clock_answer(int result, uint8_t reply[NU54_CLOCK_SET_REPLY_SIZE]);
 #ifdef NU54_TOKEN_UNIT
 #include "token_unit.h"
 #endif
 #include "board_pilot.h"
+
+/* As device_install.c's: the board's time as it is, with the board's own clock records. */
+static void device_install_clock_answer(int result, uint8_t reply[NU54_CLOCK_SET_REPLY_SIZE])
+{
+	const uint64_t earliest = device_install_earliest();
+	const nu54_install_clock clock = {earliest, max_offset, clock_saved.phone_days, hold_after(earliest)};
+	nu54_install_clock_reply(result, &clock, policy.not_after, reply);
+}
+
+/* The stored grant, as this board keeps it (it checks no signature and no floor; see below). */
+static int device_install_document(uint8_t *bundle, size_t capacity, size_t *length)
+{
+	return device_install_policy() && !grant_read(bundle, capacity, length) ? 0 : -1;
+}
 
 /* ---- commands ---- */
 static size_t unhex(const char *text, uint8_t *out, size_t capacity)
@@ -598,6 +629,8 @@ static void start(const char *epoch_text, const char *peer_text, const char *fro
 	}
 	connection = &phone;
 	bound = false;
+	/* The run's phone stands for one the user connected right after pressing SW4, so it may register. */
+	session_window = true;
 	journal_new_session();
 	session_began = k_uptime_get();
 	deadline = session_began + PILOT_TIMEOUT_MS;
@@ -684,6 +717,16 @@ static void command(char *line)
 		assert(!device_spending_sign(digest, signature));
 		say_bytes("signature", signature, 64);
 		return;
+	}
+	else if (!strcmp(word, "later")) {
+		/* Seconds pass at once: the board's running time, and with it its clock, jump ahead. */
+		boot_at -= strtoll(arguments[0], NULL, 10) * 1000;
+	}
+	else if (!strcmp(word, "recover")) {
+		/* The open session becomes one of SW3's recovery window, as poll_tls binds it there: its requests
+		 * go through the recovery list of manage (board-held-enrollment.md 12.5). A new session ends it. */
+		recovering = connection != NULL;
+		recovery_window = k_uptime_get() + 120000;
 	}
 	else if (!strcmp(word, "boot")) { boot(); return; }
 	else if (!strcmp(word, "factory")) {

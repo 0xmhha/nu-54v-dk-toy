@@ -26,6 +26,10 @@ int device_install_load(const uint8_t *, size_t, mbedtls_x509_crt *, mbedtls_x50
 int device_install_restore(uint8_t *bundle, size_t capacity, mbedtls_x509_crt *, mbedtls_x509_crt *,
 			   mbedtls_pk_context *, device_tls_v2_profile [2]);
 int64_t device_install_keep_time(void);
+/* The enrollment document (board-held-enrollment.md 4.1): the grant in use, as it is stored, read
+ * back and checked against the committed floor, so that a copy that is not the grant in use (a
+ * write that failed, an older one) is never given out. 0 with *length set, else -1. */
+int device_install_document(uint8_t *bundle, size_t capacity, size_t *length);
 /* The registered owner's phone tells the time; the caller has checked who asks. Forward only,
  * before the grant's end, not from a session older than CONFIG_NU54_CLOCK_SESSION_SECONDS, saved
  * before it is used. Returns one of the results of nu54_install_clock_set with the reply written,
@@ -41,6 +45,8 @@ int64_t device_install_keep_time(void);
  * `hold_seconds` is the running time for which an order that is open now must stay open whatever
  * the new time says (device_order_hold_seconds). It is saved in the same write as the time, so
  * that a restart right after the move keeps it. */
+/* The answer to a time message that moves nothing now, with the board's time as it is. */
+void device_install_clock_answer(int result, uint8_t reply[NU54_CLOCK_SET_REPLY_SIZE]);
 int device_install_set_time(const nu54_install_clock_told *told, bool button, uint64_t hold_seconds,
 			    uint8_t reply[NU54_CLOCK_SET_REPLY_SIZE]);
 /* Call when an order is approved, before its signature is stored or sent: the order must count as

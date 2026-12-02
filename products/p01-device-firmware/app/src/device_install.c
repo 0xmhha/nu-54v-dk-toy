@@ -515,6 +515,16 @@ int device_install_restore(uint8_t *bundle, size_t capacity, mbedtls_x509_crt *c
 	return 0;
 }
 
+int device_install_document(uint8_t *bundle, size_t capacity, size_t *length)
+{
+	nu54_install_policy decoded;
+	size_t ca_length, board_length;
+	return active && bundle && length && !grant_read(bundle, capacity, length) &&
+	       !nu54_install_restore(bundle, *length, identity, payer, &floor, hash, device_install_verify_authority,
+				     &decoded, &ca_length, &board_length) &&
+	       decoded.revision == policy.revision ? 0 : -1;
+}
+
 /* The hold of the saved time while it still lies ahead of `earliest`, else none. */
 static uint64_t hold_after(uint64_t earliest)
 {
@@ -545,6 +555,13 @@ int64_t device_install_keep_time(void)
  * as a board time, in the same record and the same write as the moved time: whatever a restart
  * finds, it finds both or neither. That covers the orders approved before the move. One that is
  * approved after it brings its own hold (device_install_hold_order). */
+void device_install_clock_answer(int result, uint8_t reply[NU54_CLOCK_SET_REPLY_SIZE])
+{
+	const uint64_t earliest = device_install_earliest();
+	const nu54_install_clock clock = {earliest, max_offset, clock_saved.phone_days, hold_after(earliest)};
+	nu54_install_clock_reply(result, &clock, policy.not_after, reply);
+}
+
 int device_install_set_time(const nu54_install_clock_told *told, bool button, uint64_t hold_seconds,
 			    uint8_t reply[NU54_CLOCK_SET_REPLY_SIZE])
 {

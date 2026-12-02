@@ -111,7 +111,7 @@ export function WalletCustomNetworkScreen({profiles, save, readAddress, found, d
     {active && <>
       <Text selectable style={styles.label}>{active.name} · {active.chainId} · {active.genesis}</Text>
       <Text selectable style={styles.label}>{active.explorer}</Text>
-      {button(t('개인 기기 찾기'), discover)}
+      {button(t('하드월렛 기기 찾기'), discover)}
       {found.map(item => <View key={item.address}>{button(t('입금 잔액 다시 확인') + ' · ' + item.name,
         () => refresh(item.address))}</View>)}
     </>}

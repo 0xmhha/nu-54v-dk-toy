@@ -145,6 +145,9 @@ class OwnerWalletModule(context: ReactApplicationContext) : NativeOwnerWalletSpe
     override fun publicIdentity(promise: Promise) = resolve(promise) {
         Base64.encodeToString(keys.identity().certificate.publicKey.encoded, Base64.NO_WRAP)
     }
+    override fun ownerCertificate(promise: Promise) = resolve(promise) {
+        Base64.encodeToString(keys.ownerCertificate(), Base64.NO_WRAP)
+    }
     override fun randomBytes(size: Double, promise: Promise) = resolve(promise) {
         require(size == size.toInt().toDouble() && size.toInt() in 1..64)
         Base64.encodeToString(ByteArray(size.toInt()).also(SecureRandom()::nextBytes), Base64.NO_WRAP)
@@ -160,7 +163,8 @@ class OwnerWalletModule(context: ReactApplicationContext) : NativeOwnerWalletSpe
     @Synchronized
     override fun signChallenge(record: String, promise: Promise) = resolve(promise) {
         val session = requireNotNull(tls)
-        require(session.ready && System.currentTimeMillis()-tlsStarted in 0..90_000)
+        // A board the phone has not checked yet gets no registration signature.
+        require(session.ready && !session.discovery && System.currentTimeMillis()-tlsStarted in 0..90_000)
         val bytes = Base64.decode(record, Base64.NO_WRAP)
         val owner = MessageDigest.getInstance("SHA-256").digest(keys.identity().certificate.publicKey.encoded)
         Base64.encodeToString(keys.sign(bytes, owner), Base64.NO_WRAP)

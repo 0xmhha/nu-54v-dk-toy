@@ -59,7 +59,11 @@ int device_tls_bootstrap_bind(mbedtls_ssl_context *tls, const mbedtls_x509_crt *
 					      sizeof(NU54_INSTALL_BOOTSTRAP_EXPORTER) - 1, nonce, 32, 1);
 }
 
-static int configure_profile(device_tls_v2_profile *profile, const char *alpn,
+/* `authmode` optional lets a client through the handshake whose certificate does not chain to the
+ * CA. The handshake still requires the client's CertificateVerify by the key in its certificate
+ * whenever it sends one (ssl_tls13_server.c, MBEDTLS_SSL_CLIENT_CERTIFICATE), and peer_pin decides
+ * afterwards. Only the owner's management route uses it (board-held-enrollment.md 4.2). */
+static int configure_profile(device_tls_v2_profile *profile, const char *alpn, int authmode,
 			    const mbedtls_x509_crt *ca, mbedtls_x509_crt *board, mbedtls_pk_context *board_key)
 {
 	if (!profile || !ca || !board_key || !alpn ||
@@ -72,7 +76,7 @@ static int configure_profile(device_tls_v2_profile *profile, const char *alpn,
 	if (!result) {
 		mbedtls_ssl_conf_min_tls_version(&profile->config, MBEDTLS_SSL_VERSION_TLS1_3);
 		mbedtls_ssl_conf_max_tls_version(&profile->config, MBEDTLS_SSL_VERSION_TLS1_3);
-		mbedtls_ssl_conf_authmode(&profile->config, MBEDTLS_SSL_VERIFY_REQUIRED);
+		mbedtls_ssl_conf_authmode(&profile->config, authmode);
 		mbedtls_ssl_conf_tls13_key_exchange_modes(&profile->config, MBEDTLS_SSL_TLS1_3_KEY_EXCHANGE_MODE_EPHEMERAL);
 		mbedtls_ssl_conf_ca_chain(&profile->config, (mbedtls_x509_crt *)ca, NULL);
 		result = mbedtls_ssl_conf_own_cert(&profile->config, board, board_key);
@@ -88,13 +92,15 @@ int device_tls_v2_configure(device_tls_v2_profile *profile, nu54_v2_profile rout
 			    const mbedtls_x509_crt *ca, mbedtls_x509_crt *board, mbedtls_pk_context *board_key)
 {
 	if (route != NU54_V2_MANAGEMENT && route != NU54_V2_PAYMENT) return -1;
-	return configure_profile(profile, nu54_v2_alpn(route), ca, board, board_key);
+	return configure_profile(profile, nu54_v2_alpn(route),
+				 route == NU54_V2_MANAGEMENT ? MBEDTLS_SSL_VERIFY_OPTIONAL : MBEDTLS_SSL_VERIFY_REQUIRED,
+				 ca, board, board_key);
 }
 
 int device_tls_recovery_configure(device_tls_v2_profile *profile, const mbedtls_x509_crt *ca,
 				  mbedtls_x509_crt *board, mbedtls_pk_context *board_key)
 {
-	return configure_profile(profile, ACCESSORY_ALPN, ca, board, board_key);
+	return configure_profile(profile, ACCESSORY_ALPN, MBEDTLS_SSL_VERIFY_REQUIRED, ca, board, board_key);
 }
 
 static bool epoch_seconds(const mbedtls_x509_time *time, uint64_t *out)
@@ -128,18 +134,49 @@ bool device_tls_v2_certificate_current(const mbedtls_x509_crt *certificate, uint
 	return certificate_window(certificate, now, &from, &until) == NU54_CERTIFICATE_CURRENT;
 }
 
+/* One certificate the phone made for itself: issuer and subject are the same name, and the
+ * certificate's own P-256 key made its ECDSA SHA-256 signature. It shows no more than "the holder
+ * of this key", which the TLS CertificateVerify proves already. Checking the signature makes
+ * "self-signed" exact, so that a certificate naming another issuer, ours included, stays refused. */
+static bool self_signed(const mbedtls_x509_crt *peer)
+{
+	static const uint8_t ecdsa_sha256[] = {0x2a, 0x86, 0x48, 0xce, 0x3d, 0x04, 0x03, 0x02};
+	if (!peer || peer->next || !peer->subject_raw.len || peer->issuer_raw.len != peer->subject_raw.len ||
+	    memcmp(peer->issuer_raw.p, peer->subject_raw.p, peer->subject_raw.len)) return false;
+	unsigned char *p = peer->tbs.p + peer->tbs.len;
+	const unsigned char *end = peer->raw.p + peer->raw.len;
+	mbedtls_asn1_buf algorithm, parameters;
+	size_t length, used;
+	uint8_t digest[32];
+	return mbedtls_pk_get_bitlen(&peer->pk) == 256 &&
+	       !mbedtls_asn1_get_alg(&p, end, &algorithm, &parameters) && algorithm.len == sizeof(ecdsa_sha256) &&
+	       !memcmp(algorithm.p, ecdsa_sha256, sizeof(ecdsa_sha256)) && !parameters.len &&
+	       !mbedtls_asn1_get_bitstring_null(&p, end, &length) && p + length == end &&
+	       psa_hash_compute(PSA_ALG_SHA_256, peer->tbs.p, peer->tbs.len, digest, sizeof(digest), &used) == PSA_SUCCESS &&
+	       used == sizeof(digest) &&
+	       !mbedtls_pk_verify_ext(MBEDTLS_PK_SIGALG_ECDSA, (mbedtls_pk_context *)&peer->pk, MBEDTLS_MD_SHA256,
+				      digest, sizeof(digest), p, length);
+}
+
 /* `validity`, when given, receives the period in which every certificate the peer sent is valid,
  * and a certificate that is not valid yet at `now` is then left to the caller. One that has ended
- * is refused in either case. */
-static int peer_pin(mbedtls_ssl_context *tls, const char *alpn, const char *role,
+ * is refused in either case.
+ *
+ * `self_issued` admits, besides a chain to the CA, a self-signed certificate (self_signed). The
+ * handshake of that route is optional (configure_profile), so the verify result is read here: a
+ * missing certificate is refused by the role check, and every flag but "not trusted" (usage,
+ * extended usage, time, algorithm, key size) is refused whoever the issuer is. */
+static int peer_pin(mbedtls_ssl_context *tls, const char *alpn, const char *role, bool self_issued,
 		    const uint8_t expected_peer[NU54_V2_PEER_SIZE], uint8_t output[NU54_V2_PEER_SIZE], uint64_t now,
 		    device_tls_v2_validity *validity)
 {
-	if (!tls || !role || (!expected_peer && !output) || mbedtls_ssl_get_version_number(tls) != MBEDTLS_SSL_VERSION_TLS1_3 ||
-	    mbedtls_ssl_get_verify_result(tls) != 0) return -1;
+	if (!tls || !role || (!expected_peer && !output) || mbedtls_ssl_get_version_number(tls) != MBEDTLS_SSL_VERSION_TLS1_3)
+		return -1;
+	const uint32_t verified = mbedtls_ssl_get_verify_result(tls);
 	const char *selected = mbedtls_ssl_get_alpn_protocol(tls);
 	const mbedtls_x509_crt *peer = mbedtls_ssl_get_peer_cert(tls);
 	if (!selected || strcmp(selected, alpn) || !role_certificate(peer, role)) return -1;
+	if (verified && !(self_issued && verified == MBEDTLS_X509_BADCERT_NOT_TRUSTED && self_signed(peer))) return -1;
 	device_tls_v2_validity all = {.from = 0, .until = UINT64_MAX};
 	for (const mbedtls_x509_crt *entry = peer; entry; entry = entry->next) {
 		uint64_t from, until;
@@ -159,7 +196,7 @@ static int peer_pin(mbedtls_ssl_context *tls, const char *alpn, const char *role
 
 int device_tls_recovery_pin(mbedtls_ssl_context *tls, const uint8_t expected_peer[32], uint64_t now)
 {
-	return peer_pin(tls, ACCESSORY_ALPN, "urn:nu54:role:recovery-accessory", expected_peer, NULL, now, NULL);
+	return peer_pin(tls, ACCESSORY_ALPN, "urn:nu54:role:recovery-accessory", false, expected_peer, NULL, now, NULL);
 }
 
 int device_tls_v2_bind(mbedtls_ssl_context *tls, nu54_v2_link *link, nu54_v2_profile route,
@@ -173,7 +210,7 @@ int device_tls_v2_bind(mbedtls_ssl_context *tls, nu54_v2_link *link, nu54_v2_pro
 	/* Only a pinned owner may come with a certificate that is not valid yet. */
 	if (!alpn || (!expected_peer && route != NU54_V2_MANAGEMENT) ||
 	    (validity && (!expected_peer || route != NU54_V2_MANAGEMENT)) ||
-	    peer_pin(tls, alpn, role, expected_peer, identity, now, validity)) return -1;
+	    peer_pin(tls, alpn, role, route == NU54_V2_MANAGEMENT, expected_peer, identity, now, validity)) return -1;
 	uint8_t epoch[NU54_V2_EPOCH_SIZE];
 	if (mbedtls_ssl_export_keying_material(tls, epoch, sizeof(epoch), NU54_V2_EXPORTER_LABEL,
 					      sizeof(NU54_V2_EXPORTER_LABEL) - 1,

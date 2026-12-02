@@ -14,6 +14,7 @@
 #define NU54_ADV_SCHEDULE_H
 
 #include <stdbool.h>
+#include <stddef.h>
 #include <stdint.h>
 
 /* Advertising interval limits of the Bluetooth Core Specification: 20 ms and 10.24 s. */
@@ -124,5 +125,20 @@ nu54_idle_verdict nu54_owner_wait_idle_verdict(bool owner_absent, bool engaged, 
  * tells the caller to mark the central as begun. limit_seconds 0: no limit. */
 nu54_idle_verdict nu54_owned_link_verdict(bool begun, bool engaged, int64_t connected_ms, int64_t now_ms,
 					  uint32_t limit_seconds);
+
+/* The name an owner's phone sees in the scan response before it connects (owner decision of
+ * 2026-12-02): "NU54 " and the last six lowercase hex digits of the board's device identifier
+ * (the 32 bytes of the install offer and of the status, which the app shows as the board ID's
+ * end). Writes NU54_ADV_OWNER_NAME_SIZE characters, no terminator, and returns that length; with no
+ * identifier it writes nothing and returns 0 (the caller then uses the common name). */
+#define NU54_ADV_OWNER_NAME_SIZE 11
+size_t nu54_adv_owner_name(const uint8_t device[32], char out[NU54_ADV_OWNER_NAME_SIZE]);
+
+/* The board's state in the scan response (owner decision of 2026-12-02), as manufacturer-specific
+ * data: company 0xFFFF (the test id, little-endian), 'N', '5', then flags; bit 0: SW4's window
+ * (installation and registration) is open. The same on every board but for the flag. */
+#define NU54_ADV_OWNER_STATE_SIZE 5
+#define NU54_ADV_OWNER_STATE_WINDOW 0x01
+void nu54_adv_owner_state(bool window, uint8_t out[NU54_ADV_OWNER_STATE_SIZE]);
 
 #endif /* NU54_ADV_SCHEDULE_H */

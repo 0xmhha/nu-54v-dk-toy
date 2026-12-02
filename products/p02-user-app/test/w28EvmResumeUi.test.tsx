@@ -90,7 +90,7 @@ test.each(fixtures)('W28 EVM $chain approves checked raw bytes and reloads the o
     });
     await tap('전송 내용 검토');
     expect(mockSigner).not.toHaveBeenCalled();
-    await tap('개인 기기 찾기');
+    await tap('하드월렛 기기 찾기');
     await tap('기기에 전송 승인 요청');
     expect(mockSigner).toHaveBeenCalledTimes(1);
     expect(JSON.parse(mockStored).pendingEvm).toMatchObject({raw:fixture.raw,hash:fixture.hash,submitted:false,

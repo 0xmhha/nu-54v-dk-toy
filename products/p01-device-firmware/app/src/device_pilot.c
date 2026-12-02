@@ -144,6 +144,8 @@ static int64_t deadline, enrollment_window, recovery_window;
 /* The owner's certificate is not valid yet by a clock that may be late: this session may tell the
  * time and nothing else (nu54_install_session_admits). */
 static bool clock_only;
+/* This management session was bound while SW4's window was open (nu54_owner_session_admits). */
+static bool session_window;
 static device_tls_v2_validity session_validity; /* of the owner's certificates, where they were asked for */
 static int64_t session_began;                   /* uptime at the first byte of this TLS session */
 static nu54_owner_idle owner_idle;
@@ -161,6 +163,13 @@ static struct {
 	int64_t until;
 	bool pending;
 } clock_wait;
+/* The time the registering phone told in its registration session (owner decision of 2026-12-02).
+ * It is taken when this session's registration completes, as if SW1 were pressed for it: the
+ * registration had SW1 and the PIN. Nothing moves if the registration does not complete. */
+static struct {
+	nu54_install_clock_told told;
+	bool pending;
+} registration_clock;
 /* One at a time, in RAM, kept across sessions so that the operator has time to answer. */
 #define RESET_NONCE_MS (15 * 60 * 1000)
 static uint8_t reset_nonce[32];
@@ -198,6 +207,11 @@ static int present_limits(void *context,const uint8_t *preimage,size_t length)
 enum install_phase { INSTALL_IDLE, INSTALL_HANDSHAKE, INSTALL_SEND_OFFER, INSTALL_RECEIVE_GRANT, INSTALL_ACK };
 static enum install_phase install_phase;
 static uint8_t install_bundle[2 + NU54_INSTALL_BUNDLE_MAX];
+#if defined(CONFIG_NU54_SPENDING_PROFILE)
+/* The reply to NU54_OWNER_DOCUMENT_OP. Not install_bundle: a station may be writing its ticket there
+ * through another connection while a phone reads the document. */
+static uint8_t document[NU54_OWNER_DOCUMENT_HEADER + NU54_INSTALL_BUNDLE_MAX];
+#endif
 static uint8_t install_offer[NU54_INSTALL_BOUND_OFFER_SIZE];
 static uint8_t install_public[NU54_INSTALL_BOOTSTRAP_PUBLIC_SIZE];
 static size_t install_used, install_total;
@@ -312,6 +326,17 @@ static void reset_link(void)
 static bool session_live(int64_t now)
 {
 	if (!connection) return false;
+#if defined(CONFIG_NU54_SPENDING_PROFILE)
+	/* A registration whose proof waits for SW1 and the two PINs (owner decision of 2026-12-02) lives
+	 * until its own expiry, in board time and at most NU54_OWNER_ENROLLMENT_SECONDS after its start,
+	 * and not only the session's 120 s. It ends at once when the registration completes or is
+	 * refused, or the PIN entry fails (each ends the session), or the link drops. */
+	const nu54_vault *owned = device_vault_owner();
+	if (!owner_idle.generation && now >= deadline && enrollment.proven && session_window && !recovering &&
+	    enrollment.record[1] == NU54_OWNER_REGISTER && owned->enabled &&
+	    (!owned->record.generation || (owned->record.flags & NU54_VAULT_RELEASED)))
+		return trusted_now() < enrollment.expiry;
+#endif
 	if (!owner_idle.generation) return now < deadline;
 
 	const nu54_vault *vault = device_vault_owner();
@@ -337,6 +362,7 @@ static bool owner_pin_live(void *context, bool local_input, uint32_t input_promp
 }
 
 /* Called with the mutex held, and returns with it held. */
+
 static int pilot_pin(bool virgin, uint32_t prompt)
 {
 	bool guarded = owner_idle.generation != 0;
@@ -392,6 +418,25 @@ static int send_frame(void *context, const uint8_t *frame, size_t length)
 	memcpy(packet + 2, frame, length);
 	return mbedtls_ssl_write(&tls, packet, length + 2) == (int)(length + 2) ? 0 : -1;
 }
+
+#if defined(CONFIG_NU54_SPENDING_PROFILE)
+/* The registering phone that offered progress (op 0x76) hears the PIN entry: the entry and the
+ * digits kept so far, never a digit (owner decision of 2026-12-02). The PIN entry runs on the button
+ * thread with the lock released (pilot_pin); this takes it for the send. */
+static void registration_pin_progress(uint8_t entry, uint8_t kept)
+{
+	k_mutex_lock(&pilot_lock, K_FOREVER);
+	uint8_t body[NU54_V2_PIN_PROGRESS_SIZE];
+	if (connection && link.approval_generation && enrollment.proven && link.pending_expiry &&
+	    !nu54_v2_pin_progress_body(entry, kept, link.approval_generation, body)) {
+		nu54_v2_request note = {.command = NU54_V2_APPROVAL_PROGRESS, .expires = link.pending_expiry,
+			.payload = body, .payload_length = sizeof(body)};
+		memcpy(note.id, link.pending_id, sizeof(note.id));
+		(void)nu54_v2_link_send(&link, &note, send_frame, NULL);
+	}
+	k_mutex_unlock(&pilot_lock);
+}
+#endif
 
 static int present(void *context, const uint8_t *preimage, size_t length)
 {
@@ -790,6 +835,8 @@ static int manage(nu54_v2_request *request, uint64_t now, const nu54_install_pol
 	     request->payload[0] != 7
 #if defined(CONFIG_NU54_SPENDING_PROFILE)
 	     && request->payload[0] != NU54_SPEND_RESET_NONCE_OP && request->payload[0] != NU54_SPEND_OPERATOR_RESET_OP
+	     /* A new phone checks the original board in a lost-phone replacement (decision of 2026-12-02). */
+	     && request->payload[0] != NU54_OWNER_DOCUMENT_OP
 #endif
 	     ))) return -1;
 	switch (request->payload[0]) {
@@ -1191,8 +1238,38 @@ static int manage(nu54_v2_request *request, uint64_t now, const nu54_install_pol
 		request->payload_length = sizeof(reply);
 		return nu54_v2_link_send(&link, request, send_frame, NULL);
 	}
+#if defined(CONFIG_NU54_SPENDING_PROFILE)
+	case NU54_OWNER_DOCUMENT_OP: { /* the stored grant, for the phone to check (board-held-enrollment.md 4.1),
+					also in the SW3 recovery session */
+		size_t length;
+		if (request->payload_length != 1 ||
+		    device_install_document(document + NU54_OWNER_DOCUMENT_HEADER,
+					    sizeof(document) - NU54_OWNER_DOCUMENT_HEADER, &length)) return -1;
+		document[0] = NU54_OWNER_DOCUMENT_OP;
+		sys_put_be16((uint16_t)length, document + 1);
+		request->command = NU54_V2_REPLY;
+		request->payload = document;
+		request->payload_length = NU54_OWNER_DOCUMENT_HEADER + length;
+		return nu54_v2_link_send(&link, request, send_frame, NULL);
+	}
+#endif
 	case NU54_V2_APPROVAL_PROGRESS_OP: {
 		uint64_t generation = vault->record.generation;
+#if defined(CONFIG_NU54_SPENDING_PROFILE)
+		if (vault->enabled && owner_absent(vault)) {
+			/* The registering phone asks to hear at once when SW1 took its registration and the PIN
+			 * entry begins (device_pilot_button). It names the generation the registration gives. */
+			if (generation == UINT64_MAX) return -1;
+			generation++;
+			if (recovering || !session_window || enrollment.issued || link.peer != NU54_V2_OWNER ||
+			    link.approval_generation || request->expires <= now || policy->payer_generation != generation ||
+			    !nu54_v2_approval_progress_offer(request->payload, request->payload_length, generation))
+				return -1;
+			request->command = NU54_V2_REPLY;
+			if (nu54_v2_link_send(&link, request, send_frame, NULL)) return -1;
+			return nu54_v2_link_enable_approval_progress(&link, generation);
+		}
+#endif
 		if (recovering || enrollment.issued || !vault->enabled ||
 		    (vault->record.flags & NU54_VAULT_REVOKED) ||
 		    !payment_generation_current(policy) || policy->payer_role != NU54_V2_OWNER_ROLE ||
@@ -1238,7 +1315,7 @@ static int manage(nu54_v2_request *request, uint64_t now, const nu54_install_pol
 #endif
 		if (request->payload_length != 34 || !device_install_independent_peer(request->payload + 2)) return -1;
 		if (recovering ? nu54_owner_begin_lost(&enrollment, vault, &owner_crypto, &link, request, now) :
-		    nu54_owner_begin(&enrollment, vault, &owner_crypto, &link, request, now, policy->owner))
+		    nu54_owner_begin(&enrollment, vault, &owner_crypto, &link, request, now, NULL))
 			return -1;
 		response = enrollment.record;
 		response_length = sizeof(enrollment.record);
@@ -1571,6 +1648,26 @@ static int clock_session_goes_on(void)
 static int clock_request(nu54_v2_request *request, const nu54_install_policy *policy)
 {
 	uint8_t reply[NU54_CLOCK_SET_REPLY_SIZE];
+	const nu54_vault *vault = device_vault_owner();
+	if (vault->enabled && owner_absent(vault)) {
+		/* The phone that started a registration in this session tells its time before its proof.
+		 * The board keeps it for the registration; the answer says that it waits (for the
+		 * registration's SW1). nu54_owner_session_admits let only a session of SW4's window here. */
+		const uint8_t *body = request->payload;
+		if (!session_window || recovering || !enrollment.issued || enrollment.proven || registration_clock.pending ||
+		    enrollment.record[1] != NU54_OWNER_REGISTER || request->payload_length != NU54_CLOCK_SET_REQUEST_SIZE ||
+		    body[0] != NU54_CLOCK_SET_OP) return -1;
+		const int64_t uptime = k_uptime_get();
+		registration_clock.told = (nu54_install_clock_told){.time = sys_get_be64(body + 1), .expires = request->expires,
+			.session_seconds = uptime > session_began ? ((uint64_t)(uptime - session_began) + 999u) / 1000u : 0,
+			.received = uptime};
+		registration_clock.pending = true;
+		device_install_clock_answer(NU54_CLOCK_BUTTON, reply);
+		request->command = NU54_V2_REPLY;
+		request->payload = reply;
+		request->payload_length = sizeof(reply);
+		return nu54_v2_link_send(&link, request, send_frame, NULL) ? -1 : 0;
+	}
 	if (!clock_teller(device_vault_owner(), policy) || request->payload_length != NU54_CLOCK_SET_REQUEST_SIZE ||
 	    request->payload[0] != NU54_CLOCK_SET_OP) return -1;
 	const int64_t uptime = k_uptime_get();
@@ -1639,6 +1736,10 @@ static int frame(const uint8_t *data, size_t length)
 	if (spend_action.pending || clock_wait.pending) return -1;
 #endif
 	if (!nu54_install_session_admits(clock_only, request.command)) return -1;
+	/* A phone that is not the registered owner asks only what nu54_owner_session_admits lists. */
+	if (profile == NU54_V2_MANAGEMENT && !recovering &&
+	    !nu54_owner_session_admits(device_vault_owner(), link.peer_identity, request.command, request.payload,
+				       request.payload_length, session_window)) return -1;
 	if (request.command == NU54_V2_CLOCK) {
 #if defined(CONFIG_NU54_SPENDING_PROFILE)
 		return clock_request(&request, policy);
@@ -1812,12 +1913,21 @@ static int bind_session(const nu54_vault *vault, const uint8_t *pin, uint64_t no
 #endif
 	if (device_tls_v2_bind(&tls, &link, profile, pin, &journal, now, early)) return -1;
 	clock_only = early && nu54_install_certificate_window(early->from, early->until, now) != NU54_CERTIFICATE_CURRENT;
+#if defined(CONFIG_NU54_SPENDING_PROFILE)
+	memset(&registration_clock, 0, sizeof(registration_clock)); /* a new session told no time */
+	/* A board without an owner may be behind the phone after a restart, and only the owner tells it
+	 * the time (after the registration). Until then its requests are not refused for an expiry far
+	 * ahead of the board's clock; they must still lie ahead (decision of 2026-12-02). */
+	if (profile == NU54_V2_MANAGEMENT && (!vault->record.generation || (vault->record.flags & NU54_VAULT_RELEASED)))
+		nu54_v2_link_allow_late_clock(&link);
+#endif
 	return 0;
 }
 
 static void poll_tls(struct k_work *ignored)
 {
 	(void)ignored;
+	struct bt_conn *refused = NULL; /* the radio link of a management session whose message was refused */
 	k_mutex_lock(&pilot_lock, K_FOREVER);
 	if (!connection) goto done;
 	if (install_phase != INSTALL_IDLE) {
@@ -1846,7 +1956,8 @@ static void poll_tls(struct k_work *ignored)
 		if (result == MBEDTLS_ERR_SSL_WANT_READ || result == MBEDTLS_ERR_SSL_WANT_WRITE) goto wait;
 		const nu54_vault *vault = device_vault_owner();
 		const uint8_t *pin = policy->terminal;
-		if (profile == NU54_V2_MANAGEMENT && !nu54_owner_session_pin(vault, policy->owner, &pin)) goto failed;
+		/* Grants name no phone: without an owner the session is pinned to none. */
+		if (profile == NU54_V2_MANAGEMENT && !nu54_owner_session_pin(vault, NULL, &pin)) goto failed;
 		if (result || trusted_now() >= policy->not_after) goto failed;
 		if (k_uptime_get() < recovery_window) {
 			if (profile != NU54_V2_MANAGEMENT || !vault->record.generation ||
@@ -1856,6 +1967,8 @@ static void poll_tls(struct k_work *ignored)
 			recovering = true;
 		} else if (bind_session(vault, pin, trusted_now())) goto failed;
 		bound = true;
+		/* Only a session that began while SW4's window was open may start a registration. */
+		session_window = profile == NU54_V2_MANAGEMENT && !recovering && install_window_live(k_uptime_get());
 #if defined(CONFIG_NU54_SPENDING_PROFILE)
 		journal_new_session();
 #endif
@@ -1869,7 +1982,13 @@ static void poll_tls(struct k_work *ignored)
 		uint8_t bytes[256];
 		int result = mbedtls_ssl_read(&tls, bytes, sizeof(bytes));
 		if (result == MBEDTLS_ERR_SSL_WANT_READ || result == MBEDTLS_ERR_SSL_WANT_WRITE) goto wait;
-		if (result <= 0 || stream(bytes, (size_t)result)) goto failed;
+		if (result <= 0) goto failed;
+		if (stream(bytes, (size_t)result)) {
+			/* reset_link leaves the radio link up, and the phone would wait for an answer that does
+			 * not come. A refused management message ends the link, so the phone learns it at once. */
+			if (profile == NU54_V2_MANAGEMENT) refused = bt_conn_ref(connection);
+			goto failed;
+		}
 	}
 wait:
 	k_work_reschedule(&worker, K_MSEC(25));
@@ -1878,6 +1997,10 @@ failed:
 	reset_link();
 done:
 	k_mutex_unlock(&pilot_lock);
+	if (refused) {
+		bt_conn_disconnect(refused, BT_HCI_ERR_REMOTE_USER_TERM_CONN);
+		bt_conn_unref(refused);
+	}
 }
 
 static int sign(void *context, const uint8_t digest[32], uint8_t signature[64])
@@ -2023,8 +2146,22 @@ void device_pilot_button(uint32_t prompt, bool approved)
 		if (recovering && (!enrollment.independent || k_uptime_get() >= recovery_window)) goto failed;
 		if (approved) {
 			bool virgin = !recovering && owner_absent(device_vault_owner());
+#if defined(CONFIG_NU54_SPENDING_PROFILE)
+			if (virgin && link.approval_generation) {
+				/* SW1 took the registration: the PIN entry begins now. A phone that offered to hear
+				 * it (op 0x76) is told at once, before the PIN, so it can show how to enter it. */
+				uint8_t progress[NU54_V2_APPROVAL_PROGRESS_SIZE];
+				nu54_v2_request note = {.command = NU54_V2_APPROVAL_PROGRESS, .expires = link.pending_expiry,
+					.payload = progress, .payload_length = sizeof(progress)};
+				memcpy(note.id, link.pending_id, sizeof(note.id));
+				if (!nu54_v2_approval_progress_body(1, link.approval_generation, progress))
+					(void)nu54_v2_link_send(&link, &note, send_frame, NULL);
+			}
+			if (virgin && link.approval_generation) device_recovery_pin_progress(registration_pin_progress);
+#endif
 			int pin = pilot_pin(virgin, prompt);
 #if defined(CONFIG_NU54_SPENDING_PROFILE)
+			device_recovery_pin_progress(NULL);
 			unowned_pin = virgin;
 			if (pin) status_led_event(NU54_EVENT_REFUSED);
 #endif
@@ -2052,6 +2189,14 @@ void device_pilot_button(uint32_t prompt, bool approved)
 		}
 #if defined(CONFIG_NU54_SPENDING_PROFILE)
 		unowned_pin = false;
+		if (first_owner && registration_clock.pending) {
+			/* The registration completed: its SW1 and PIN stand for the button. What the clock rule
+			 * says (moved, not forward, past the grant's end, late) the owner's next session reads. */
+			uint8_t moved[NU54_CLOCK_SET_REPLY_SIZE];
+			nu54_install_told_carry(&registration_clock.told, k_uptime_get());
+			(void)clock_take(&registration_clock.told, true, moved);
+		}
+		memset(&registration_clock, 0, sizeof(registration_clock));
 #endif
 #if defined(CONFIG_NU54_OWNER_WAIT_ADV)
 		/* Only this registers an owner. With one the board stops advertising by itself. */
@@ -2168,6 +2313,26 @@ bool device_pilot_waiting(void)
 }
 
 bool device_pilot_active(void) { return device_install_required(); }
+
+bool device_pilot_window_open(void)
+{
+	/* The Bluetooth side asks while it holds its own locks, and this thread may wait for those with
+	 * the pilot lock held: it never waits here, and keeps the last answer when the lock is busy. */
+	static bool open;
+	if (!k_mutex_lock(&pilot_lock, K_NO_WAIT)) {
+		open = install_window_live(k_uptime_get());
+		k_mutex_unlock(&pilot_lock);
+	}
+	return open;
+}
+
+int device_pilot_device_id(uint8_t out[32])
+{
+	/* The identity never changes once the vault holds it; no lock is taken, so the Bluetooth side
+	 * may ask while it holds its own. */
+	const nu54_vault *vault = device_vault_owner();
+	return vault->enabled ? hash(vault->record.identity, sizeof(vault->record.identity), out) : -1;
+}
 
 bool device_pilot_owner_absent(void)
 {

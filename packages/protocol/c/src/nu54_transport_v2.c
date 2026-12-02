@@ -99,6 +99,17 @@ int nu54_v2_approval_progress_body(uint8_t tag, uint64_t generation,
     return 0;
 }
 
+int nu54_v2_pin_progress_body(uint8_t entry, uint8_t kept, uint64_t generation,
+                              uint8_t out[NU54_V2_PIN_PROGRESS_SIZE])
+{
+    if (!out || !generation || (entry != 1 && entry != 2) || kept > 4) return NU54_V2_ERROR;
+    out[0] = 2;
+    out[1] = entry;
+    out[2] = kept;
+    write_be(out + 3, 8, generation);
+    return 0;
+}
+
 bool nu54_v2_approval_progress_offer(const uint8_t *body, size_t size, uint64_t current_generation)
 {
     return body && current_generation && size == NU54_V2_APPROVAL_PROGRESS_SIZE &&
@@ -126,6 +137,11 @@ int nu54_v2_link_init(nu54_v2_link *link, nu54_v2_profile profile, nu54_v2_role 
     memcpy(link->epoch, epoch, sizeof(link->epoch));
     memcpy(link->peer_identity, peer, sizeof(link->peer_identity));
     return 0;
+}
+
+void nu54_v2_link_allow_late_clock(nu54_v2_link *link)
+{
+    if (link) link->late_clock = true;
 }
 
 void nu54_v2_link_close(nu54_v2_link *link)
@@ -175,7 +191,14 @@ static bool matches_outstanding(const nu54_v2_link *link, const nu54_v2_request 
             !memcmp(body + 164, link->pending_review_quote_hash, 32) &&
             read_be(body + 224, 8) == request->expires;
     }
-    return link->approval_generation && link->pending_command == NU54_V2_PAY_PREPARE &&
+    /* The PIN entry of a registration (tag 2): as often as the proof waits, never a digit. */
+    if (request->payload_length == NU54_V2_PIN_PROGRESS_SIZE && request->payload[0] == 2)
+        return link->approval_generation && link->pending_command == NU54_V2_MANAGE && link->pending_fresh &&
+            (request->payload[1] == 1 || request->payload[1] == 2) && request->payload[2] <= 4 &&
+            read_be(request->payload + 3, 8) == link->approval_generation;
+    /* An order (PAY_PREPARE), or a registration's proof (MANAGE) whose SW1 starts the PIN. */
+    return link->approval_generation &&
+        (link->pending_command == NU54_V2_PAY_PREPARE || link->pending_command == NU54_V2_MANAGE) &&
         link->pending_fresh && !link->pending_reported && request->payload_length == NU54_V2_APPROVAL_PROGRESS_SIZE &&
         request->payload[0] == 1 && read_be(request->payload + 1, 8) == link->approval_generation;
 }
@@ -256,7 +279,7 @@ static nu54_v2_result journal_record(nu54_v2_link *link, const nu54_v2_request *
     available->retain_until = request->expires > UINT64_MAX - MAX_TTL ? UINT64_MAX : request->expires + MAX_TTL;
     /* The time command may end any time ahead. Its record is kept no longer than the record of any
      * other request can be, so that it cannot hold a place in the journal for ever. */
-    if (request->command == NU54_V2_CLOCK && available->retain_until - now > 2 * MAX_TTL)
+    if ((request->command == NU54_V2_CLOCK || link->late_clock) && available->retain_until - now > 2 * MAX_TTL)
         available->retain_until = now + 2 * MAX_TTL;
     available->profile = link->profile;
     memcpy(available->id, request->id, sizeof(available->id));
@@ -294,7 +317,8 @@ nu54_v2_result nu54_v2_link_receive(nu54_v2_link *link, const uint8_t *frame, si
     memcpy(out->id, link->body + 1, sizeof(out->id));
     out->expires = read_be(link->body + 17, 8);
     /* The time command comes from a peer whose clock is ahead of a board that was without power. */
-    if (out->expires <= now || (out->command != NU54_V2_CLOCK && out->expires - now > MAX_TTL)) return fail(link);
+    if (out->expires <= now ||
+        (out->command != NU54_V2_CLOCK && !link->late_clock && out->expires - now > MAX_TTL)) return fail(link);
     out->payload = link->body + BODY_HEADER;
     out->payload_length = link->size - BODY_HEADER;
     if (!matches_outstanding(link, out)) return fail(link);
