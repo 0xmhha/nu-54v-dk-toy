@@ -48,20 +48,32 @@ func TestPostgresPrivateRentalCollectorAuthority(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer db.Close(context.Background())
+	t.Cleanup(func() { _ = db.Close(context.Background()) })
 	exec := func(q string, args ...any) {
 		t.Helper()
 		if _, err := db.Exec(ctx, q, args...); err != nil {
 			t.Fatal(err)
 		}
 	}
-	const tenant = "17ee49c5-c96e-48cc-a2e7-261efd3ec983"
-	const branch = "966e84c6-dc18-4d57-bf86-da8e35b11aa8"
-	const actor = "3375093b-f96d-4838-9cc0-ce7bbf9577f9"
-	const device = "a207d53a-1b90-45c1-ac6d-ecedadf8d142"
-	const stream = "a6fe381f-ffe3-411e-b2bb-ef0158fc7bc8"
-	const index = "b6fe381f-ffe3-411e-b2bb-ef0158fc7bc8"
-	const account = "0x5151515151515151515151515151515151515151"
+	id := func() string {
+		t.Helper()
+		var value string
+		if err := db.QueryRow(ctx, "SELECT gen_random_uuid()::text").Scan(&value); err != nil {
+			t.Fatal(err)
+		}
+		return value
+	}
+	suffix := strings.ReplaceAll(id(), "-", "")[:12]
+	unique32 := func(tag string) []byte {
+		sum := sha256.Sum256([]byte(suffix + ":" + tag))
+		return sum[:]
+	}
+	uniqueAddr := func(tag string) string {
+		sum := sha256.Sum256([]byte(suffix + ":" + tag))
+		return strings.ToLower(common.BytesToAddress(sum[:20]).Hex())
+	}
+	tenant, branch, actor, device, stream, index := id(), id(), id(), id(), id(), id()
+	account := uniqueAddr("account")
 	const payout = "0x5252525252525252525252525252525252525252"
 	boardKey, err := crypto.GenerateKey()
 	if err != nil {
@@ -69,21 +81,30 @@ func TestPostgresPrivateRentalCollectorAuthority(t *testing.T) {
 	}
 	boardSigner := strings.ToLower(crypto.PubkeyToAddress(boardKey.PublicKey).Hex())
 	const settlement = "0x5454545454545454545454545454545454545454"
-	const role = "rental_072_fixture_authority"
-	const readerLogin = "rental_091_fixture_reader"
-	const writerLogin = "rental_091_fixture_writer"
-	const customerLogin = "rental_091_fixture_customer"
-	exec("CREATE ROLE " + readerLogin + " LOGIN IN ROLE nu54_p05_rental_authority_read")
-	exec("CREATE ROLE " + writerLogin + " LOGIN IN ROLE nu54_p05_rental_evidence")
-	exec("CREATE ROLE " + customerLogin + " LOGIN IN ROLE nu54_p05_commerce")
-	exec("CREATE ROLE " + role + " LOGIN IN ROLE nu54_p05_rental_authority")
-	defer db.Exec(context.Background(), "DROP ROLE "+role)
+	role := "rental_072_fixture_authority_" + suffix
+	readerLogin := "rental_091_fixture_reader_" + suffix
+	writerLogin := "rental_091_fixture_writer_" + suffix
+	customerLogin := "rental_091_fixture_customer_" + suffix
+	createRole := func(name, capability string) {
+		t.Helper()
+		quoted := pgx.Identifier{name}.Sanitize()
+		exec("CREATE ROLE " + quoted + " LOGIN IN ROLE " + pgx.Identifier{capability}.Sanitize())
+		t.Cleanup(func() {
+			if _, err := db.Exec(context.Background(), "DROP ROLE IF EXISTS "+quoted); err != nil {
+				t.Logf("cleanup drop role %s: %v", name, err)
+			}
+		})
+	}
+	createRole(readerLogin, "nu54_p05_rental_authority_read")
+	createRole(writerLogin, "nu54_p05_rental_evidence")
+	createRole(customerLogin, "nu54_p05_commerce")
+	createRole(role, "nu54_p05_rental_authority")
 	exec("INSERT INTO ledger.branch VALUES($1,$2,'Asia/Seoul','04:00')", branch, tenant)
-	exec("INSERT INTO ledger.login_subject VALUES('rental_072_fixture',$1)", actor)
+	exec("INSERT INTO ledger.login_subject VALUES($1,$2)", "rental_072_fixture_"+suffix, actor)
 	exec("INSERT INTO ledger.finance_grant VALUES($1,$2,'rental_manage',now()+interval '3 minutes')", branch, actor)
 	fill := func(v byte) []byte { return bytes.Repeat([]byte{v}, 32) }
-	registration, measurement, challenge, manifest := fill(1), fill(2), fill(3), fill(4)
-	board, first, peer := fill(5), make([]byte, 32), []byte{1, 2, 3, 4, 5, 6, 7}
+	registration, measurement, challenge, manifest := fill(1), fill(2), unique32("challenge"), fill(4)
+	board, first, peer := unique32("board"), make([]byte, 32), []byte{1, 2, 3, 4, 5, 6, 7}
 	deadline := time.Now().Truncate(time.Second).Add(time.Minute)
 	exec(`INSERT INTO ledger.rental_enrollment(branch_id,device_ref,generation,account_ref,withdraw_ref,revision,enrollment_digest,attested_until,attested_at)
 		VALUES($1,$2,1,$3,$4,'qualified',$5,now()+interval '2 minutes',now()-interval '1 minute')`,
@@ -140,8 +161,7 @@ func TestPostgresPrivateRentalCollectorAuthority(t *testing.T) {
 	operatorCert, _ := identity(1, "operator")
 	collectorCert, collector := identity(2, "rental-collector")
 	unregisteredCert, replacementCollector := identity(3, "rental-collector")
-	const customer = "3375093b-f96d-4838-9cc0-ce7bbf957810"
-	const otherCustomer = "3375093b-f96d-4838-9cc0-ce7bbf957811"
+	customer, otherCustomer, foreignTenant := id(), id(), id()
 	customerCert, customerPin := identity(4, "customer")
 	otherCert, otherPin := identity(5, "customer")
 	audienceCert, audience := identity(6, "w12-private-audience")
@@ -149,7 +169,7 @@ func TestPostgresPrivateRentalCollectorAuthority(t *testing.T) {
 	foreignCert, foreignPin := identity(8, "customer")
 	foreignKey := hex.EncodeToString(foreignPin[:])
 	foreign := credentials[foreignKey]
-	foreign.Tenant = "17ee49c5-c96e-48cc-a2e7-261efd3ec984"
+	foreign.Tenant = foreignTenant
 	foreign.Subject = customer
 	credentials[foreignKey] = foreign
 	for pin, subject := range map[[32]byte]string{customerPin: customer, otherPin: otherCustomer} {

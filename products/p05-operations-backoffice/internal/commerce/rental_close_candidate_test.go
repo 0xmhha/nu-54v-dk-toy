@@ -43,7 +43,7 @@ func TestPostgresProtectedCloseCandidate(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer db.Close(context.Background())
+	t.Cleanup(func() { _ = db.Close(context.Background()) })
 	run := func(sql string, args ...any) {
 		t.Helper()
 		if _, err := db.Exec(ctx, sql, args...); err != nil {
@@ -60,40 +60,64 @@ func TestPostgresProtectedCloseCandidate(t *testing.T) {
 	}
 	branch, tenant, actor, device, stream, epoch := id(), id(), id(), id(), id(), id()
 	proof, key, wrongKey := id(), id(), id()
-	const login = "protected_close_075_fixture"
-	const writerLogin = "protected_close_075_writer"
-	const readerLogin = "protected_close_075_reader"
-	const account = "0x1010101010101010101010101010101010101010"
+	suffix := strings.ReplaceAll(id(), "-", "")[:12]
+	unique32 := func(tag string) []byte {
+		sum := sha256.Sum256([]byte(suffix + ":" + tag))
+		return sum[:]
+	}
+	uniqueAddr := func(tag string) string {
+		sum := sha256.Sum256([]byte(suffix + ":" + tag))
+		return strings.ToLower(common.BytesToAddress(sum[:20]).Hex())
+	}
+	login := "protected_close_075_fixture_" + suffix
+	writerLogin := "protected_close_075_writer_" + suffix
+	readerLogin := "protected_close_075_reader_" + suffix
+	account := uniqueAddr("account")
 	const destination = "0x2020202020202020202020202020202020202020"
 	const boardSigner = "0x3030303030303030303030303030303030303030"
 	const settlement = "0x4040404040404040404040404040404040404040"
-	const signer = "0x5050505050505050505050505050505050505050"
+	signer := uniqueAddr("signer")
 	now := time.Now().UTC().Truncate(time.Second)
 	until := now.Add(2 * time.Minute)
 	fill := func(v byte) []byte { return bytes.Repeat([]byte{v}, 32) }
-	writer, audience, measurement, challenge := fill(1), fill(2), fill(4), fill(5)
+	writer, audience, measurement, challenge := fill(1), fill(2), fill(4), unique32("challenge")
+	boardID := unique32("board")
+	identityP256 := append([]byte{4}, append(unique32("p256a"), unique32("p256b")...)...)
+	regProof := unique32("regproof")
+	freezeDigest := unique32("freeze")
+	assessDigest := unique32("assess")
 	cert := &x509.Certificate{Raw: []byte("synthetic verified TLS leaf"), NotBefore: now.Add(-time.Minute), NotAfter: until}
 	collectorPin := sha256.Sum256(cert.Raw)
 	collector := collectorPin[:]
 	registeredAt := now.Add(-time.Minute)
-	run("CREATE ROLE " + login + " LOGIN IN ROLE nu54_p05_rental_close")
-	run("CREATE ROLE " + writerLogin + " LOGIN IN ROLE nu54_p05_rental_evidence")
-	run("CREATE ROLE " + readerLogin + " LOGIN IN ROLE nu54_p05_rental_authority_read")
+	createRole := func(name, capability string) {
+		t.Helper()
+		quoted := pgx.Identifier{name}.Sanitize()
+		run("CREATE ROLE " + quoted + " LOGIN IN ROLE " + pgx.Identifier{capability}.Sanitize())
+		t.Cleanup(func() {
+			if _, err := db.Exec(context.Background(), "DROP ROLE IF EXISTS "+quoted); err != nil {
+				t.Logf("cleanup drop role %s: %v", name, err)
+			}
+		})
+	}
+	createRole(login, "nu54_p05_rental_close")
+	createRole(writerLogin, "nu54_p05_rental_evidence")
+	createRole(readerLogin, "nu54_p05_rental_authority_read")
 	run("INSERT INTO ledger.branch VALUES($1,$2,'Asia/Seoul','04:00')", branch, tenant)
-	run("INSERT INTO ledger.login_subject VALUES('rental_075_fixture',$1)", actor)
+	run("INSERT INTO ledger.login_subject VALUES($1,$2)", "rental_075_fixture_"+suffix, actor)
 	run("INSERT INTO ledger.finance_grant VALUES($1,$2,'rental_manage',$3)", branch, actor, until)
 	run(`INSERT INTO ledger.rental_enrollment(branch_id,device_ref,generation,account_ref,withdraw_ref,revision,enrollment_digest,attested_until,attested_at)
 		VALUES($1,$2,1,$3,$4,'qualified',$5,$6,$7)`, branch, device, account, destination, fill(6), until, registeredAt)
 	run(`INSERT INTO ledger.rental_generation_source VALUES($1,$2,1,$3,$4,$5,'qualified',$6,$7,$8,$9,$10,$11,$12,$13,$14,$13)`,
 		branch, device, fill(6), account, destination, measurement, boardSigner, settlement, fill(7), stream, epoch, challenge, until, writerLogin)
-	run("INSERT INTO ledger.firmware_member VALUES($1,$2,'qualified',$3,$4,2,'0.0.2',false,NULL)", branch, device, fill(8), bytes.Repeat([]byte{4}, 65))
+	run("INSERT INTO ledger.firmware_member VALUES($1,$2,'qualified',$3,$4,2,'0.0.2',false,NULL)", branch, device, boardID, identityP256)
 	run(`INSERT INTO ledger.firmware_campaign(branch_id,device_ref,campaign_ref,actor_id,release_digest,version,counter,measurement,
 		challenge,challenge_until,state,proof_digest) VALUES($1,$2,$3,$4,$5,'0.0.2',2,$6,$7,$8,'verified',$9)`,
 		branch, device, id(), actor, hex.EncodeToString(fill(10)), measurement, fill(11), until, fill(12))
 	run(`INSERT INTO ledger.rental_collector_registration(branch_id,device_ref,generation,operator_ref,collector_certificate,
 		collector_peer,first_nonce,registration_proof,authority_source,valid_until)
 		SELECT $1,$2,1,$3,$4,$5,$6,$7,ledger.rental_generation_source_digest(s),$8 FROM ledger.rental_generation_source s WHERE s.branch_id=$1 AND s.device_ref=$2`,
-		branch, device, actor, collector, []byte{1, 2, 3, 4, 5, 6, 7}, make([]byte, 32), fill(13), until)
+		branch, device, actor, collector, []byte{1, 2, 3, 4, 5, 6, 7}, make([]byte, 32), regProof, until)
 	run(`INSERT INTO ledger.rental_authority_audience SELECT $1,$2,1,$3,$4,$5,ledger.rental_generation_source_digest(s),$6
 		FROM ledger.rental_generation_source s WHERE s.branch_id=$1 AND s.device_ref=$2`, branch, device, readerLogin, audience, writer, until)
 	run(`INSERT INTO ledger.rental_generation_authorized_proof(branch_id,device_ref,generation,request_key,request_digest,source_digest,enrollment_digest,
@@ -102,7 +126,7 @@ func TestPostgresProtectedCloseCandidate(t *testing.T) {
 		SELECT $1,$2,1,$3,$4,ledger.rental_generation_source_digest(s),s.enrollment_digest,s.challenge,$5,$6,$7,$7,
 		0,0,0,s.stream_ref,s.stream_generation,20,$8,$9,$10,$11,$11,$12,0,0
 		FROM ledger.rental_generation_source s WHERE s.branch_id=$1 AND s.device_ref=$2`,
-		branch, device, proof, fill(14), fill(15), fill(16), make([]byte, 32), fill(17), fill(18), now.Add(-20*time.Second), now.Add(-10*time.Second), until)
+		branch, device, proof, fill(14), freezeDigest, fill(16), make([]byte, 32), fill(17), assessDigest, now.Add(-20*time.Second), now.Add(-10*time.Second), until)
 	loginWith := func(role string) *pgx.Conn {
 		t.Helper()
 		custom := config.Copy()
@@ -144,7 +168,7 @@ func TestPostgresProtectedCloseCandidate(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	hash, sealed := fill(20), bytes.Repeat([]byte{21}, 140)
+	hash, sealed := unique32("txhash"), bytes.Repeat([]byte{21}, 140)
 	admit := func(conn *pgx.Conn, request string) (bool, error) {
 		var inserted bool
 		params := append(append([]any(nil), args...), request, plan.ReviewRef, writer, digest, time.Now().Unix()+4, signer, "5", hash, sealed)
@@ -213,7 +237,7 @@ func TestPostgresProtectedCloseCandidate(t *testing.T) {
 		t.Fatalf("renew protected source: %v", err)
 	}
 	renewed := id()
-	run(`UPDATE ledger.rental_generation_source SET challenge=$3 WHERE (branch_id,device_ref)=($1,$2)`, branch, device, fill(53))
+	run(`UPDATE ledger.rental_generation_source SET challenge=$3 WHERE (branch_id,device_ref)=($1,$2)`, branch, device, unique32("renewed-challenge"))
 	for _, table := range []string{"rental_collector_registration", "rental_authority_audience"} {
 		run(`UPDATE ledger.`+table+` m SET authority_source=ledger.rental_generation_source_digest(s)
 			FROM ledger.rental_generation_source s WHERE (m.branch_id,m.device_ref,m.generation)=(s.branch_id,s.device_ref,s.generation)
@@ -227,7 +251,7 @@ func TestPostgresProtectedCloseCandidate(t *testing.T) {
 		       p.journal_root,p.first_nonce,p.next_nonce,p.payment_entries,p.limit_entries,p.burned_entries,p.stream_ref,p.stream_generation,
 		       p.finalized_height+1,$6,$7,p.frozen_at,p.finalized_at,now(),p.fresh_until,0,0
 		FROM ledger.rental_generation_authorized_proof p JOIN ledger.rental_generation_source s USING(branch_id,device_ref,generation)
-		WHERE (p.branch_id,p.device_ref)=($1,$2)`, branch, device, renewed, fill(54), fill(55), fill(56), fill(57))
+		WHERE (p.branch_id,p.device_ref)=($1,$2)`, branch, device, renewed, fill(54), unique32("renewed-freeze"), fill(56), unique32("renewed-assess"))
 	run(`INSERT INTO ledger.rental_proof_submission VALUES($1,$2,1,$3,$4)`, branch, device, renewed, fill(58))
 	if err := scope(); err != nil || plan.ProofKey != renewed {
 		t.Fatalf("renewed attestation for the same freeze unavailable: %v", err)
@@ -237,7 +261,7 @@ func TestPostgresProtectedCloseCandidate(t *testing.T) {
 		return store.QueryRow(ctx, "SELECT ledger.rental_cleanup_freeze($1,$2,$3,$4,$5,$6,$7,$8)",
 			append(append([]any(nil), args...), writer, plan.ScopeDigest, hash)...).Scan(&frozen)
 	}
-	if err := cleanupFreeze(); err != nil || !bytes.Equal(frozen, fill(15)) {
+	if err := cleanupFreeze(); err != nil || !bytes.Equal(frozen, freezeDigest) {
 		t.Fatalf("original freeze unavailable: %v", err)
 	}
 	for _, case_ := range []struct{ field, changed, original string }{
@@ -261,7 +285,7 @@ func TestPostgresProtectedCloseCandidate(t *testing.T) {
 			run("UPDATE ledger.rental_generation_authorized_proof SET "+case_.field+"="+case_.original+" WHERE request_key=$1", renewed)
 		})
 	}
-	if err := cleanupFreeze(); err != nil || !bytes.Equal(frozen, fill(15)) {
+	if err := cleanupFreeze(); err != nil || !bytes.Equal(frozen, freezeDigest) {
 		t.Fatalf("original freeze did not survive negative checks: %v", err)
 	}
 	wrongGeneration := []any{tenant, branch, actor, device, int64(2)}
@@ -306,7 +330,7 @@ func TestPostgresProtectedCloseCandidate(t *testing.T) {
 		t.Fatalf("cleanup changed original disposition: %v", err)
 	}
 	otherActor := id()
-	run("INSERT INTO ledger.login_subject VALUES('rental_093_other_actor',$1)", otherActor)
+	run("INSERT INTO ledger.login_subject VALUES($1,$2)", "rental_093_other_actor_"+suffix, otherActor)
 	run("INSERT INTO ledger.finance_grant VALUES($1,$2,'rental_manage',$3)", branch, otherActor, until)
 	otherArgs := []any{tenant, branch, otherActor, device, int64(1)}
 	var status string
