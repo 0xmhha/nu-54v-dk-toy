@@ -82,9 +82,33 @@
 
 ## 4. 잔여 관찰 사항 및 최종 단계(실물 기기·선택 사항)
 
-1. **Android 에뮬레이터 실기동 참고**: 현재 호스트의 `emulator-5562`가 `offline` 상태이고 `emulator-5580`이 미기동 상태여서 물리 태블릿(`R83X20CJ5WT`)은 규칙상 건드리지 않았으며, `:app:compileDebugKotlin`(`BUILD SUCCESSFUL`) + 네이티브 브릿지(`CommerceHttp.kt`/`CommerceHttp.h`) 검증 + 실제 `SimV2BridgeClient`↔`serve-v2.ts` 실시간 WS E2E(`2.09ms`)로 검증을 완료했습니다. 에뮬레이터 부팅 후 `adb -s emulator-5580 reverse tcp:8092 tcp:8092`로 `serve-v2.ts`와 즉시 연동할 수 있습니다.
-2. **기존 코드 관찰 사항(Design v3.1 범위 외)**:
-   - `products/p05-operations-backoffice/internal/commerce/customer_limits.go`의 `TestRateLimiterKeepsABoundedTable`은 Go 맵 무작위 순회 샘플링으로 인한 간헐성(Run A 통과, Run B 1회 실패)이 관찰되었습니다.
+1. **Android 에뮬레이터 실기동 (`emulator-5580`) — Section 5에서 해소 완료**: 초기 검증 시 미기동 상태였던 `emulator-5580`을 후속 단계에서 직접 부팅해 P02·P04 최신 디버그 APK 설치, Metro(`:8081`) + 라이브 개발 백엔드(`opsd :8090`, `recordsd :8091`, `serve-v2.ts :8092`) `adb reverse` 연동, UI 렌더링·네비게이션·무크래시 검증을 완료했습니다(물리 태블릿 `R83X20CJ5WT` 미접촉).
+2. **기존 코드 관찰 사항 해소 (`customer_limits.go` / PG 롤 충돌 / Forge `1.8.3`) — Section 5에서 해소 완료**:
+   - `products/p05-operations-backoffice/internal/commerce/customer_limits.go`의 `TestRateLimiterKeepsABoundedTable` 간헐성은 보유 고객 보호 결정론적 eviction으로 수정해 **50/50 연속 통과**를 확인했습니다.
    - `docs/publish/09-build-your-own-hardware-wallet.md:62` 및 `docs/content/series/README.md`는 사용자 기존 로컬 편집 파일이므로 규칙상 수정하지 않았습니다(`docs/publish/` 제외 전체 **57,898**개 문서 링크 0오류).
-3. **실물 NU-54V-DK 하드웨어 최종 검증(마지막 단계)**:
-   - nRF Connect SDK v3.4.2 환경에서 `CONFIG_NU54_HW_V2=y`가 활성화된 `spending.conf` 릴리스 빌드 플래싱 후 실물 4-SW/4-LED 텔레메트리(`0x8c`), PIN 10회 잠금(`0x7fffffff`→`0x7ffffffe`), `0x5575` 전원 차단 복구, 실물 BLE 결제·역환전을 수행하면 전체 하드웨어 수용이 마무리됩니다.
+3. **실물 NU-54V-DK 하드웨어 최종 검증(마지막 단계 — 인적 개입 필요)**:
+   - nRF Connect SDK `v3.4.2` 기반 실기 타깃 3종 빌드(`shipping spending`, `TrustZone --secure-key`, `default dev`)는 **Section 5에서 0오류 컴파일·서명 산출물 검증을 완료**했습니다.
+   - 물리 보드 플래싱, 실물 4-SW/4-LED 버튼 수용(`H-04`), PIN 10회 잠금(`0x7fffffff`→`0x7ffffffe`), `0x5575` 전원 차단 복구 및 실물 BLE 결제·역환전은 물리 장비 안전 규칙에 따라 실물 보드 앞에서 수동 수행합니다.
+
+---
+
+## 5. Step 3 · Step 4 후속 구현 및 실타깃 검증 (`D1`–`D5` + Android Emulator)
+
+### 5.1 Step 3 — 에뮬레이터 라이브 UI · iOS BLE/Xcode 빌드 · 펌웨어 `H-06`/NCS `v3.4.2` 실타깃 빌드
+
+| 항목 | 대상 및 변경 파일 | 검증 실행 및 실측 결과 | 판정 |
+| :--- | :--- | :--- | :---: |
+| **Android Emulator (`emulator-5580`) 라이브 UI 검증** | `p02-user-app` (`com.nu54renter`)<br>`p04-merchant-kiosk` (`com.nu54kiosk`)<br>라이브 `opsd --dev` (`:8090`), `recordsd --dev` (`:8091`), `serve-v2.ts` (`:8092`) | - `./gradlew :app:assembleDebug` 신규 빌드: **P02 BUILD SUCCESSFUL (25s)**, **P04 BUILD SUCCESSFUL (10s)** (`install*` 태스크 미사용)<br>- `Pixel_3a_API_34_extension_level_7_arm64-v8a` `-port 5580` 격리 부팅(물리 태블릿 `R83X20CJ5WT` 완전 미접촉)<br>- `adb -s emulator-5580 reverse` (`8081`/`8090`/`8091`/`8092`) 및 백엔드 `/healthz`·`/v2/sim/state` 확인<br>- **P02**(`pid=2855`): 최초 실행 시 AVD 잔존 `localhost:8785` 디버그 설정으로 인한 RedBox를 UI 덤프로 검출 → `pm clear` 초기화 후 재검증에서 `시작하기 전에` 약관 동의 화면 **27개 UI 노드 정상 렌더링**, 필수 미체크 차단 확인, `fatal/RN-crash = 0`<br>- **P04**(`pid=4633`): `매장 주문` 화면 **17개 UI 노드 정상 렌더링** + `기존 대여 결제` 탭 네비게이션(`NU54 키오스크 / 설정 필요` 5노드 전환) 확인, `fatal/RN-crash = 0`<br>- 종료 후 `emulator-5580` 정지 및 `8081/8090/8091/8092` **ALL_PORTS_FREE** 확인 | **PASS** |
+| **iOS BLE `H-05` + Xcode 27.0 시뮬레이터 빌드 (`D4`)** | `products/p02-user-app/ios/NU54Renter/RenterBle.mm`<br>`products/p02-user-app/test/iosBleWindow.test.ts` | - `CBAdvertisementDataManufacturerDataKey` 파싱을 Android(`maker: "4e35<flags>"`)와 동일 포맷으로 구현하여 iOS 스캔 중 SW4 광고 창 상태(열림/닫힘) 판별 패리티 확보<br>- `iosBleWindow.test.ts` **31/31 PASS**<br>- **실제 Xcode 27.0 (`iphonesimulator27.0`)** `xcodebuild -workspace NU54Renter.xcworkspace -scheme NU54Renter -configuration Debug -sdk iphonesimulator -destination 'generic/platform=iOS Simulator' CODE_SIGNING_ALLOWED=NO build`: **`** BUILD SUCCEEDED **`** (`RenterBle.mm`, `CommerceHttp.mm`/`CommerceHttp.h` `arm64`/`x86_64` 경고·오류 0건) | **PASS** |
+| **펌웨어 `H-06` + 실제 NCS `v3.4.2` `nu54v_dk` 빌드 (`D3`)** | `products/p01-device-firmware/app/src/{ble_links.h, ble_links.c, device_pilot.c}`<br>`app/CMakeLists.txt`<br>`test/{CMakeLists.txt, test_owner_wait_links.c, test_pilot_session.c}` | - SW4 창 종료(`owner_wait` / `pilot_session`) 시 BLE 광고 데이터를 즉시 갱신하도록 구현 + 호스트 단위 테스트 보강<br>- `app/CMakeLists.txt` 헤더 인클루드 순서 수정(`../core/include` 우선)으로 Zephyr 빌드 시 `nu54_hw_v2.h` 섀도잉 해결<br>- `make -C products/p01-device-firmware lint` 및 `test`: **71/71 CTest PASS** + 18개 Python/Go 스위트 PASS<br>- **`/opt/nordic/ncs/v3.4.2` 실제 `nu54v_dk/nrf54l15` 3종 빌드 0오류 성공 (플래싱 미실행)**:<br>  1) Shipping Spending (`--release --spending --approtect --security-counter=1`, `CONFIG_NU54_HW_V2=y`): `FLASH 417,884/712,560 B (58.65%)`, `RAM 187,436/252 KB (72.64%)`, MCUboot 서명 산출물 확인<br>  2) TrustZone Secure-Key (`--release --spending --secure-key`, `CONFIG_BUILD_WITH_TFM=y`): TF-M `81,016 B (62.79%)`, NS App `317,040 B (24.89%)`, `secure_key_evidence()` PASS<br>  3) Default Dev: `FLASH 19.07%`, `RAM 37.83%` | **PASS** |
+
+### 5.2 Step 4 — 기술 부채 해소 및 `H-08` 계약 주소 롤오버 (`§6.1`–`§6.3`)
+
+| 항목 | 대상 및 변경 파일 | 검증 실행 및 실측 결과 | 판정 |
+| :--- | :--- | :--- | :---: |
+| **P05 기술 부채 2건 (`D1`)** | `products/p05-operations-backoffice/internal/commerce/customer_limits.go`<br>`rental_close_candidate_test.go`, `rental_collector_test.go`<br>`cmd/opsd/rental_authority_read_test.go` | - `RateLimiter.evict` 결정론적 정리(보유 백오프 클라이언트 보호): `go test -count=50 -run TestRateLimiterKeepsABoundedTable` **50/50 PASS**<br>- PG 클러스터 전역 롤 테스트 고유 접미사 + LIFO `DROP ROLE IF EXISTS` 정리: PG 15 연속 2회 재실행 **충돌 0건, 잔존 롤 0건** | **PASS** |
+| **Forge `1.8.3` / CI `1.5.1` 호환 (`D1`)** | `scripts/contract_forge.py` | - `foundry.toml` 미설정 시 `FOUNDRY_DYNAMIC_TEST_LINKING=false`, `FOUNDRY_ISOLATE=false` 자동 적용(`env.setdefault`)<br>- 환경변수 수동 지정 없이 `python3 -B products/p10-platform/harness/run_conformance.py`: **14/14 PASS** (`test_foundry_failure_paths.py`, `test_contract_test_workspace.py`, `test_run_conformance.py` 전원 PASS) | **PASS** |
+| **`H-08 §6.3` ABI 매니페스트 패리티 가드 (`D1`)** | `scripts/testnet_consumer_config.py`<br>`products/p10-platform/harness/test_abi_manifest_parity.py` | - `manifest.json` ABI 해시 Fail-Closed 검증 + P07 `decode.go`, P05 `quote.go`, `@nu54/protocol` `commerce-payment.ts`, `testnet_consumer_config.py` 간 크로스-리포 패리티 검사 (**7/7 + 13/13 PASS**) | **PASS** |
+| **`H-08 §6.1`·`§6.2` 서명 배포 설정·서명기·서버 (`D2`)** | `packages/protocol/go/deploymentconfig/`<br>`packages/protocol/ts/src/deployment-config.ts`<br>`packages/protocol/vectors/deployment-config.vectors.json`<br>`products/p05-operations-backoffice/cmd/opsctl/main.go`<br>`products/p05-operations-backoffice/cmd/opsd/commerce.go` | - Ed25519 서명 배포 설정 스키마·검증기(Go **20/20 PASS**, TS `@nu54/protocol` **191/191 PASS**, 크로스-언어 테스트 벡터 5 valid + 15 negative)<br>- `opsctl deployment-config sign` & `opsctl deployment-profile sign` (`p07-indexer/pkg/deployment.Verify` 상호 검증 포함 **33/33 PASS**)<br>- `opsd` `P05_DEPLOYMENT_CONFIG_FILE` 요청별 핫리로드 및 Fail-Closed `UNSUPPORTED_CAPABILITY` 응답 (**4/4 PASS**) | **PASS** |
+| **`H-08 §6.1` P02 서명 배포 설정 클라이언트 (`D5`)** | `products/p02-user-app/src/merchant/orderPaymentTrust.ts`<br>`products/p02-user-app/src/wallet/{walletStorage.ts, walletAdvice.ts}`<br>`products/p02-user-app/test/deploymentConfigTrust.test.ts` | - 핀 고정 Ed25519 공개키 검증, `version` 롤백 거부, 체인/제네시스 일치 검증, 만료·폐기 Fail-Closed 처리 및 로컬 캐시 저장<br>- `deploymentConfigTrust.test.ts` **30/30 PASS**, P02 전체 Jest **137/137 suites (1,589/1,589 tests) PASS**, `tsc`/`eslint` 오류 0건 | **PASS** |
+
