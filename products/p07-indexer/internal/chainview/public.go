@@ -70,6 +70,7 @@ func (s *PublicStore) PublicHandler() http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /v2/receipts", s.receipts)
 	mux.HandleFunc("GET /v2/explorer/deployments", s.deployments)
+	mux.HandleFunc("GET /v2/explorer/exchange", s.exchange)
 	mux.HandleFunc("GET /{$}", explorerPage(false))
 	mux.HandleFunc("GET /web/explorer.js", explorerStatic)
 	mux.HandleFunc("GET /web/explorer.css", explorerStatic)

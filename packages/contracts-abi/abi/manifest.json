@@ -1,5 +1,13 @@
 {
   "abis": {
+    "ChargeDeposit": {
+      "frozenAtW6": false,
+      "sha256": "ac13c7b24c74c02be0a3264ac97d8c651eb47b2fe3370807d11da90f0e8b517d"
+    },
+    "FixedRateProvider": {
+      "frozenAtW6": false,
+      "sha256": "89768548c86b4a47d9d4e416506836e40b70e8c1dd022686d6280170da643e5a"
+    },
     "GasSponsor": {
       "frozenAtW6": false,
       "sha256": "7961fca89008d0a3a2ee7d51a792027586566aaae06e72fe45f483ef6d1e546a"
@@ -43,6 +51,18 @@
     "TestUSDC3009": {
       "frozenAtW6": false,
       "sha256": "e82c76868c7d117ed84beb679d40114c5fc14232148a68b78b9f1d4bf3324793"
+    },
+    "WonPool": {
+      "frozenAtW6": false,
+      "sha256": "8fdaaccc8b281da3f5bfef2a4dded9be9412590ae72fd38cbdcabfb959bee168"
+    },
+    "WonRedeem": {
+      "frozenAtW6": false,
+      "sha256": "ce54f044739d3deb13244d30e7cc7d856cf1060a3ccdf67187eff691fcdeb0fa"
+    },
+    "WonReturnVault": {
+      "frozenAtW6": false,
+      "sha256": "ffd13b28936b94bf13cee58bc18443b9b4ae5075728fccadae417e98312bdfb5"
     }
   },
   "source": "products/p06-stablenet-contracts"
