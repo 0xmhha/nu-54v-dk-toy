@@ -284,6 +284,17 @@ func TestMemoriesAndRecapHTTPEndpointsAndConsent(t *testing.T) {
 	if getRecap.Code != 200 || !strings.Contains(getRecap.Body.String(), `"shareableMarkdown"`) {
 		t.Fatalf("GET recap failed: %d %s", getRecap.Code, getRecap.Body.String())
 	}
+	var gotRecapEnv struct {
+		Recap TripRecap `json:"recap"`
+	}
+	if err := json.Unmarshal(getRecap.Body.Bytes(), &gotRecapEnv); err != nil {
+		t.Fatal(err)
+	}
+	if gotRecapEnv.Recap.ConsentPurpose != "memories" || gotRecapEnv.Recap.TopMood != "amazed" ||
+		gotRecapEnv.Recap.TotalPlaces != 2 || gotRecapEnv.Recap.TotalSpentKRW != 36000 ||
+		gotRecapEnv.Recap.TotalTaxSavedKRW != 3000 || gotRecapEnv.Recap.TotalDistanceKm <= 1.5 {
+		t.Fatalf("inconsistent GET recap totals/metadata: %+v", gotRecapEnv.Recap)
+	}
 	if foreignRecap := doAuthRequest(t, mux, &ids[1], http.MethodGet, "/v1/private/recap", nil); foreignRecap.Code != 404 {
 		t.Fatalf("foreign user read recap: %d", foreignRecap.Code)
 	}
@@ -369,17 +380,30 @@ func TestConciergeProfileMemoriesPostgres(t *testing.T) {
 	}
 	defer svc.Close()
 
-	// Real loopback mock P05 server verifying HMAC-SHA256 escalation end-to-end.
+	// Real loopback mock P05 server verifying HMAC-SHA256 escalation & operator reply polling end-to-end.
 	hmacSecret := []byte("0123456789abcdef0123456789abcdef")
 	p05TicketID := "88888888-8888-4888-8888-888888888888"
 	p05Server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		body, _ := io.ReadAll(r.Body)
-		if r.URL.Path != "/v2/internal/support/escalate" ||
-			!VerifyEscalationSignature(hmacSecret, r.Header.Get("X-NU54-Timestamp"), body, r.Header.Get("X-NU54-Signature")) {
+		if !VerifyEscalationSignature(hmacSecret, r.Header.Get("X-NU54-Timestamp"), body, r.Header.Get("X-NU54-Signature")) {
 			w.WriteHeader(http.StatusUnauthorized)
 			return
 		}
-		reply(w, http.StatusCreated, map[string]string{"ticketId": p05TicketID, "status": "open"})
+		if r.Method == http.MethodPost && r.URL.Path == "/v2/internal/support/escalate" {
+			reply(w, http.StatusCreated, map[string]string{"ticketId": p05TicketID, "status": "open"})
+			return
+		}
+		if r.Method == http.MethodGet && r.URL.Path == "/v2/internal/support/tickets/"+p05TicketID+"/messages" {
+			reply(w, http.StatusOK, TicketMessagesResponse{
+				TicketID: p05TicketID,
+				Status:   "in_progress",
+				Messages: []OperatorReplyMessage{
+					{ID: "pg-op-reply-1", SenderRole: "operator", Body: "Confirmed tax-free receipt on P05!", CreatedAt: time.Now().UTC()},
+				},
+			})
+			return
+		}
+		http.NotFound(w, r)
 	}))
 	defer p05Server.Close()
 	if err := svc.EnableSupportEscalation(p05Server.URL+"/v2/internal/support/escalate", hmacSecret, nil); err != nil {
@@ -452,11 +476,24 @@ func TestConciergeProfileMemoriesPostgres(t *testing.T) {
 	if rec := doAuthRequest(t, mux, &ids[0], http.MethodGet, "/v1/private/concierge/sessions/"+sessID, nil); rec.Code != 200 || !strings.Contains(rec.Body.String(), p05TicketID) {
 		t.Fatalf("GET PG concierge session failed: %d %s", rec.Code, rec.Body.String())
 	}
+	// Verify PostgreSQL-backed SyncOperatorReplies idempotency (migration 021).
+	synced1, err := svc.SyncOperatorReplies(ctx)
+	if err != nil || synced1 != 1 {
+		t.Fatalf("PG SyncOperatorReplies #1: synced=%d err=%v, want 1", synced1, err)
+	}
+	synced2, err := svc.SyncOperatorReplies(ctx)
+	if err != nil || synced2 != 0 {
+		t.Fatalf("PG SyncOperatorReplies #2 must be idempotent: synced=%d err=%v", synced2, err)
+	}
+	if rec := doAuthRequest(t, mux, &ids[0], http.MethodGet, "/v1/private/concierge/sessions/"+sessID, nil); rec.Code != 200 || !strings.Contains(rec.Body.String(), "Confirmed tax-free receipt on P05!") {
+		t.Fatalf("GET PG concierge session missing synced operator reply: %d %s", rec.Code, rec.Body.String())
+	}
 
-	// 3. Memories + Trip Recap PG roundtrip.
+	// 3. Memories + Trip Recap PG roundtrip (including consentPurpose & topMood from migration 021).
 	grantConsent("memories")
+	memID, _ := newUUIDv4()
 	if rec := doAuthRequest(t, mux, &ids[0], http.MethodPost, "/v1/private/memories", map[string]any{
-		"consentRevision": 1, "placeId": "gyeongbokgung", "region": "jongno",
+		"id": memID, "consentRevision": 1, "placeId": "gyeongbokgung", "region": "jongno",
 		"title": "경복궁 단풍", "note": "가을 풍경이 최고였어요", "mood": "amazed",
 		"lat": 37.5796, "lng": 126.9770, "expenseKrw": 22000, "taxSavedKrw": 2000,
 		"deleteAfter": now.Add(20 * time.Minute),
@@ -468,8 +505,22 @@ func TestConciergeProfileMemoriesPostgres(t *testing.T) {
 	}); rec.Code != 200 || !strings.Contains(rec.Body.String(), "다시 만나요") {
 		t.Fatalf("POST PG recap generate failed: %d %s", rec.Code, rec.Body.String())
 	}
-	if rec := doAuthRequest(t, mux, &ids[0], http.MethodGet, "/v1/private/recap", nil); rec.Code != 200 || !strings.Contains(rec.Body.String(), `"totalTaxSavedKrw":2000`) {
-		t.Fatalf("GET PG recap failed: %d %s", rec.Code, rec.Body.String())
+	getRecapPG := doAuthRequest(t, mux, &ids[0], http.MethodGet, "/v1/private/recap", nil)
+	if getRecapPG.Code != 200 || !strings.Contains(getRecapPG.Body.String(), `"totalTaxSavedKrw":2000`) ||
+		!strings.Contains(getRecapPG.Body.String(), `"consentPurpose":"memories"`) ||
+		!strings.Contains(getRecapPG.Body.String(), `"topMood":"amazed"`) {
+		t.Fatalf("GET PG recap failed: %d %s", getRecapPG.Code, getRecapPG.Body.String())
+	}
+
+	// 3b. Selective object erasure on v3 kind='memory' immediately fences memory from reads.
+	eraseKey, _ := newUUIDv4()
+	if rec := doAuthRequest(t, mux, &ids[0], http.MethodPost, "/v1/private/erasure", map[string]any{
+		"object": memID, "kind": "memory", "requestKey": eraseKey,
+	}); rec.Code != 200 {
+		t.Fatalf("POST PG v3 object erasure failed: %d %s", rec.Code, rec.Body.String())
+	}
+	if rec := doAuthRequest(t, mux, &ids[0], http.MethodGet, "/v1/private/memories", nil); rec.Code != 200 || strings.Contains(rec.Body.String(), memID) {
+		t.Fatalf("erased memory remained visible in PG: %d %s", rec.Code, rec.Body.String())
 	}
 
 	// 4. Consent withdrawal immediately revokes access across all v3 endpoints.
@@ -500,5 +551,99 @@ func TestConciergeProfileMemoriesPostgres(t *testing.T) {
 		(SELECT count(*) FROM travel_private.travel_memory WHERE subject_ref=$1) +
 		(SELECT count(*) FROM travel_private.trip_recap WHERE subject_ref=$1)`, ids[0].subject).Scan(&remaining); err != nil || remaining != 0 {
 		t.Fatalf("restore_v3_travel_fence did not purge fenced rows: remaining=%d err=%v", remaining, err)
+	}
+}
+
+func TestFenceValidAllV3ObjectKinds(t *testing.T) {
+	now := time.Date(2026, 12, 3, 0, 0, 0, 0, time.UTC)
+	subject := "11111111-1111-4111-8111-111111111111"
+	token := "22222222-2222-4222-8222-222222222222"
+
+	allowedObjectKinds := []string{
+		"record", "job", "review", "itinerary", "visit-claim",
+		"profile", "concierge", "memory", "recap",
+	}
+	for _, kind := range allowedObjectKinds {
+		k := kind
+		f := Fence{
+			Sequence:    "1",
+			Kind:        "object",
+			Subject:     subject,
+			ObjectKind:  &k,
+			ObjectToken: &token,
+			Cutoff:      now,
+			Expires:     now.Add(91 * 24 * time.Hour),
+		}
+		if !f.valid() {
+			t.Errorf("Fence.valid() rejected allowed object kind %q", kind)
+		}
+	}
+
+	for _, badKind := range []string{"", "unknown", "session", "outbox"} {
+		k := badKind
+		f := Fence{
+			Sequence:    "1",
+			Kind:        "object",
+			Subject:     subject,
+			ObjectKind:  &k,
+			ObjectToken: &token,
+			Cutoff:      now,
+			Expires:     now.Add(91 * 24 * time.Hour),
+		}
+		if f.valid() {
+			t.Errorf("Fence.valid() accepted forbidden object kind %q", badKind)
+		}
+	}
+
+	// Purpose fences accept all v3 purposes too.
+	for _, purpose := range []string{"profile", "concierge", "memories", "memory_journal"} {
+		p := purpose
+		rev := "1"
+		f := Fence{
+			Sequence: "2",
+			Kind:     "purpose",
+			Subject:  subject,
+			Purpose:  &p,
+			Revision: &rev,
+			Cutoff:   now,
+			Expires:  now.Add(91 * 24 * time.Hour),
+		}
+		if !f.valid() {
+			t.Errorf("Fence.valid() rejected allowed v3 purpose %q", purpose)
+		}
+	}
+}
+
+func TestErasureV3ObjectKindValidation(t *testing.T) {
+	for _, validKind := range []string{"review", "visit-claim", "profile", "concierge", "memory", "recap"} {
+		if !isValidObjectErasureKind(validKind) {
+			t.Errorf("isValidObjectErasureKind(%q) = false, want true", validKind)
+		}
+	}
+	for _, invalidKind := range []string{"", "record", "job", "unknown", "session"} {
+		if isValidObjectErasureKind(invalidKind) {
+			t.Errorf("isValidObjectErasureKind(%q) = true, want false", invalidKind)
+		}
+	}
+
+	// Verify HTTP handler rejects unknown kind and invalid combinations with 400.
+	now := time.Now().UTC().Truncate(time.Second)
+	_, mux, ids := newTestServiceHarness(t, now)
+	badKindRec := doAuthRequest(t, mux, &ids[0], http.MethodPost, "/v1/private/erasure", map[string]any{
+		"object":     "11111111-1111-4111-8111-111111111111",
+		"requestKey": "22222222-2222-4222-8222-222222222222",
+		"kind":       "not-a-valid-kind",
+	})
+	if badKindRec.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400 for invalid erasure kind, got %d %s", badKindRec.Code, badKindRec.Body.String())
+	}
+	mixedAckRec := doAuthRequest(t, mux, &ids[0], http.MethodPost, "/v1/private/erasure", map[string]any{
+		"object":            "11111111-1111-4111-8111-111111111111",
+		"requestKey":        "22222222-2222-4222-8222-222222222222",
+		"kind":              "memory",
+		"localDeviceErased": true,
+	})
+	if mixedAckRec.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400 for mixing kind with localDeviceErased, got %d", mixedAckRec.Code)
 	}
 }

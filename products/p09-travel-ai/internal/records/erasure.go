@@ -12,6 +12,19 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 )
 
+var validObjectErasureKinds = map[string]bool{
+	"review":      true,
+	"visit-claim": true,
+	"profile":     true,
+	"concierge":   true,
+	"memory":      true,
+	"recap":       true,
+}
+
+func isValidObjectErasureKind(kind string) bool {
+	return validObjectErasureKinds[kind]
+}
+
 func (s *Service) erase(w http.ResponseWriter, r *http.Request) {
 	actor, ok := s.principal(r)
 	if !ok || actor.Role != "private-user" || r.URL.RawQuery != "" {
@@ -34,7 +47,7 @@ func (s *Service) erase(w http.ResponseWriter, r *http.Request) {
 			Proof    string `json:"installationProof,omitempty"`
 		}
 		if !strictBody(w, r, 1024, &input) || (input.Kind != "" &&
-			((input.Kind != "review" && input.Kind != "visit-claim") || id != "" || input.Before != "" || input.LocalAck || input.Proof != "")) {
+			(!isValidObjectErasureKind(input.Kind) || id != "" || input.Before != "" || input.LocalAck || input.Proof != "")) {
 			reply(w, 400, map[string]string{"error": "invalid_erasure"})
 			return
 		}
@@ -86,8 +99,13 @@ func (s *Service) erase(w http.ResponseWriter, r *http.Request) {
 			}
 			var err error
 			if input.Kind != "" {
-				err = s.mutationRow(r, actor, s.pool, `SELECT travel_private.request_visit_erasure($1,$2,$3,$4)::text`,
-					actor.Subject, input.Request, input.Object, input.Kind).Scan(&id)
+				if input.Kind == "review" || input.Kind == "visit-claim" {
+					err = s.mutationRow(r, actor, s.pool, `SELECT travel_private.request_visit_erasure($1,$2,$3,$4)::text`,
+						actor.Subject, input.Request, input.Object, input.Kind).Scan(&id)
+				} else {
+					err = s.mutationRow(r, actor, s.pool, `SELECT travel_private.request_v3_object_erasure($1,$2,$3,$4)::text`,
+						actor.Subject, input.Request, input.Object, input.Kind).Scan(&id)
+				}
 			} else if commitment != nil {
 				err = s.mutationRow(r, actor, s.pool, `SELECT travel_private.request_selected_erasure($1,$2,$3,$4)::text`,
 					actor.Subject, input.Request, input.Object, commitment).Scan(&id)
