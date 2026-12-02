@@ -7,6 +7,25 @@ static NSString *const otherRegistrationHandle = @"owner-registration-other";
 #endif
 #import <Security/Security.h>
 #import <NU54RenterSpec/NU54RenterSpec.h>
+#include <cmath>
+#include <cstdint>
+
+// The board's state in the scan response (firmware nu54_adv_owner_state): company 0xFFFF
+// (little-endian: 0xff, 0xff), then 'N' (0x4e), '5' (0x35), flags (bit 0 = SW4 window open).
+// CoreBluetooth keeps the 2-byte little-endian company id at the start of
+// CBAdvertisementDataManufacturerDataKey, whereas Android's getManufacturerSpecificData(0xFFFF)
+// returns only the bytes after it. Emit those trailing bytes in lowercase hex under "maker"
+// ("4e35<flags>") for Android RenterBleModule.kt and JS boardWindowOpen() parity.
+static NSString *nu54OwnerMakerHex(id raw) {
+  if (![raw isKindOfClass:NSData.class]) return nil;
+  NSData *manufacturer = (NSData *)raw;
+  if (manufacturer.length != 5) return nil;
+  const uint8_t *bytes = static_cast<const uint8_t *>(manufacturer.bytes);
+  if (!bytes) return nil;
+  if (bytes[0] != 0xff || bytes[1] != 0xff || bytes[2] != 0x4e || bytes[3] != 0x35) return nil;
+  return [NSString stringWithFormat:@"%02x%02x%02x",
+    (unsigned int)bytes[2], (unsigned int)bytes[3], (unsigned int)bytes[4]];
+}
 
 @interface RenterBle : NativeRenterBleSpecBase <NativeRenterBleSpec, CBCentralManagerDelegate, CBPeripheralDelegate>
 @end
@@ -93,12 +112,21 @@ RCT_EXPORT_MODULE(RenterBle)
 
 - (void)centralManager:(CBCentralManager *)central didDiscoverPeripheral:(CBPeripheral *)peripheral
      advertisementData:(NSDictionary<NSString *,id> *)advertisementData RSSI:(NSNumber *)RSSI {
-  if (!_scanResolve || _nearby.count>=32) return;
+  if (!_scanResolve) return;
   NSString *handle = peripheral.identifier.UUIDString;
+  if (!handle.length || (_nearby.count >= 32 && !_nearby[handle])) return;
   _nearby[handle] = peripheral;
-  NSData *data = [NSJSONSerialization dataWithJSONObject:@{
-    @"address":handle, @"name":advertisementData[CBAdvertisementDataLocalNameKey] ?: @"NU54", @"rssi":RSSI
-  } options:0 error:nil];
+  id localName = advertisementData[CBAdvertisementDataLocalNameKey];
+  NSString *name = [localName isKindOfClass:NSString.class] ? (NSString *)localName : @"NU54";
+  NSNumber *rssi = ([RSSI isKindOfClass:NSNumber.class] && std::isfinite(RSSI.doubleValue)) ? RSSI : @0;
+  NSMutableDictionary<NSString *, id> *payload = [NSMutableDictionary dictionaryWithDictionary:@{
+    @"address": handle,
+    @"name": name,
+    @"rssi": rssi,
+  }];
+  NSString *maker = nu54OwnerMakerHex(advertisementData[CBAdvertisementDataManufacturerDataKey]);
+  if (maker) payload[@"maker"] = maker;
+  NSData *data = [NSJSONSerialization dataWithJSONObject:payload options:0 error:nil];
   if (data) [self emitOnScan:[[NSString alloc] initWithData:data encoding:NSUTF8StringEncoding]];
 }
 
