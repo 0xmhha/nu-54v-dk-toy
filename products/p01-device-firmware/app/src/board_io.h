@@ -27,4 +27,8 @@ void board_io_set_prompt(uint32_t prompt);
 /* Wait for the next button gesture. Returns 0, or -EAGAIN on timeout. */
 int board_button_wait(board_button_event_t *out, int32_t timeout_ms);
 
+/* Register an observer called on debounced SW1-SW4 or chord state changes (0x8c telemetry push). */
+typedef void (*board_io_telemetry_cb_t)(void);
+void nu54_hw_v2_sw_set_telemetry_cb(board_io_telemetry_cb_t cb);
+
 #endif /* BOARD_IO_H */

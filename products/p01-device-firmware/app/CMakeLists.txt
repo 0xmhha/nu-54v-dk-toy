@@ -28,11 +28,15 @@ if(CONFIG_NU54_WALLET_CHAINS)
   set_source_files_properties(src/device_ripemd160.c PROPERTIES INCLUDE_DIRECTORIES
     "${NU54_TF_PSA_DIR}/core;${NU54_TF_PSA_DIR}/drivers/builtin/include;${NU54_TF_PSA_DIR}/drivers/builtin/src")
   target_sources(app PRIVATE src/device_ripemd160.c src/device_chains.c
-    ${CMAKE_CURRENT_LIST_DIR}/../core/src/nu54_btc.c
     ${CMAKE_CURRENT_LIST_DIR}/../core/src/nu54_btc48.c
     ${CMAKE_CURRENT_LIST_DIR}/../core/src/nu54_solana.c
     ${CMAKE_CURRENT_LIST_DIR}/../core/src/nu54_xrpl.c)
 endif()
+if(CONFIG_NU54_WALLET_CHAINS OR CONFIG_NU54_HW_V2)
+  target_sources(app PRIVATE ${CMAKE_CURRENT_LIST_DIR}/../core/src/nu54_btc.c)
+endif()
+target_sources_ifdef(CONFIG_NU54_HW_V2 app PRIVATE
+  ${CMAKE_CURRENT_LIST_DIR}/../core/src/nu54_hw_v2.c)
 target_sources_ifdef(CONFIG_NU54_SPENDING_PROFILE app PRIVATE src/device_order.c src/device_spending.c
   ${CMAKE_CURRENT_LIST_DIR}/../core/src/nu54_order.c
   ${CMAKE_CURRENT_LIST_DIR}/../core/src/nu54_spending.c)
@@ -45,8 +49,10 @@ if(CONFIG_NU54_SPENDING_HD)
   target_sources(app PRIVATE src/device_spending_hd.c src/device_ripemd160.c
     ${CMAKE_CURRENT_LIST_DIR}/../core/src/nu54_bip39.c
     ${CMAKE_CURRENT_LIST_DIR}/../core/src/nu54_bip39_english.c
-    ${CMAKE_CURRENT_LIST_DIR}/../core/src/nu54_spend_accounts.c
     ${CMAKE_CURRENT_LIST_DIR}/../core/src/nu54_hd.c)
+endif()
+if(CONFIG_NU54_SPENDING_HD OR CONFIG_NU54_HW_V2)
+  target_sources(app PRIVATE ${CMAKE_CURRENT_LIST_DIR}/../core/src/nu54_spend_accounts.c)
 endif()
 target_sources_ifdef(CONFIG_NU54_PILOT_TLS app PRIVATE src/device_tls_v2.c src/device_pilot.c
   src/device_install.c src/device_recovery_pin.c ${CMAKE_CURRENT_LIST_DIR}/../core/src/nu54_install.c

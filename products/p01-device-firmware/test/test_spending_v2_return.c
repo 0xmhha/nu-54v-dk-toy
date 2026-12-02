@@ -257,7 +257,18 @@ static void test_status_v1_v2_compat(void)
 	buf[72] = 2;
 	buf[73] = 11;
 	assert(nu54_hw_v2_status_decode(buf, 75, &decoded) == -1);
-	puts("ok 0x7f status v1 (71B/72B) & v2 (75B) compatibility");
+
+	/* FACTORY mode accepts all-zero primary_account; RENTAL/PERSONAL reject all-zero primary_account */
+	nu54_hw_v2_status factory_st = {0};
+	factory_st.capabilities = NU54_SPEND_CAP_V2_BASE;
+	factory_st.device_mode = NU54_DEVICE_MODE_FACTORY;
+	assert(!nu54_hw_v2_status_encode(&factory_st, true, buf, sizeof(buf), &used) && used == 75);
+	assert(!nu54_hw_v2_status_decode(buf, used, &decoded) && decoded.device_mode == NU54_DEVICE_MODE_FACTORY);
+	factory_st.device_mode = NU54_DEVICE_MODE_PERSONAL;
+	assert(nu54_hw_v2_status_encode(&factory_st, true, buf, sizeof(buf), &used) == -1);
+	buf[72] = NU54_DEVICE_MODE_RENTAL;
+	assert(nu54_hw_v2_status_decode(buf, 75, &decoded) == -1);
+	puts("ok 0x7f status v1 (71B/72B) & v2 (75B) compatibility + FACTORY zero account rule");
 }
 
 static size_t build_return_v2_req(uint8_t *out, uint8_t chain_code, uint32_t account_index, uint64_t chain_id,
@@ -739,7 +750,40 @@ static void test_btc_return_0x8b_and_0x89(void)
 	/* 4. Reject wrong chainCode (EVM chain 1) */
 	req89[1] = NU54_SPEND_CHAIN_STABLENET;
 	assert(nu54_hw_v2_return_btc_decode(req89, 8 + psbt_len, &rbtc) == -1);
-	puts("ok 0x8b BTC return registration & 0x89 BIP-143 P2WPKH PSBT return validation/signing");
+
+	/* 5. Enforce 1984B PSBT framing ceiling (accept 1984, reject 1985) */
+	assert(NU54_RETURN_BTC_PSBT_MAX == 1984u && NU54_BTC_PSBT_MAX == 1984u);
+	static uint8_t max_req[NU54_RETURN_BTC_HEADER_SIZE + 1985];
+	memset(max_req, 0xaa, sizeof(max_req));
+	max_req[0] = NU54_SPEND_RETURN_BTC_OP;
+	max_req[1] = NU54_SPEND_CHAIN_BITCOIN_TESTNET;
+	put32(max_req + 2, 0);
+	put16(max_req + 6, 1984u);
+	assert(!nu54_hw_v2_return_btc_decode(max_req, NU54_RETURN_BTC_HEADER_SIZE + 1984u, &rbtc) && rbtc.psbt_len == 1984u);
+	put16(max_req + 6, 1985u);
+	assert(nu54_hw_v2_return_btc_decode(max_req, NU54_RETURN_BTC_HEADER_SIZE + 1985u, &rbtc) == -1);
+
+	/* 6. P2TR (0x51 0x20 <32B>) and P2WSH (0x00 0x20 <32B>) return outputs accepted consistently across 0x8b & 0x89 */
+	psbt_len = build_btc_psbt(psbt, fp, in_pub, in_hash, 0, 100000, p2tr, 34, 80000,
+				  true, chg_pub, chg_hash, 0, 19000);
+	req89[1] = NU54_SPEND_CHAIN_BITCOIN_TESTNET;
+	put16(req89 + 6, (uint16_t)psbt_len);
+	memcpy(req89 + 8, psbt, psbt_len);
+	assert(!nu54_hw_v2_return_btc_decode(req89, 8 + psbt_len, &rbtc));
+	assert(!nu54_hw_v2_validate_btc_return(&rbtc, &accounts, p2tr, 34, &btc_pol, &bintent));
+	assert(bintent.fee == 1000 && bintent.outputs[0].length == 34 && bintent.outputs[0].script[0] == 0x51u);
+	assert(!nu54_btc_finalize(rbtc.psbt, rbtc.psbt_len, &btc_pol, bintent.commitment, btc_sign_cb,
+				  signed_tx, sizeof(signed_tx), &signed_len) && signed_len > 100);
+
+	psbt_len = build_btc_psbt(psbt, fp, in_pub, in_hash, 0, 100000, p2wsh, 34, 99000,
+				  false, chg_pub, chg_hash, 0, 0);
+	put16(req89 + 6, (uint16_t)psbt_len);
+	memcpy(req89 + 8, psbt, psbt_len);
+	assert(!nu54_hw_v2_return_btc_decode(req89, 8 + psbt_len, &rbtc));
+	assert(!nu54_hw_v2_validate_btc_return(&rbtc, &accounts, p2wsh, 34, &btc_pol, &bintent));
+	assert(!nu54_btc_finalize(rbtc.psbt, rbtc.psbt_len, &btc_pol, bintent.commitment, btc_sign_cb,
+				  signed_tx, sizeof(signed_tx), &signed_len) && signed_len > 100);
+	puts("ok 0x8b BTC return registration & 0x89 BIP-143 P2WPKH/P2WSH/P2TR PSBT validation/signing + 1984B clamp");
 }
 
 /* ---- PIN 10-failure lockout -> SW1-only fixed return flow ---- */

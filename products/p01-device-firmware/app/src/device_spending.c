@@ -284,3 +284,46 @@ int device_spending_set_btc_return(const uint8_t *script, uint8_t len)
 	memcpy(existing + 1, script, len);
 	return store(SPEND_BTC_RETURN_UID, existing, sizeof(existing));
 }
+
+#if defined(CONFIG_NU54_HW_V2)
+static bool its_absent(psa_storage_uid_t uid)
+{
+	struct psa_storage_info_t info;
+	return psa_its_get_info(uid, &info) == PSA_ERROR_DOES_NOT_EXIST;
+}
+
+int device_spending_remove_seed_and_accounts(void)
+{
+	ready = false;
+	forget_wallet();
+	bool ok = destroy_key();
+	ok &= gone(psa_its_remove(SPEND_ADDRESS_UID));
+	ok &= gone(psa_its_remove(SPEND_RESET_UID));
+	return ok ? 0 : -1;
+}
+
+int device_spending_remove_evm_return(void)
+{
+	return gone(psa_its_remove(SPEND_RETURN_UID)) ? 0 : -1;
+}
+
+int device_spending_remove_btc_return(void)
+{
+	return gone(psa_its_remove(SPEND_BTC_RETURN_UID)) ? 0 : -1;
+}
+
+bool device_spending_secrets_absent(void)
+{
+	return key_absent() && its_absent(SPEND_ADDRESS_UID) && its_absent(SPEND_RETURN_UID) &&
+	       its_absent(SPEND_BTC_RETURN_UID) && its_absent(SPEND_RESET_UID) &&
+	       its_absent((psa_storage_uid_t)0x5472) && its_absent((psa_storage_uid_t)0x5473);
+}
+
+void device_spending_zeroize_ram(void)
+{
+	volatile uint8_t *p = address;
+	for (size_t i = 0; i < sizeof(address); ++i) p[i] = 0;
+	ready = false;
+	wallet = false;
+}
+#endif

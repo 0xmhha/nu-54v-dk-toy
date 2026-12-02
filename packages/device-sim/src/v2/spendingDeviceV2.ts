@@ -71,7 +71,9 @@ import {
   LED_PATTERN_ID,
   MODE_SUBOP,
   modeAttestationPreimage,
+  modeRentalChallengeHash,
   modeRentalStatement,
+  modeRentalWipeDigest,
   modeWipeStatement,
   SPEND_CAPS,
   SPEND_CAPS_V2_BASE,
@@ -87,6 +89,7 @@ export type FaultInjectionKind =
   | "ble_drop_frame"
   | "pin_wrong_10x"
   | "power_loss_during_wipe"
+  | "storage_refuse_erase"
   | "clock_skew";
 
 export interface SpendingDeviceV2Config {
@@ -140,15 +143,27 @@ export interface SignedOrderEscrowResult {
 
 const ZERO_ADDR = "0x" + "00".repeat(20);
 const RETURN_MAX_SECONDS = 600n;
+const ED25519_SPKI_PREFIX = Uint8Array.of(0x30, 0x2a, 0x30, 0x05, 0x06, 0x03, 0x2b, 0x65, 0x70, 0x03, 0x21, 0x00);
 
-/** Independently verifies a 128-byte 0x8d mode/wipe attestation against the board's Ed25519 public key. */
+/** Extracts the raw 32-byte Ed25519 public key from a Node KeyObject. */
+export function exportRawEd25519PublicKey(key: KeyObject): Uint8Array {
+  const der = key.export({ type: "spki", format: "der" });
+  const bytes = new Uint8Array(der.buffer, der.byteOffset, der.byteLength);
+  if (bytes.length !== 44 || !equalBytes(bytes.subarray(0, 12), ED25519_SPKI_PREFIX)) {
+    throw new Error("ED25519_SPKI_INVALID");
+  }
+  return bytes.slice(12, 44);
+}
+
+/** Independently verifies a 128-byte 0x8d mode/wipe attestation against its 32B challengeHash & Ed25519 public key. */
 export function verifyModeAttestation(
   raw128: Uint8Array,
+  challengeHash32: Uint8Array,
   boardIdentityPublicKey: KeyObject,
 ): { valid: boolean; attestation?: ModeAttestation } {
   try {
     const attestation = decodeModeAttestation(raw128);
-    const preimage = modeAttestationPreimage(raw128.subarray(0, 64));
+    const preimage = modeAttestationPreimage(raw128.subarray(0, 64), challengeHash32);
     const ok = cryptoVerify(null, preimage, boardIdentityPublicKey, attestation.signature);
     return ok ? { valid: true, attestation } : { valid: false };
   } catch {
@@ -222,6 +237,14 @@ export class SpendingDeviceV2 {
 
   get identityPublicKey(): KeyObject {
     return this.#devicePublicKey;
+  }
+
+  get identityPublicKeyRaw(): Uint8Array {
+    return exportRawEd25519PublicKey(this.#devicePublicKey);
+  }
+
+  get operatorPublicKeyRaw(): Uint8Array | null {
+    return this.#operatorPublicKey ? exportRawEd25519PublicKey(this.#operatorPublicKey) : null;
   }
 
   get deviceMode(): DeviceMode {
@@ -346,7 +369,7 @@ export class SpendingDeviceV2 {
     const wipeNonce = this.#random(32);
     this.#executeZeroize(wipeNonce);
     this.panel.setLedPattern(LED_PATTERN_ID.P_RESET_DONE, 20);
-    return decodeModeAttestation(this.#signModeAttestation(MODE_SUBOP.ZEROIZE_FACTORY_RESET));
+    return decodeModeAttestation(this.#signModeAttestation(MODE_SUBOP.ZEROIZE_FACTORY_RESET, wipeNonce));
   }
 
   /** Signs an OrderEscrow EIP-3009 ReceiveWithAuthorization payment (requires EVM return registered, SW1 + PIN, caps). */
@@ -748,11 +771,15 @@ export class SpendingDeviceV2 {
 
     switch (subOp) {
       case MODE_SUBOP.GET_MODE_ATTESTATION: {
-        if (payload.length !== 2 && payload.length !== 34) throw new Error("MODE_GET_LEN");
-        return this.#signModeAttestation(MODE_SUBOP.GET_MODE_ATTESTATION);
+        if (payload.length !== 34) throw new Error("MODE_GET_LEN");
+        const nonce = payload.subarray(2, 34);
+        if (!nonce.some(Boolean)) throw new Error("MODE_GET_NONCE");
+        return this.#signModeAttestation(MODE_SUBOP.GET_MODE_ATTESTATION, nonce);
       }
       case MODE_SUBOP.ENTER_PERSONAL_OWNER: {
-        if (payload.length !== 2 && payload.length !== 34) throw new Error("MODE_PERSONAL_LEN");
+        if (payload.length !== 34) throw new Error("MODE_PERSONAL_LEN");
+        const ownerHash = payload.subarray(2, 34);
+        if (!ownerHash.some(Boolean)) throw new Error("MODE_PERSONAL_OWNER_HASH");
         if (this.#deviceMode !== DEVICE_MODE.FACTORY) throw new Error("MODE_MUST_BE_FACTORY");
         this.panel.setLedPattern(LED_PATTERN_ID.P_WAITING, 3);
         if (!this.#confirmPhysical("enter_personal_owner")) {
@@ -766,7 +793,7 @@ export class SpendingDeviceV2 {
         this.#zeroizedFlag = false;
         this.panel.setDeviceMode(DEVICE_MODE.PERSONAL);
         this.panel.clearLeds();
-        return this.#signModeAttestation(MODE_SUBOP.ENTER_PERSONAL_OWNER);
+        return this.#signModeAttestation(MODE_SUBOP.ENTER_PERSONAL_OWNER, ownerHash);
       }
       case MODE_SUBOP.ENTER_RENTAL_PROVISION: {
         if (payload.length !== 74 || !this.#operatorPublicKey) throw new Error("MODE_RENTAL_REQ");
@@ -784,18 +811,36 @@ export class SpendingDeviceV2 {
         this.#zeroizedFlag = false;
         this.panel.setDeviceMode(DEVICE_MODE.RENTAL);
         this.panel.clearLeds();
-        return this.#signModeAttestation(MODE_SUBOP.ENTER_RENTAL_PROVISION);
+        const challengeHash = modeRentalChallengeHash(rentalGen, exportRawEd25519PublicKey(this.#operatorPublicKey));
+        return this.#signModeAttestation(MODE_SUBOP.ENTER_RENTAL_PROVISION, challengeHash);
       }
       case MODE_SUBOP.ZEROIZE_FACTORY_RESET: {
-        if (payload.length !== 98 || !this.#operatorPublicKey || this.#orderOpen) throw new Error("MODE_WIPE_REQ");
+        if (this.#orderOpen) throw new Error("MODE_WIPE_ORDER_OPEN");
+        if (this.#deviceMode === DEVICE_MODE.FACTORY) throw new Error("MODE_ALREADY_FACTORY");
+        const hasOpSig = payload.length === 98;
+        if (payload.length !== 34 && !hasOpSig) throw new Error("MODE_WIPE_REQ");
         const wipeNonce = payload.subarray(2, 34);
-        const authSig = payload.subarray(34, 98);
         if (!wipeNonce.some(Boolean)) throw new Error("MODE_WIPE_NONCE");
-        const stmt = modeWipeStatement(this.hwUid, this.#rentalGen, wipeNonce);
-        if (!cryptoVerify(null, stmt, this.#operatorPublicKey, authSig)) throw new Error("MODE_WIPE_BAD_SIG");
+        if (hasOpSig) {
+          if (!this.#operatorPublicKey) throw new Error("MODE_WIPE_NO_OPERATOR_KEY");
+          const authSig = payload.subarray(34, 98);
+          const wipeDigest = modeRentalWipeDigest(this.hwUid, this.#rentalGen, wipeNonce);
+          if (!cryptoVerify(null, wipeDigest, this.#operatorPublicKey, authSig)) throw new Error("MODE_WIPE_BAD_SIG");
+        } else if (this.#deviceMode === DEVICE_MODE.RENTAL) {
+          throw new Error("RENTAL_WIPE_AUTH_REQUIRED");
+        } else {
+          // PERSONAL mode: 34-byte owner wipe strictly requires physical SW1 + PIN verification!
+          this.panel.setLedPattern(LED_PATTERN_ID.P_WAITING, 3);
+          if (!this.#confirmPhysical("zeroize_factory_reset")) {
+            this.panel.setLedPattern(LED_PATTERN_ID.P_FAILED, 9);
+            throw new Error("USER_REJECTED");
+          }
+          this.panel.setLedPattern(LED_PATTERN_ID.P_PRESSED, 4);
+          this.#verifyPinOrThrow("zeroize_factory_reset");
+        }
         this.#executeZeroize(wipeNonce);
         this.panel.setLedPattern(LED_PATTERN_ID.P_RESET_DONE, 18);
-        return this.#signModeAttestation(MODE_SUBOP.ZEROIZE_FACTORY_RESET);
+        return this.#signModeAttestation(MODE_SUBOP.ZEROIZE_FACTORY_RESET, wipeNonce);
       }
       default:
         throw new Error("MODE_UNKNOWN_SUBOP");
@@ -839,6 +884,10 @@ export class SpendingDeviceV2 {
 
   #completePendingWipe(): void {
     if (!this.#wipeJournal) return;
+    if (this.#faults.has("storage_refuse_erase")) {
+      this.panel.setLedPattern(LED_PATTERN_ID.P_FAILED, 25);
+      throw new Error("FAULT_STORAGE_REFUSE_ERASE");
+    }
     const j = this.#wipeJournal;
     // Step 3: Wipe seed (0x5573), accounts (0x5574), EVM return (0x5572), BTC return (0x5576), PIN, RAM
     this.#seedEngine.zeroize();
@@ -862,7 +911,7 @@ export class SpendingDeviceV2 {
     return new Uint8Array(sig.buffer, sig.byteOffset, sig.byteLength);
   }
 
-  #signModeAttestation(subOp: ModeSubOp): Uint8Array {
+  #signModeAttestation(subOp: ModeSubOp, challengeHash32: Uint8Array): Uint8Array {
     const body = encodeModeAttestationBody({
       subOp,
       deviceMode: this.#deviceMode,
@@ -872,7 +921,7 @@ export class SpendingDeviceV2 {
       rentalGen: this.#rentalGen,
       fwVersion: this.fwVersion,
     });
-    const sig = this.#signWithBoardIdentity(modeAttestationPreimage(body));
+    const sig = this.#signWithBoardIdentity(modeAttestationPreimage(body, challengeHash32));
     return concat(body, sig);
   }
 
@@ -908,6 +957,11 @@ export class SpendingDeviceV2Link {
     this.device = device;
     this.#deviceTx = new FrameWriter(attMtu);
     this.#centralTx = new FrameWriter(attMtu);
+  }
+
+  /** Subscribes to live 24-byte 0x8c hardware telemetry frames emitted on SW/LED/PIN transitions. */
+  subscribeTelemetry(cb: (frame: Uint8Array) => void): () => void {
+    return this.device.onTelemetry((frame) => cb(frame.slice()));
   }
 
   /** Sends one raw opcode payload over fragmented BLE frames and returns the reassembled reply payload. */

@@ -183,11 +183,46 @@ static void test_live_status_led_and_button_telemetry(void)
 	puts("ok live status_led + button chord telemetry integration");
 }
 
+static unsigned telemetry_cb_hits;
+static void telemetry_cb_spy(void)
+{
+	++telemetry_cb_hits;
+}
+
+static void test_led_telemetry_callback_notifications(void)
+{
+	status_led_clear();
+	advance_ms(10);
+	telemetry_cb_hits = 0;
+	nu54_hw_v2_led_set_telemetry_cb(telemetry_cb_spy);
+
+	status_led_waiting(true);
+	assert(telemetry_cb_hits >= 1u);
+	unsigned before_tick = telemetry_cb_hits;
+	advance_ms(0);
+	assert(telemetry_cb_hits > before_tick);
+	unsigned after_on = telemetry_cb_hits;
+	advance_ms(200);
+	assert(telemetry_cb_hits > after_on);
+
+	status_led_clear();
+	advance_ms(10);
+	nu54_hw_v2_led_set_telemetry_cb(NULL);
+	unsigned stopped = telemetry_cb_hits;
+	status_led_waiting(true);
+	advance_ms(200);
+	assert(telemetry_cb_hits == stopped);
+	status_led_clear();
+	advance_ms(10);
+	puts("ok status_led telemetry push callback notifications & unsubscribe");
+}
+
 int main(void)
 {
 	test_telemetry_request_codec();
 	test_telemetry_24b_wire_layout();
 	test_live_status_led_and_button_telemetry();
+	test_led_telemetry_callback_notifications();
 	puts("hw telemetry: all passed");
 	return 0;
 }

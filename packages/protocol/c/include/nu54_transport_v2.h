@@ -37,6 +37,9 @@ int nu54_v2_pin_progress_body(uint8_t entry, uint8_t kept, uint64_t generation,
 #define NU54_V2_PAYMENT_REVIEW_REQUEST_SIZE (1 + NU54_V2_ID_SIZE + NU54_V2_SIGNED_SIZE)
 #define NU54_V2_PAYMENT_REVIEW_REPLY_SIZE 34
 
+#define NU54_V2_TELEMETRY_OP 0x8c
+#define NU54_V2_TELEMETRY_SIZE 24
+
 /* The returned views borrow the request payload. This codec does not authorize a quote. */
 int nu54_v2_payment_review_decode(const uint8_t *body, size_t length, const uint8_t **request_id,
 				  const uint8_t **quote);
@@ -58,7 +61,7 @@ typedef enum {
  * receiver's handler must bind the time it carries to the request's own end. */
 typedef enum {
     NU54_V2_MANAGE = 1, NU54_V2_PAY_PREPARE, NU54_V2_STATUS, NU54_V2_NEARBY_SUBMIT, NU54_V2_REPLY,
-    NU54_V2_APPROVAL_PROGRESS, NU54_V2_RENTAL_REVIEW, NU54_V2_CLOCK
+    NU54_V2_APPROVAL_PROGRESS, NU54_V2_RENTAL_REVIEW, NU54_V2_CLOCK, NU54_V2_TELEMETRY_NOTIFY
 } nu54_v2_command;
 
 typedef enum {
@@ -104,6 +107,8 @@ typedef struct {
     bool pending_fresh, pending_reported, pending_rental_review;
     /* Off unless the owner of the link turns it on (nu54_v2_link_allow_late_clock). */
     bool late_clock;
+    /* Off until management link subscribes to unsolicited 24-byte 0x8c hardware telemetry. */
+    bool telemetry_enabled;
     uint8_t pending_review_challenge[32], pending_review_quote_hash[32];
     uint8_t body[NU54_V2_BODY_MAX];
 } nu54_v2_link;
@@ -123,6 +128,8 @@ int nu54_v2_link_init(nu54_v2_link *link, nu54_v2_profile profile, nu54_v2_role 
 void nu54_v2_link_allow_late_clock(nu54_v2_link *link);
 /* Call after authenticated, idle opt-in confirming the current owner generation. */
 int nu54_v2_link_enable_approval_progress(nu54_v2_link *link, uint64_t generation);
+/* Enable or disable unsolicited 24-byte 0x8c hardware telemetry push on a management link. */
+int nu54_v2_link_set_telemetry(nu54_v2_link *link, bool enabled);
 int nu54_v2_link_send(nu54_v2_link *link, const nu54_v2_request *request,
                       int (*write)(void *, const uint8_t *, size_t), void *context);
 /* On NEW/RESUME, out->payload is borrowed until the next receive or close. NEW is transport

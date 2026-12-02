@@ -101,6 +101,34 @@ config NU54_SPENDING_HD
 	  board, and nothing is backed up. Not settable: every spending build has it, except the
 	  TrustZone variant, whose point is a wallet key that the application never holds.
 
+config NU54_HW_V2
+	bool "NU-54V Hardware V2 multi-chain return, 4-SW/4-LED telemetry and mode lifecycle"
+	depends on NU54_SPENDING_PROFILE
+	select NU54_SPENDING_HD if !NU54_SECURE_KEY
+	select PSA_WANT_ECC_TWISTED_EDWARDS_255
+	select PSA_WANT_ALG_PURE_EDDSA
+	help
+	  Enables Design v3.1 Hardware Wallet V2 opcodes (0x7f V2 status, 0x87 multi-account
+	  EIP-3009 return with WonReturnVault policy, 0x88 EIP-1559 return, 0x89/0x8b BTC
+	  return, 0x8c 4-SW/4-LED live telemetry push, and 0x8d mode lifecycle & crash-safe
+	  zeroization).
+
+config NU54_HW_V2_RETURN_VAULT_HEX
+	string "Commissioned StableNet (8283) WonReturnVault address (40 hex chars, optional)"
+	depends on NU54_HW_V2
+	default ""
+	help
+	  Optional 20-byte StableNet WonReturnVault contract address authorized alongside
+	  the owner's registered EVM return address (0x7a) for 0x87 EIP-3009 returns.
+
+config NU54_HW_V2_OPERATOR_PUB_HEX
+	string "Commissioned rental operator Ed25519 public key (64 hex chars, optional)"
+	depends on NU54_HW_V2
+	default ""
+	help
+	  Optional 32-byte Ed25519 operator public key verifying 0x8d subOp=3 rental
+	  provisioning and subOp=4 rental/operator-signed zeroization.
+
 config NU54_SPENDING_DAILY_CAP
 	int "Daily total the board signs, in asset base units"
 	depends on NU54_SPENDING_PROFILE

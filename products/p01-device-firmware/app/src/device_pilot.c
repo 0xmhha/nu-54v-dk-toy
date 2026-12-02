@@ -25,10 +25,33 @@ _Static_assert(NU54_EVM_SIWE_OP != NU54_CHAIN_XPUB_OP, "Each management request 
 #endif
 #if defined(CONFIG_NU54_HW_V2)
 #include "nu54_hw_v2.h"
-bool device_spending_btc_return(uint8_t script[NU54_BTC_RETURN_SCRIPT_MAX], uint8_t *len);
-int device_spending_set_btc_return(const uint8_t *script, uint8_t len);
+#include <zephyr/sys/util.h>
 static nu54_hw_v2_mode_state hw_v2_mode;
 static bool hw_v2_telemetry_subscribed;
+static struct k_work hw_v2_telemetry_work;
+static uint32_t hw_v2_telemetry_seq;
+
+/* Dedicated pending staging buffer for HW V2 opcodes (0x88, 0x89, 0x8d) without changing nu54_spending.h. */
+static struct {
+	bool pending;
+	uint8_t op;
+	uint32_t prompt;
+	uint64_t generation;
+	uint64_t expires;
+	uint8_t session[NU54_V2_EPOCH_SIZE];
+	uint8_t request[NU54_V2_ID_SIZE];
+	uint8_t evm_chain;
+	uint32_t evm_index;
+	uint16_t evm_rlp_len;
+	bool evm_is_token;
+	uint8_t evm_rlp[NU54_RETURN_EVM_RLP_MAX];
+	uint8_t btc_chain;
+	uint32_t btc_index;
+	uint16_t btc_psbt_len;
+	uint8_t btc_psbt[NU54_RETURN_BTC_PSBT_MAX];
+	uint8_t btc_commitment[32];
+	nu54_hw_v2_mode_req mode_req;
+} hw_v2_pending;
 #endif
 #endif
 #include "device_firmware_power.h"
@@ -293,6 +316,10 @@ static void reset_link(void)
 	order_life = 0;
 	memset(&spend_action, 0, sizeof(spend_action));
 	memset(&clock_wait, 0, sizeof(clock_wait));
+#if defined(CONFIG_NU54_HW_V2)
+	hw_v2_telemetry_subscribed = false;
+	mbedtls_platform_zeroize(&hw_v2_pending, sizeof(hw_v2_pending));
+#endif
 #endif
 	memset(active_quote, 0, sizeof(active_quote));
 	memset(display_challenge, 0, sizeof(display_challenge));
@@ -590,6 +617,650 @@ static bool reset_of_released(uint8_t op, const nu54_vault *vault)
 	return op == NU54_SPEND_OPERATOR_RESET_OP && (vault->record.flags & NU54_VAULT_RELEASED);
 }
 
+#if defined(CONFIG_NU54_HW_V2)
+#define HW_V2_MODE_RECORD_SIZE 64u
+#define HW_V2_FW_VERSION UINT32_C(0x00030100) /* Design v3.1.0 */
+#define HW_V2_EVM_FEE_LIMIT_WEI UINT64_C(50000000000000000) /* 0.05 ETH */
+#define HW_V2_BTC_MAX_FEE_SATS UINT64_C(100000) /* 0.001 BTC */
+
+static bool hw_v2_is_zero(const uint8_t *buf, size_t len)
+{
+	uint8_t acc = 0;
+	for (size_t i = 0; i < len; ++i) acc |= buf[i];
+	return acc == 0u;
+}
+
+static bool hw_v2_commissioned_vault(uint8_t out[20])
+{
+	static const char hex[] = CONFIG_NU54_HW_V2_RETURN_VAULT_HEX;
+	if (sizeof(hex) - 1u != 40u) return false;
+	if (hex2bin(hex, 40u, out, 20u) != 20u) return false;
+	return !hw_v2_is_zero(out, 20u);
+}
+
+static bool hw_v2_commissioned_operator_pub(uint8_t out[32])
+{
+	static const char hex[] = CONFIG_NU54_HW_V2_OPERATOR_PUB_HEX;
+	if (sizeof(hex) - 1u != 64u) return false;
+	if (hex2bin(hex, 64u, out, 32u) != 32u) return false;
+	return !hw_v2_is_zero(out, 32u);
+}
+
+static int hw_v2_sign_ed25519(void *ctx, const uint8_t *msg, size_t len, uint8_t sig64[64])
+{
+	(void)ctx;
+	return device_install_ed25519_sign(msg, len, sig64);
+}
+
+static int hw_v2_verify_operator_ed25519(void *ctx, const uint8_t *msg, size_t len, const uint8_t sig64[64])
+{
+	(void)ctx;
+	uint8_t op_pub[32];
+	if (!hw_v2_commissioned_operator_pub(op_pub)) return -1;
+	return device_install_ed25519_verify(op_pub, msg, len, sig64);
+}
+
+static int hw_v2_save_mode_state(void *ctx, const nu54_hw_v2_mode_state *st)
+{
+	(void)ctx;
+	if (!st || st->device_mode > NU54_DEVICE_MODE_PERSONAL || st->zeroized_flag > 1u) return -1;
+	uint8_t raw[HW_V2_MODE_RECORD_SIZE] = {0};
+	raw[0] = st->device_mode;
+	raw[1] = st->zeroized_flag;
+	memcpy(raw + 2, st->hw_uid, 16);
+	memcpy(raw + 18, st->prev_seed_digest, 32);
+	sys_put_be64(st->rental_gen, raw + 50);
+	sys_put_be32(st->fw_version, raw + 58);
+	raw[62] = 'V';
+	raw[63] = '2';
+	return psa_its_set((psa_storage_uid_t)NU54_MODE_STATE_UID, sizeof(raw), raw, PSA_STORAGE_FLAG_NONE) ==
+		       PSA_SUCCESS
+		       ? 0
+		       : -1;
+}
+
+static int hw_v2_load_mode_state(nu54_hw_v2_mode_state *st)
+{
+	uint8_t raw[HW_V2_MODE_RECORD_SIZE];
+	size_t used = 0;
+	psa_status_t rc = psa_its_get((psa_storage_uid_t)NU54_MODE_STATE_UID, 0, sizeof(raw), raw, &used);
+	if (rc == PSA_ERROR_DOES_NOT_EXIST) {
+		memset(st, 0, sizeof(*st));
+		st->device_mode = NU54_DEVICE_MODE_FACTORY;
+		st->fw_version = HW_V2_FW_VERSION;
+		uint8_t id_hash[32] = {0};
+		if (!device_pilot_device_id(id_hash)) {
+			memcpy(st->hw_uid, id_hash, 16);
+		} else if (!device_install_ed25519_public(id_hash)) {
+			memcpy(st->hw_uid, id_hash, 16);
+		}
+		return 0;
+	}
+	if (rc != PSA_SUCCESS || used != sizeof(raw) || raw[62] != 'V' || raw[63] != '2' ||
+	    raw[0] > NU54_DEVICE_MODE_PERSONAL || raw[1] > 1u)
+		return -1;
+	st->device_mode = raw[0];
+	st->zeroized_flag = raw[1];
+	memcpy(st->hw_uid, raw + 2, 16);
+	memcpy(st->prev_seed_digest, raw + 18, 32);
+	st->rental_gen = sys_get_be64(raw + 50);
+	st->fw_version = HW_V2_FW_VERSION;
+	return 0;
+}
+
+static int hw_v2_wipe_read_journal(void *ctx, uint8_t raw[NU54_WIPE_JOURNAL_SIZE])
+{
+	(void)ctx;
+	size_t used = 0;
+	psa_status_t st = psa_its_get((psa_storage_uid_t)NU54_WIPE_JOURNAL_UID, 0, NU54_WIPE_JOURNAL_SIZE, raw, &used);
+	if (st == PSA_ERROR_DOES_NOT_EXIST) return 1;
+	return (st == PSA_SUCCESS && used == NU54_WIPE_JOURNAL_SIZE) ? 0 : -1;
+}
+
+static int hw_v2_wipe_write_journal(void *ctx, const uint8_t raw[NU54_WIPE_JOURNAL_SIZE])
+{
+	(void)ctx;
+	return psa_its_set((psa_storage_uid_t)NU54_WIPE_JOURNAL_UID, NU54_WIPE_JOURNAL_SIZE, raw,
+			   PSA_STORAGE_FLAG_NONE) == PSA_SUCCESS
+		       ? 0
+		       : -1;
+}
+
+static int hw_v2_wipe_remove_journal(void *ctx)
+{
+	(void)ctx;
+	psa_status_t st = psa_its_remove((psa_storage_uid_t)NU54_WIPE_JOURNAL_UID);
+	return (st == PSA_SUCCESS || st == PSA_ERROR_DOES_NOT_EXIST) ? 0 : -1;
+}
+
+static int hw_v2_wipe_remove_seed(void *ctx)
+{
+	(void)ctx;
+	int rc = device_spending_remove_seed_and_accounts();
+	if (device_order_erase()) rc = -1;
+	if (device_install_forget()) rc = -1;
+	nu54_vault *v = device_vault_owner();
+	if (v && v->enabled && nu54_vault_release(v)) rc = -1;
+	return rc;
+}
+
+static int hw_v2_wipe_remove_accounts(void *ctx)
+{
+	(void)ctx;
+	return 0; /* Removed atomically alongside seed in device_spending_remove_seed_and_accounts. */
+}
+
+static int hw_v2_wipe_remove_legacy(void *ctx)
+{
+	(void)ctx;
+	return 0; /* Removed alongside seed in device_spending_remove_seed_and_accounts. */
+}
+
+static int hw_v2_wipe_remove_evm_return(void *ctx)
+{
+	(void)ctx;
+	return device_spending_remove_evm_return();
+}
+
+static int hw_v2_wipe_remove_btc_return(void *ctx)
+{
+	(void)ctx;
+	return device_spending_remove_btc_return();
+}
+
+static int hw_v2_wipe_remove_pin(void *ctx)
+{
+	(void)ctx;
+	return device_recovery_pin_erase();
+}
+
+static bool hw_v2_wipe_verify_absent(void *ctx)
+{
+	(void)ctx;
+	return device_spending_secrets_absent();
+}
+
+static void hw_v2_wipe_zeroize_ram(void *ctx)
+{
+	(void)ctx;
+	device_spending_zeroize_ram();
+	mbedtls_platform_zeroize(&spend_action, sizeof(spend_action));
+	mbedtls_platform_zeroize(&hw_v2_pending, sizeof(hw_v2_pending));
+	mbedtls_platform_zeroize(reset_nonce, sizeof(reset_nonce));
+}
+
+static const nu54_hw_v2_wipe_ops hw_v2_wipe_ops = {
+	.ctx = NULL,
+	.read_journal = hw_v2_wipe_read_journal,
+	.write_journal = hw_v2_wipe_write_journal,
+	.remove_journal = hw_v2_wipe_remove_journal,
+	.remove_seed = hw_v2_wipe_remove_seed,
+	.remove_accounts = hw_v2_wipe_remove_accounts,
+	.remove_legacy_key = hw_v2_wipe_remove_legacy,
+	.remove_evm_return = hw_v2_wipe_remove_evm_return,
+	.remove_btc_return = hw_v2_wipe_remove_btc_return,
+	.remove_pin = hw_v2_wipe_remove_pin,
+	.verify_all_absent = hw_v2_wipe_verify_absent,
+	.save_mode_state = hw_v2_save_mode_state,
+	.zeroize_ram = hw_v2_wipe_zeroize_ram,
+};
+
+/* Called by main.c BEFORE pay_link_init(). Fails closed (< 0) if pending 0x5575 wipe cannot finish. */
+int device_pilot_hw_v2_boot_check(void)
+{
+	if (hw_v2_load_mode_state(&hw_v2_mode) != 0) {
+		status_led_event(NU54_EVENT_REFUSED);
+		return -1;
+	}
+	int rc = nu54_hw_v2_boot_check(&hw_v2_mode, &hw_v2_wipe_ops);
+	if (rc < 0) {
+		status_led_event(NU54_EVENT_REFUSED);
+		return -1;
+	}
+	return rc;
+}
+
+static int hw_v2_build_telemetry(uint8_t frame_buf[NU54_HW_TELEMETRY_SIZE])
+{
+	nu54_hw_v2_telemetry tel = {0};
+	nu54_hw_v2_sw_telemetry(&tel.sw_raw_mask, &tel.sw_debounced_mask, &tel.sw_chord_mask, &tel.last_hold_ms);
+	nu54_hw_v2_led_telemetry(&tel.led_active_mask, &tel.led_pattern_id);
+	int32_t wait = device_recovery_pin_wait();
+	tel.device_mode = hw_v2_mode.device_mode;
+	tel.pin_fail_count = device_recovery_pin_fail_count();
+	tel.pin_locked_state = wait == DEVICE_PIN_LOCKED ? NU54_PIN_STATE_LOCKED :
+			       wait == DEVICE_PIN_LOCKED_RETURNED ? NU54_PIN_STATE_LOCKED_RETURNED :
+			       wait > 0 ? NU54_PIN_STATE_WAIT : NU54_PIN_STATE_OK;
+	tel.pin_wait_rem_sec = (wait > 0 && !DEVICE_PIN_IS_LOCKED(wait)) ?
+			       (uint16_t)(wait > UINT16_MAX ? UINT16_MAX : wait) : 0u;
+	tel.ble_epoch = link.epoch[0];
+	tel.uptime_ms = (uint64_t)k_uptime_get();
+	return nu54_hw_v2_telemetry_encode(&tel, frame_buf);
+}
+
+static void hw_v2_telemetry_push_fn(struct k_work *ignored)
+{
+	(void)ignored;
+	k_mutex_lock(&pilot_lock, K_FOREVER);
+	if (connection && bound && !link.closed && profile == NU54_V2_MANAGEMENT &&
+	    hw_v2_telemetry_subscribed && link.telemetry_enabled) {
+		uint64_t now = trusted_now();
+		uint8_t frame_buf[NU54_HW_TELEMETRY_SIZE];
+		if (now && !hw_v2_build_telemetry(frame_buf)) {
+			nu54_v2_request note = {
+				.command = NU54_V2_TELEMETRY_NOTIFY,
+				.expires = now + 30u,
+				.payload = frame_buf,
+				.payload_length = sizeof(frame_buf),
+			};
+			note.id[0] = 'T';
+			note.id[1] = 'E';
+			note.id[2] = 'L';
+			note.id[3] = 'M';
+			sys_put_be32(++hw_v2_telemetry_seq, note.id + 4);
+			(void)nu54_v2_link_send(&link, &note, send_frame, NULL);
+		}
+	}
+	k_mutex_unlock(&pilot_lock);
+}
+
+static void hw_v2_telemetry_on_change(void)
+{
+	if (hw_v2_telemetry_subscribed) {
+		(void)k_work_submit(&hw_v2_telemetry_work);
+	}
+}
+
+#if defined(CONFIG_NU54_SPENDING_HD)
+static int hw_v2_load_accounts(nu54_spend_accounts *accounts)
+{
+	uint8_t buf[NU54_SPEND_CHAINS_REPLY_SIZE];
+	if (!accounts || device_spending_hd_chains(buf, 0)) return -1;
+	for (size_t i = 0; i < NU54_SPEND_CHAINS; ++i) {
+		accounts->counts[i] = buf[2u + i * NU54_SPEND_CHAIN_INFO_SIZE + 22u];
+	}
+	return 0;
+}
+
+static int hw_v2_btc_hash256(const uint8_t *data, size_t len, uint8_t out[32])
+{
+	uint8_t first[32];
+	return hash(data, len, first) || hash(first, sizeof(first), out) ? -1 : 0;
+}
+
+static int hw_v2_btc_derive_cb(void *wallet, uint32_t branch, uint32_t index, uint8_t pub[33], uint8_t hash20[20])
+{
+	(void)wallet;
+	return device_spending_hd_btc_derive(branch, index, pub, hash20);
+}
+
+static int hw_v2_btc_sign_cb(void *wallet, const nu54_btc_input *in, uint8_t rs[64])
+{
+	(void)wallet;
+	return device_spending_hd_btc_sign(in->branch, in->index, in->pubkey, in->digest, rs);
+}
+
+static int hw_v2_btc_policy_build(nu54_btc_policy *pol)
+{
+	uint8_t seed_digest[32];
+	if (!pol || device_spending_hd_seed_digest(seed_digest)) return -1;
+	*pol = (nu54_btc_policy){
+		.hash256 = hw_v2_btc_hash256,
+		.derive = hw_v2_btc_derive_cb,
+		.wallet = NULL,
+		.fingerprint = sys_get_le32(seed_digest),
+		.coin = 1u,
+		.account = 0u,
+		.max_fee = HW_V2_BTC_MAX_FEE_SATS,
+	};
+	return 0;
+}
+
+static int hw_v2_stage_evm_return(const nu54_v2_request *request, uint64_t now, const nu54_vault *vault,
+				  const nu54_install_policy *policy)
+{
+	if (hw_v2_mode.device_mode == NU54_DEVICE_MODE_FACTORY || hw_v2_pending.pending || enrollment.issued ||
+	    !vault->enabled || !vault->record.generation || (vault->record.flags & NU54_VAULT_REVOKED) ||
+	    !device_spending_address() || recovering ||
+	    memcmp(vault->record.owner, link.peer_identity, sizeof(vault->record.owner)) ||
+	    device_order_open(device_install_earliest(), k_uptime_get()) ||
+	    next_prompt == (NU54_PILOT_PROMPT_MASK >> 1) - 1)
+		return -1;
+	uint8_t reg_ret[20];
+	if (!device_spending_return_address(reg_ret)) return -1;
+	nu54_hw_v2_return_evm_req req;
+	nu54_spend_accounts accounts;
+	nu54_evm_intent intent;
+	if (nu54_hw_v2_return_evm_decode(request->payload, request->payload_length, &req) ||
+	    hw_v2_load_accounts(&accounts))
+		return -1;
+	bool is_token = false;
+	if (nu54_hw_v2_validate_evm_return(&req, &accounts, reg_ret, true, NULL, HW_V2_EVM_FEE_LIMIT_WEI, &intent)) {
+		if (!policy || hw_v2_is_zero(policy->allowlist.token, 20) ||
+		    nu54_hw_v2_validate_evm_return(&req, &accounts, reg_ret, true, policy->allowlist.token,
+						   HW_V2_EVM_FEE_LIMIT_WEI, &intent))
+			return -1;
+		is_token = true;
+	}
+	uint32_t prompt = NU54_PILOT_PROMPT_MASK | ++next_prompt;
+	mbedtls_platform_zeroize(&hw_v2_pending, sizeof(hw_v2_pending));
+	hw_v2_pending.pending = true;
+	hw_v2_pending.op = NU54_SPEND_RETURN_EVM_OP;
+	hw_v2_pending.prompt = prompt;
+	hw_v2_pending.generation = vault->record.generation;
+	hw_v2_pending.expires = request->expires;
+	memcpy(hw_v2_pending.session, link.epoch, sizeof(hw_v2_pending.session));
+	memcpy(hw_v2_pending.request, request->id, sizeof(hw_v2_pending.request));
+	hw_v2_pending.evm_chain = req.chain_code;
+	hw_v2_pending.evm_index = req.account_index;
+	hw_v2_pending.evm_rlp_len = req.rlp_len;
+	hw_v2_pending.evm_is_token = is_token;
+	memcpy(hw_v2_pending.evm_rlp, req.rlp, req.rlp_len);
+	(void)now;
+	atomic_set(&pending_prompt, (atomic_val_t)prompt);
+	board_io_set_prompt(prompt);
+	status_led_waiting(true);
+	return 0;
+}
+
+static int hw_v2_stage_btc_return(const nu54_v2_request *request, uint64_t now, const nu54_vault *vault)
+{
+	if (hw_v2_mode.device_mode == NU54_DEVICE_MODE_FACTORY || hw_v2_pending.pending || enrollment.issued ||
+	    !vault->enabled || !vault->record.generation || (vault->record.flags & NU54_VAULT_REVOKED) ||
+	    !device_spending_address() || recovering ||
+	    memcmp(vault->record.owner, link.peer_identity, sizeof(vault->record.owner)) ||
+	    device_order_open(device_install_earliest(), k_uptime_get()) ||
+	    next_prompt == (NU54_PILOT_PROMPT_MASK >> 1) - 1)
+		return -1;
+	uint8_t btc_script[NU54_BTC_RETURN_SCRIPT_MAX], btc_len = 0;
+	if (!device_spending_btc_return(btc_script, &btc_len)) return -1;
+	nu54_hw_v2_return_btc_req req;
+	nu54_spend_accounts accounts;
+	nu54_btc_policy btc_pol;
+	nu54_btc_intent intent;
+	if (nu54_hw_v2_return_btc_decode(request->payload, request->payload_length, &req) ||
+	    hw_v2_load_accounts(&accounts) || hw_v2_btc_policy_build(&btc_pol) ||
+	    nu54_hw_v2_validate_btc_return(&req, &accounts, btc_script, btc_len, &btc_pol, &intent))
+		return -1;
+	uint32_t prompt = NU54_PILOT_PROMPT_MASK | ++next_prompt;
+	mbedtls_platform_zeroize(&hw_v2_pending, sizeof(hw_v2_pending));
+	hw_v2_pending.pending = true;
+	hw_v2_pending.op = NU54_SPEND_RETURN_BTC_OP;
+	hw_v2_pending.prompt = prompt;
+	hw_v2_pending.generation = vault->record.generation;
+	hw_v2_pending.expires = request->expires;
+	memcpy(hw_v2_pending.session, link.epoch, sizeof(hw_v2_pending.session));
+	memcpy(hw_v2_pending.request, request->id, sizeof(hw_v2_pending.request));
+	hw_v2_pending.btc_chain = req.chain_code;
+	hw_v2_pending.btc_index = req.account_index;
+	hw_v2_pending.btc_psbt_len = req.psbt_len;
+	memcpy(hw_v2_pending.btc_psbt, req.psbt, req.psbt_len);
+	memcpy(hw_v2_pending.btc_commitment, intent.commitment, 32);
+	(void)now;
+	atomic_set(&pending_prompt, (atomic_val_t)prompt);
+	board_io_set_prompt(prompt);
+	status_led_waiting(true);
+	return 0;
+}
+#endif
+
+static int hw_v2_handle_mode_lifecycle(nu54_v2_request *request, const nu54_vault *vault)
+{
+	nu54_hw_v2_mode_req mreq;
+	uint8_t attest[NU54_MODE_ATTEST_SIZE];
+	if (hw_v2_pending.pending || enrollment.issued ||
+	    nu54_hw_v2_mode_req_decode(request->payload, request->payload_length, &mreq))
+		return -1;
+
+	switch (mreq.sub_op) {
+	case NU54_MODE_SUBOP_GET_ATTESTATION:
+		if (nu54_hw_v2_mode_attest_encode(mreq.sub_op, &hw_v2_mode, mreq.nonce, hw_v2_sign_ed25519, NULL,
+						  attest))
+			return -1;
+		request->command = NU54_V2_REPLY;
+		request->payload = attest;
+		request->payload_length = sizeof(attest);
+		return nu54_v2_link_send(&link, request, send_frame, NULL);
+
+	case NU54_MODE_SUBOP_ENTER_PERSONAL_OWNER: {
+		if (hw_v2_mode.device_mode != NU54_DEVICE_MODE_FACTORY ||
+		    next_prompt == (NU54_PILOT_PROMPT_MASK >> 1) - 1)
+			return -1;
+		uint32_t prompt = NU54_PILOT_PROMPT_MASK | ++next_prompt;
+		mbedtls_platform_zeroize(&hw_v2_pending, sizeof(hw_v2_pending));
+		hw_v2_pending.pending = true;
+		hw_v2_pending.op = NU54_MODE_LIFECYCLE_OP;
+		hw_v2_pending.prompt = prompt;
+		hw_v2_pending.generation = vault->record.generation;
+		hw_v2_pending.expires = request->expires;
+		memcpy(hw_v2_pending.session, link.epoch, sizeof(hw_v2_pending.session));
+		memcpy(hw_v2_pending.request, request->id, sizeof(hw_v2_pending.request));
+		hw_v2_pending.mode_req = mreq;
+		atomic_set(&pending_prompt, (atomic_val_t)prompt);
+		board_io_set_prompt(prompt);
+		status_led_waiting(true);
+		return 0;
+	}
+
+	case NU54_MODE_SUBOP_ENTER_RENTAL_PROV: {
+		uint8_t op_pub[32], chal_in[NU54_MODE_RENTAL_CHAL_INPUT_SIZE], chal_hash[32];
+		if (!hw_v2_commissioned_operator_pub(op_pub) ||
+		    nu54_hw_v2_enter_rental(&hw_v2_mode, mreq.rental_gen, mreq.signature,
+					    hw_v2_verify_operator_ed25519, NULL, hw_v2_save_mode_state, NULL) ||
+		    nu54_hw_v2_mode_rental_challenge_input(mreq.rental_gen, op_pub, chal_in) ||
+		    hash(chal_in, sizeof(chal_in), chal_hash) ||
+		    nu54_hw_v2_mode_attest_encode(mreq.sub_op, &hw_v2_mode, chal_hash, hw_v2_sign_ed25519, NULL,
+						  attest))
+			return -1;
+		request->command = NU54_V2_REPLY;
+		request->payload = attest;
+		request->payload_length = sizeof(attest);
+		return nu54_v2_link_send(&link, request, send_frame, NULL);
+	}
+
+	case NU54_MODE_SUBOP_ZEROIZE_FACTORY: {
+		if (hw_v2_mode.device_mode == NU54_DEVICE_MODE_FACTORY ||
+		    device_order_open(device_install_earliest(), k_uptime_get()))
+			return -1;
+		if (mreq.has_op_sig) {
+			/* 98B operator-signed wipe (mandatory in RENTAL, also allowed in PERSONAL). */
+			if (nu54_hw_v2_authorize_wipe(&hw_v2_mode, &mreq, false, false, hash,
+						      hw_v2_verify_operator_ed25519, NULL))
+				return -1;
+			uint8_t seed_digest[32] = {0};
+#if defined(CONFIG_NU54_SPENDING_HD)
+			(void)device_spending_hd_seed_digest(seed_digest);
+#endif
+			if (nu54_hw_v2_zeroize(&hw_v2_mode, seed_digest, mreq.nonce, &hw_v2_wipe_ops) ||
+			    nu54_hw_v2_mode_attest_encode(mreq.sub_op, &hw_v2_mode, mreq.nonce, hw_v2_sign_ed25519,
+							  NULL, attest))
+				return -1;
+			request->command = NU54_V2_REPLY;
+			request->payload = attest;
+			request->payload_length = sizeof(attest);
+			int sent = nu54_v2_link_send(&link, request, send_frame, NULL);
+			status_led_reset_done();
+			return sent;
+		}
+		/* 34B owner wipe: forbidden in RENTAL mode; requires local SW1 + PIN in PERSONAL mode. */
+		if (hw_v2_mode.device_mode != NU54_DEVICE_MODE_PERSONAL ||
+		    !vault->enabled || !vault->record.generation || (vault->record.flags & NU54_VAULT_REVOKED) ||
+		    memcmp(vault->record.owner, link.peer_identity, sizeof(vault->record.owner)) ||
+		    next_prompt == (NU54_PILOT_PROMPT_MASK >> 1) - 1)
+			return -1;
+		uint32_t prompt = NU54_PILOT_PROMPT_MASK | ++next_prompt;
+		mbedtls_platform_zeroize(&hw_v2_pending, sizeof(hw_v2_pending));
+		hw_v2_pending.pending = true;
+		hw_v2_pending.op = NU54_MODE_LIFECYCLE_OP;
+		hw_v2_pending.prompt = prompt;
+		hw_v2_pending.generation = vault->record.generation;
+		hw_v2_pending.expires = request->expires;
+		memcpy(hw_v2_pending.session, link.epoch, sizeof(hw_v2_pending.session));
+		memcpy(hw_v2_pending.request, request->id, sizeof(hw_v2_pending.request));
+		hw_v2_pending.mode_req = mreq;
+		atomic_set(&pending_prompt, (atomic_val_t)prompt);
+		board_io_set_prompt(prompt);
+		status_led_waiting(true);
+		return 0;
+	}
+
+	default:
+		return -1;
+	}
+}
+
+static int hw_v2_button(uint32_t prompt, bool approved)
+{
+	nu54_v2_request reply = {.command = NU54_V2_REPLY, .expires = link.pending_expiry};
+	memcpy(reply.id, link.pending_id, sizeof(reply.id));
+	if (!approved) {
+		const uint8_t refused = 0;
+		mbedtls_platform_zeroize(&hw_v2_pending, sizeof(hw_v2_pending));
+		reply.payload = &refused;
+		reply.payload_length = 1;
+		nu54_v2_link_send(&link, &reply, send_frame, NULL);
+		return -1;
+	}
+	const uint8_t op = hw_v2_pending.op;
+	const uint8_t sub_op = hw_v2_pending.mode_req.sub_op;
+	const bool locked = DEVICE_PIN_IS_LOCKED(device_recovery_pin_wait());
+	/* Personal mode entry needs SW1 only; 0x88/0x89 allow SW1-only when PIN-locked (fixed return);
+	 * 0x8d subOp=4 owner wipe ALWAYS requires both SW1 and PIN. */
+	const bool skip_pin = (op == NU54_MODE_LIFECYCLE_OP && sub_op == NU54_MODE_SUBOP_ENTER_PERSONAL_OWNER) ||
+			      (locked && (op == NU54_SPEND_RETURN_EVM_OP || op == NU54_SPEND_RETURN_BTC_OP));
+	int pin = skip_pin ? 0 : pilot_pin(false, prompt);
+	const nu54_vault *vault = device_vault_owner();
+	const nu54_install_policy *policy = device_install_policy();
+	uint64_t now = trusted_now();
+	if (pin || !hw_v2_pending.pending || prompt != hw_v2_pending.prompt ||
+	    prompt != (uint32_t)atomic_get(&pending_prompt) || !connection || pay_link_waiting() || !policy ||
+	    !now || now >= hw_v2_pending.expires || link.pending_expiry != hw_v2_pending.expires ||
+	    memcmp(link.epoch, hw_v2_pending.session, sizeof(hw_v2_pending.session)) ||
+	    memcmp(link.pending_id, hw_v2_pending.request, sizeof(hw_v2_pending.request))) {
+		mbedtls_platform_zeroize(&hw_v2_pending, sizeof(hw_v2_pending));
+		return -1;
+	}
+
+	if (op == NU54_MODE_LIFECYCLE_OP) {
+		nu54_hw_v2_mode_req mreq = hw_v2_pending.mode_req;
+		mbedtls_platform_zeroize(&hw_v2_pending, sizeof(hw_v2_pending));
+		uint8_t attest[NU54_MODE_ATTEST_SIZE];
+		if (mreq.sub_op == NU54_MODE_SUBOP_ENTER_PERSONAL_OWNER) {
+			if (nu54_hw_v2_enter_personal(&hw_v2_mode, true, hw_v2_save_mode_state, NULL) ||
+			    nu54_hw_v2_mode_attest_encode(mreq.sub_op, &hw_v2_mode, mreq.owner_hash, hw_v2_sign_ed25519,
+							  NULL, attest))
+				return -1;
+			reply.payload = attest;
+			reply.payload_length = sizeof(attest);
+			return nu54_v2_link_send(&link, &reply, send_frame, NULL);
+		}
+		if (mreq.sub_op == NU54_MODE_SUBOP_ZEROIZE_FACTORY) {
+			if (device_order_open(device_install_earliest(), k_uptime_get()) ||
+			    nu54_hw_v2_authorize_wipe(&hw_v2_mode, &mreq, true, true, hash, NULL, NULL))
+				return -1;
+			uint8_t seed_digest[32] = {0};
+#if defined(CONFIG_NU54_SPENDING_HD)
+			(void)device_spending_hd_seed_digest(seed_digest);
+#endif
+			if (nu54_hw_v2_zeroize(&hw_v2_mode, seed_digest, mreq.nonce, &hw_v2_wipe_ops) ||
+			    nu54_hw_v2_mode_attest_encode(mreq.sub_op, &hw_v2_mode, mreq.nonce, hw_v2_sign_ed25519,
+							  NULL, attest))
+				return -1;
+			reply.payload = attest;
+			reply.payload_length = sizeof(attest);
+			int sent = nu54_v2_link_send(&link, &reply, send_frame, NULL);
+			status_led_reset_done();
+			return sent;
+		}
+		return -1;
+	}
+
+	(void)vault;
+#if defined(CONFIG_NU54_SPENDING_HD)
+	if (!vault->enabled || (vault->record.flags & NU54_VAULT_REVOKED) ||
+	    vault->record.generation != hw_v2_pending.generation ||
+	    device_order_open(device_install_earliest(), k_uptime_get())) {
+		mbedtls_platform_zeroize(&hw_v2_pending, sizeof(hw_v2_pending));
+		return -1;
+	}
+
+	if (op == NU54_SPEND_RETURN_EVM_OP) {
+		uint8_t reg_ret[20], pub[33], from[20], raw_sig[64], sig65[65];
+		uint8_t signed_tx[NU54_EVM_SIGNED_MAX];
+		uint8_t evm_reply[NU54_RETURN_EVM_REPLY_HEADER_SIZE + NU54_EVM_SIGNED_MAX];
+		size_t signed_len = 0, reply_len = 0;
+		nu54_spend_accounts accounts;
+		nu54_evm_intent intent;
+		nu54_hw_v2_return_evm_req req = {
+			.chain_code = hw_v2_pending.evm_chain,
+			.account_index = hw_v2_pending.evm_index,
+			.rlp_len = hw_v2_pending.evm_rlp_len,
+			.rlp = hw_v2_pending.evm_rlp,
+		};
+		const uint8_t *tok = hw_v2_pending.evm_is_token ? policy->allowlist.token : NULL;
+		const nu54_spend_chain *spec = nu54_spend_chain_get(req.chain_code);
+		nu54_evm_policy evm_pol = {.chain = spec ? spec->chain_id : 0u,
+					   .total_fee_limit = HW_V2_EVM_FEE_LIMIT_WEI};
+		if (tok) memcpy(evm_pol.token, tok, 20);
+		int rc = (!spec || !device_spending_return_address(reg_ret) || hw_v2_load_accounts(&accounts) ||
+			  nu54_hw_v2_validate_evm_return(&req, &accounts, reg_ret, true, tok, HW_V2_EVM_FEE_LIMIT_WEI,
+							 &intent) ||
+			  device_spending_hd_sign_account(req.chain_code, req.account_index, intent.digest, pub, from,
+							  raw_sig) ||
+			  nu54_sig_finish(intent.digest, raw_sig, from, sig65) != NU54_SIG_OK ||
+			  nu54_evm_serialize(req.rlp, req.rlp_len, &evm_pol, sig65, signed_tx, &signed_len) ||
+			  nu54_hw_v2_return_evm_encode_reply(signed_tx, signed_len, evm_reply, sizeof(evm_reply),
+							     &reply_len))
+				 ? -1
+				 : 0;
+		mbedtls_platform_zeroize(raw_sig, sizeof(raw_sig));
+		mbedtls_platform_zeroize(&hw_v2_pending, sizeof(hw_v2_pending));
+		if (rc || (locked && device_recovery_pin_mark_returned())) return -1;
+		reply.payload = evm_reply;
+		reply.payload_length = reply_len;
+		if (nu54_v2_link_send(&link, &reply, send_frame, NULL)) return -1;
+		status_led_event(NU54_EVENT_SIGNED);
+		return 0;
+	}
+
+	if (op == NU54_SPEND_RETURN_BTC_OP) {
+		uint8_t btc_script[NU54_BTC_RETURN_SCRIPT_MAX], btc_len = 0;
+		uint8_t signed_tx[NU54_BTC_SIGNED_MAX];
+		uint8_t btc_reply[NU54_RETURN_BTC_REPLY_HEADER_SIZE + NU54_BTC_SIGNED_MAX];
+		size_t signed_len = 0, reply_len = 0;
+		nu54_spend_accounts accounts;
+		nu54_btc_policy btc_pol;
+		nu54_btc_intent intent;
+		nu54_hw_v2_return_btc_req req = {
+			.chain_code = hw_v2_pending.btc_chain,
+			.account_index = hw_v2_pending.btc_index,
+			.psbt_len = hw_v2_pending.btc_psbt_len,
+			.psbt = hw_v2_pending.btc_psbt,
+		};
+		int rc = (!device_spending_btc_return(btc_script, &btc_len) || hw_v2_load_accounts(&accounts) ||
+			  hw_v2_btc_policy_build(&btc_pol) ||
+			  nu54_hw_v2_validate_btc_return(&req, &accounts, btc_script, btc_len, &btc_pol, &intent) ||
+			  memcmp(intent.commitment, hw_v2_pending.btc_commitment, 32) ||
+			  nu54_btc_finalize(req.psbt, req.psbt_len, &btc_pol, hw_v2_pending.btc_commitment,
+					    hw_v2_btc_sign_cb, signed_tx, sizeof(signed_tx), &signed_len) ||
+			  nu54_hw_v2_return_btc_encode_reply(signed_tx, signed_len, btc_reply, sizeof(btc_reply),
+							     &reply_len))
+				 ? -1
+				 : 0;
+		mbedtls_platform_zeroize(&hw_v2_pending, sizeof(hw_v2_pending));
+		if (rc || (locked && device_recovery_pin_mark_returned())) return -1;
+		reply.payload = btc_reply;
+		reply.payload_length = reply_len;
+		if (nu54_v2_link_send(&link, &reply, send_frame, NULL)) return -1;
+		status_led_event(NU54_EVENT_SIGNED);
+		return 0;
+	}
+#endif
+	mbedtls_platform_zeroize(&hw_v2_pending, sizeof(hw_v2_pending));
+	return -1;
+}
+#endif /* CONFIG_NU54_HW_V2 */
+
 static int spending_request(const nu54_v2_request *request, uint64_t now, const nu54_vault *vault)
 {
 	uint8_t board[32], statement[NU54_SPEND_OPERATOR_STATEMENT_SIZE], known[20];
@@ -611,7 +1282,24 @@ static int spending_request(const nu54_v2_request *request, uint64_t now, const 
 	if (op == NU54_SPEND_RETURN_OP && !device_spending_return_address(known)) return -1;
 	if (op == NU54_SPEND_SET_RETURN_OP && device_spending_return_address(known)) return -1;
 #if defined(CONFIG_NU54_HW_V2)
-	if (op == NU54_SPEND_RETURN_V2_OP && !device_spending_return_address(known)) return -1;
+	if (op == NU54_SPEND_RETURN_V2_OP) {
+#if defined(CONFIG_NU54_SPENDING_HD)
+		nu54_hw_v2_return_v2_req v2_req;
+		nu54_spend_accounts accounts;
+		uint8_t vault_addr[20] = {0};
+		const bool evm_return_set = device_spending_return_address(known);
+		const bool vault_set = hw_v2_commissioned_vault(vault_addr);
+		const bool pin_locked = DEVICE_PIN_IS_LOCKED(device_recovery_pin_wait());
+		if (hw_v2_mode.device_mode == NU54_DEVICE_MODE_FACTORY ||
+		    nu54_hw_v2_return_v2_decode(request->payload, request->payload_length, &v2_req) ||
+		    hw_v2_load_accounts(&accounts) ||
+		    nu54_hw_v2_return_v2_policy_check(&v2_req, &accounts, known, evm_return_set, vault_addr, vault_set,
+						      pin_locked, now, device_install_earliest()))
+			return -1;
+#else
+		return -1;
+#endif
+	}
 	if (op == NU54_SPEND_SET_BTC_RETURN_OP) {
 		uint8_t btc_existing[NU54_BTC_RETURN_SCRIPT_MAX];
 		uint8_t btc_len = 0;
@@ -748,20 +1436,41 @@ static int spending_button(uint32_t prompt, bool approved)
 	}
 #if defined(CONFIG_NU54_HW_V2) && defined(CONFIG_NU54_SPENDING_HD)
 	if (action.op == NU54_SPEND_RETURN_V2_OP) {
-		uint8_t reg_return[20], pubkey[33], from[20], preimage[NU54_LOCAL_PREIMAGE_SIZE];
+		uint8_t reg_return[20] = {0}, vault_addr[20] = {0};
+		uint8_t pubkey[33], from[20], preimage[NU54_LOCAL_PREIMAGE_SIZE];
 		uint8_t digest[32], raw[64], sig65[65], v2_reply[NU54_RETURN_V2_REPLY_SIZE];
-		if (!device_spending_return_address(reg_return) || memcmp(action.address, reg_return, 20) ||
+		nu54_spend_accounts accounts;
+		nu54_hw_v2_return_v2_req v2_req = {
+			.chain_code = action.chain,
+			.account_index = action.index,
+			.chain_id = action.chain_id,
+			.valid_after = action.valid_after,
+			.valid_before = action.valid_before,
+			.name_len = action.token_name_len,
+			.ver_len = action.token_ver_len,
+		};
+		memcpy(v2_req.token_contract, action.token, 20);
+		memcpy(v2_req.to_address, action.address, 20);
+		memcpy(v2_req.amount, action.amount_u256, 32);
+		memcpy(v2_req.nonce, action.nonce, 32);
+		memcpy(v2_req.name, action.token_name, action.token_name_len);
+		memcpy(v2_req.version, action.token_ver, action.token_ver_len);
+		const bool evm_return_set = device_spending_return_address(reg_return);
+		const bool vault_set = hw_v2_commissioned_vault(vault_addr);
+		if (hw_v2_load_accounts(&accounts) ||
+		    nu54_hw_v2_return_v2_policy_check(&v2_req, &accounts, reg_return, evm_return_set, vault_addr,
+						      vault_set, locked, trusted_now(), device_install_earliest()) ||
 		    device_spending_hd_derive_account(action.chain, action.index, pubkey, from) ||
-		    nu54_spend_return_preimage_v2(action.chain_id, action.token, action.token_name,
-						  action.token_name_len, action.token_ver, action.token_ver_len, from,
-						  action.address, action.amount_u256, action.valid_after,
-						  action.valid_before, action.nonce, preimage))
+		    nu54_hw_v2_return_v2_preimage(&v2_req, from, preimage))
 			return -1;
 		nu54_keccak256(preimage, sizeof(preimage), digest);
 		if (device_spending_hd_sign_account(action.chain, action.index, digest, pubkey, from, raw) ||
 		    nu54_sig_finish(digest, raw, from, sig65) != NU54_SIG_OK ||
-		    nu54_hw_v2_return_v2_encode_reply(0, sig65, v2_reply))
+		    nu54_hw_v2_return_v2_encode_reply(0, sig65, v2_reply)) {
+			mbedtls_platform_zeroize(raw, sizeof(raw));
 			return -1;
+		}
+		mbedtls_platform_zeroize(raw, sizeof(raw));
 		if (locked && device_recovery_pin_mark_returned()) return -1;
 		reply.payload = v2_reply;
 		reply.payload_length = sizeof(v2_reply);
@@ -784,6 +1493,9 @@ void device_pilot_button_reset(void)
 	/* A revoked owner's board can still be reset by whoever knows its PIN; nothing else could free it. */
 	bool allowed = vault->enabled && vault->record.generation && !(vault->record.flags & NU54_VAULT_RELEASED) &&
 		       !approval.pending && !enrollment.issued && !spend_action.pending && !clock_wait.pending &&
+#if defined(CONFIG_NU54_HW_V2)
+		       !hw_v2_pending.pending &&
+#endif
 		       !pay_link_waiting() && !device_order_open(device_install_earliest(), k_uptime_get());
 	if (allowed) reset_link();
 	/* A locked board that sent its balance to the return address is reset without the PIN. Before
@@ -811,6 +1523,9 @@ void device_pilot_button_reset(void)
 	k_mutex_lock(&pilot_lock, K_FOREVER);
 	/* A phone may have connected while the PIN was entered. */
 	if (!approval.pending && !spend_action.pending && !clock_wait.pending &&
+#if defined(CONFIG_NU54_HW_V2)
+	    !hw_v2_pending.pending &&
+#endif
 	    !device_order_open(device_install_earliest(), k_uptime_get())) {
 		reset_link();
 		spending_erase_and_reboot();
@@ -1155,17 +1870,23 @@ static int manage(nu54_v2_request *request, uint64_t now, const nu54_install_pol
 		const uint8_t *account = device_spending_address();
 		int32_t wait = device_recovery_pin_wait();
 		nu54_hw_v2_status st = {0};
+		const bool allow_zero_account = owner_absent(vault) || hw_v2_mode.device_mode == NU54_DEVICE_MODE_FACTORY;
 		if (request->payload_length != 1 || wait < 0 ||
-		    nu54_spend_status_account(account, owner_absent(vault), st.primary_account)) return -1;
+		    nu54_spend_status_account(account, allow_zero_account, st.primary_account)) return -1;
 		st.evm_return_set = device_spending_return_address(st.evm_return_address);
 		st.per_payment = policy->allowlist.max_amount;
 		st.daily = CONFIG_NU54_SPENDING_DAILY_CAP;
 		st.pin_wait = (uint32_t)wait;
 		st.order_open = device_order_open(device_install_earliest(), k_uptime_get());
 		st.left_today = device_order_daily_left(device_install_earliest());
-		st.capabilities = NU54_SPEND_CAP_V2_BASE;
+		uint8_t caps = NU54_SPEND_CAP_SEND | NU54_SPEND_CAP_HW_TELEMETRY |
+			       NU54_SPEND_CAP_MODE_LIFECYCLE | NU54_SPEND_CAP_EXTENDED_75;
+#if defined(CONFIG_NU54_SPENDING_HD)
+		caps |= NU54_SPEND_CAP_RETURN_V2 | NU54_SPEND_CAP_RETURN_EVM | NU54_SPEND_CAP_RETURN_BTC;
+#endif
+		st.capabilities = caps;
 		st.device_mode = hw_v2_mode.device_mode;
-		st.pin_fail_count = DEVICE_PIN_IS_LOCKED(wait) ? NU54_PIN_MAX_FAILURES : 0u;
+		st.pin_fail_count = device_recovery_pin_fail_count();
 		if (device_spending_btc_return(btc_script, &btc_len)) st.btc_return_script_len = btc_len;
 		if (nu54_hw_v2_status_encode(&st, true, answer, sizeof(answer), &used)) return -1;
 		request->command = NU54_V2_REPLY;
@@ -1211,6 +1932,14 @@ static int manage(nu54_v2_request *request, uint64_t now, const nu54_install_pol
 #endif
 		return spending_request(request, now, vault);
 #if defined(CONFIG_NU54_HW_V2)
+#if defined(CONFIG_NU54_SPENDING_HD)
+	case NU54_SPEND_RETURN_EVM_OP:
+		return hw_v2_stage_evm_return(request, now, vault, policy);
+	case NU54_SPEND_RETURN_BTC_OP:
+		return hw_v2_stage_btc_return(request, now, vault);
+#endif
+	case NU54_MODE_LIFECYCLE_OP:
+		return hw_v2_handle_mode_lifecycle(request, vault);
 	case NU54_SPEND_SET_BTC_RETURN_OP: {
 		nu54_hw_v2_btc_return_req btc_req;
 		if (nu54_hw_v2_btc_return_decode(request->payload, request->payload_length, &btc_req)) return -1;
@@ -1229,21 +1958,14 @@ static int manage(nu54_v2_request *request, uint64_t now, const nu54_install_pol
 	case NU54_HW_TELEMETRY_OP: {
 		uint8_t sub_op = 0, frame_buf[NU54_HW_TELEMETRY_SIZE];
 		if (nu54_hw_v2_telemetry_req_decode(request->payload, request->payload_length, &sub_op)) return -1;
-		if (sub_op == NU54_HW_TELEMETRY_SUBSCRIBE) hw_v2_telemetry_subscribed = true;
-		else if (sub_op == NU54_HW_TELEMETRY_UNSUBSCRIBE) hw_v2_telemetry_subscribed = false;
-		nu54_hw_v2_telemetry tel = {0};
-		nu54_hw_v2_sw_telemetry(&tel.sw_raw_mask, &tel.sw_debounced_mask, &tel.sw_chord_mask, &tel.last_hold_ms);
-		nu54_hw_v2_led_telemetry(&tel.led_active_mask, &tel.led_pattern_id);
-		int32_t wait = device_recovery_pin_wait();
-		tel.device_mode = hw_v2_mode.device_mode;
-		tel.pin_locked_state = wait == DEVICE_PIN_LOCKED ? NU54_PIN_STATE_LOCKED :
-				       wait == DEVICE_PIN_LOCKED_RETURNED ? NU54_PIN_STATE_LOCKED_RETURNED :
-				       wait > 0 ? NU54_PIN_STATE_WAIT : NU54_PIN_STATE_OK;
-		tel.pin_wait_rem_sec = (wait > 0 && !DEVICE_PIN_IS_LOCKED(wait)) ?
-				       (uint16_t)(wait > UINT16_MAX ? UINT16_MAX : wait) : 0u;
-		tel.ble_epoch = link.epoch[0];
-		tel.uptime_ms = (uint64_t)k_uptime_get();
-		if (nu54_hw_v2_telemetry_encode(&tel, frame_buf)) return -1;
+		if (sub_op == NU54_HW_TELEMETRY_SUBSCRIBE) {
+			if (nu54_v2_link_set_telemetry(&link, true)) return -1;
+			hw_v2_telemetry_subscribed = true;
+		} else if (sub_op == NU54_HW_TELEMETRY_UNSUBSCRIBE) {
+			hw_v2_telemetry_subscribed = false;
+			(void)nu54_v2_link_set_telemetry(&link, false);
+		}
+		if (hw_v2_build_telemetry(frame_buf)) return -1;
 		request->command = NU54_V2_REPLY;
 		request->payload = frame_buf;
 		request->payload_length = sizeof(frame_buf);
@@ -1863,12 +2585,30 @@ static int frame(const uint8_t *data, size_t length)
 	if (rc < 0 || pay_link_waiting() || !policy || enrollment.proven || approval.pending) return -1;
 #if defined(CONFIG_NU54_SPENDING_PROFILE)
 	if (spend_action.pending || clock_wait.pending) return -1;
+#if defined(CONFIG_NU54_HW_V2)
+	if (hw_v2_pending.pending) return -1;
+#endif
 #endif
 	if (!nu54_install_session_admits(clock_only, request.command)) return -1;
 	/* A phone that is not the registered owner asks only what nu54_owner_session_admits lists. */
+#if defined(CONFIG_NU54_HW_V2)
+	const bool hw_v2_admit =
+		request.command == NU54_V2_MANAGE && request.payload_length >= 1 &&
+		((owner_absent(device_vault_owner()) &&
+		  (request.payload[0] == NU54_SPEND_STATUS_OP || request.payload[0] == NU54_HW_TELEMETRY_OP ||
+		   request.payload[0] == NU54_MODE_LIFECYCLE_OP)) ||
+		 (request.payload[0] == NU54_MODE_LIFECYCLE_OP && request.payload_length >= 2 &&
+		  (request.payload[1] == NU54_MODE_SUBOP_GET_ATTESTATION ||
+		   (request.payload[1] == NU54_MODE_SUBOP_ZEROIZE_FACTORY &&
+		    request.payload_length == 2u + NU54_MODE_ZEROIZE_PAYLOAD_SIZE))));
+	if (profile == NU54_V2_MANAGEMENT && !recovering && !hw_v2_admit &&
+	    !nu54_owner_session_admits(device_vault_owner(), link.peer_identity, request.command, request.payload,
+				       request.payload_length, session_window)) return -1;
+#else
 	if (profile == NU54_V2_MANAGEMENT && !recovering &&
 	    !nu54_owner_session_admits(device_vault_owner(), link.peer_identity, request.command, request.payload,
 				       request.payload_length, session_window)) return -1;
+#endif
 	if (request.command == NU54_V2_CLOCK) {
 #if defined(CONFIG_NU54_SPENDING_PROFILE)
 		return clock_request(&request, policy);
@@ -2362,6 +3102,12 @@ void device_pilot_button(uint32_t prompt, bool approved)
 		if (spending_button(prompt, approved)) goto failed;
 		goto answered;
 	}
+#if defined(CONFIG_NU54_HW_V2)
+	if (hw_v2_pending.pending) {
+		if (hw_v2_button(prompt, approved)) goto failed;
+		goto answered;
+	}
+#endif
 #endif
 	if (!approval.pending) goto done;
 #if defined(CONFIG_NU54_SPENDING_PROFILE)
@@ -2552,6 +3298,15 @@ void device_pilot_init(void)
 	initialized = device_install_init() == 0;
 #if defined(CONFIG_NU54_SPENDING_PROFILE)
 	k_work_init_delayable(&clock_worker, keep_time);
+#if defined(CONFIG_NU54_HW_V2)
+	k_work_init(&hw_v2_telemetry_work, hw_v2_telemetry_push_fn);
+	nu54_hw_v2_sw_set_telemetry_cb(hw_v2_telemetry_on_change);
+	nu54_hw_v2_led_set_telemetry_cb(hw_v2_telemetry_on_change);
+	if (hw_v2_is_zero(hw_v2_mode.hw_uid, sizeof(hw_v2_mode.hw_uid))) {
+		uint8_t id_hash[32] = {0};
+		if (!device_pilot_device_id(id_hash)) memcpy(hw_v2_mode.hw_uid, id_hash, sizeof(hw_v2_mode.hw_uid));
+	}
+#endif
 	/* The reset that a power cut interrupted is finished first: it removes the stored grant. */
 	initialized = initialized && device_spending_init() == 0;
 	if (initialized) {

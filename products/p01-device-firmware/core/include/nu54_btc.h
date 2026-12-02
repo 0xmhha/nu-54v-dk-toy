@@ -5,7 +5,7 @@
 #include <stddef.h>
 #include <stdint.h>
 
-#define NU54_BTC_PSBT_MAX 4096
+#define NU54_BTC_PSBT_MAX 1984
 #define NU54_BTC_INPUT_MAX 4
 #define NU54_BTC_OUTPUT_MAX 4
 #define NU54_BTC_SCRIPT_MAX 34

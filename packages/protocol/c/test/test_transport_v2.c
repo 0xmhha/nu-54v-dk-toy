@@ -227,12 +227,98 @@ static void clock_reaches_a_late_board(void)
     deliver(&board, &sent, real, NU54_V2_ERROR);
 }
 
+static void telemetry_notify_keeps_pending_and_enforces_bounds(void)
+{
+    uint8_t epoch[16] = {11}, peer[32] = {22};
+    uint8_t frame[NU54_V2_TELEMETRY_SIZE] = {NU54_V2_TELEMETRY_OP, 2u, 0x01u, 0x01u};
+    uint8_t bad_len[23] = {NU54_V2_TELEMETRY_OP, 2u};
+    uint8_t bad_op[NU54_V2_TELEMETRY_SIZE] = {0x8du, 2u};
+    uint8_t bad_mode[NU54_V2_TELEMETRY_SIZE] = {NU54_V2_TELEMETRY_OP, 3u};
+    uint8_t manage_body[4] = {0x7fu, 0u, 0u, 0u};
+    nu54_v2_journal_entry records[2][4] = {0};
+    nu54_v2_journal owner_journal = {records[0], 4, digest_fixture, 0};
+    nu54_v2_journal board_journal = {records[1], 4, digest_fixture, 0};
+    nu54_v2_link owner, board;
+    nu54_v2_request tel = {NU54_V2_TELEMETRY_NOTIFY, {0x54, 0x01}, 60, frame, sizeof(frame)};
+    nu54_v2_request req = {NU54_V2_MANAGE, {0x33, 0x01}, 90, manage_body, sizeof(manage_body)};
+    nu54_v2_request reply = {NU54_V2_REPLY, {0x33, 0x01}, 90, NULL, 0};
+    struct frames sent = {0};
+
+    /* Disabled by default: board cannot send before opt-in. */
+    assert(!nu54_v2_link_init(&owner, NU54_V2_MANAGEMENT, NU54_V2_OWNER, epoch, peer, &owner_journal));
+    assert(!nu54_v2_link_init(&board, NU54_V2_MANAGEMENT, NU54_V2_BOARD, epoch, peer, &board_journal));
+    assert(nu54_v2_link_send(&board, &tel, collect, &sent) < 0);
+
+    /* Non-management profiles cannot enable telemetry. */
+    nu54_v2_link pay_board;
+    assert(!nu54_v2_link_init(&pay_board, NU54_V2_PAYMENT, NU54_V2_BOARD, epoch, peer, &board_journal));
+    assert(nu54_v2_link_set_telemetry(&pay_board, true) < 0);
+
+    /* Enable on board only: owner rejects unsolicited frame when unsubscribed. */
+    assert(!nu54_v2_link_set_telemetry(&board, true));
+    assert(nu54_v2_link_send(&owner, &tel, collect, &sent) < 0); /* initiator never sends telemetry */
+    sent.count = 0;
+    assert(!nu54_v2_link_send(&board, &tel, collect, &sent));
+    assert(sent.count == 1 && sent.bytes[0][22] == NU54_V2_TELEMETRY_NOTIFY);
+    deliver(&owner, &sent, 10, NU54_V2_ERROR);
+
+    /* Enable on both sides: works while idle and does not exhaust journal across >4 pushes. */
+    fresh(records, &owner_journal, &board_journal);
+    assert(!nu54_v2_link_init(&owner, NU54_V2_MANAGEMENT, NU54_V2_OWNER, epoch, peer, &owner_journal));
+    assert(!nu54_v2_link_init(&board, NU54_V2_MANAGEMENT, NU54_V2_BOARD, epoch, peer, &board_journal));
+    assert(!nu54_v2_link_set_telemetry(&owner, true));
+    assert(!nu54_v2_link_set_telemetry(&board, true));
+
+    /* Payload validation: bad length, bad opcode, bad device mode rejected. */
+    tel.payload = bad_len; tel.payload_length = sizeof(bad_len);
+    assert(nu54_v2_link_send(&board, &tel, collect, &sent) < 0);
+    tel.payload = bad_op; tel.payload_length = sizeof(bad_op);
+    assert(nu54_v2_link_send(&board, &tel, collect, &sent) < 0);
+    tel.payload = bad_mode; tel.payload_length = sizeof(bad_mode);
+    assert(nu54_v2_link_send(&board, &tel, collect, &sent) < 0);
+    tel.payload = frame; tel.payload_length = sizeof(frame);
+
+    for (uint8_t i = 0; i < 6; ++i) {
+        tel.id[1] = (uint8_t)(i + 1);
+        frame[2] = (uint8_t)(1u << (i % 4u));
+        sent.count = 0;
+        assert(!nu54_v2_link_send(&board, &tel, collect, &sent));
+        deliver(&owner, &sent, 10 + i, NU54_V2_NEW);
+        assert(!owner.pending_expiry && !board.pending_expiry);
+    }
+
+    /* Telemetry push while a MANAGE request is pending preserves pending state & allows reply. */
+    sent.count = 0;
+    assert(!nu54_v2_link_send(&owner, &req, collect, &sent));
+    deliver(&board, &sent, 20, NU54_V2_NEW);
+    assert(owner.pending_expiry == 90 && board.pending_expiry == 90);
+
+    tel.id[1] = 99;
+    tel.expires = 80;
+    sent.count = 0;
+    assert(!nu54_v2_link_send(&board, &tel, collect, &sent));
+    deliver(&owner, &sent, 21, NU54_V2_NEW);
+    assert(owner.pending_expiry == 90 && board.pending_expiry == 90);
+    assert(!memcmp(owner.pending_id, req.id, NU54_V2_ID_SIZE));
+    assert(!memcmp(board.pending_id, req.id, NU54_V2_ID_SIZE));
+
+    sent.count = 0;
+    assert(!nu54_v2_link_send(&board, &reply, collect, &sent));
+    deliver(&owner, &sent, 22, NU54_V2_NEW);
+    assert(!owner.pending_expiry && !board.pending_expiry);
+
+    /* Unsubscribing disables further pushes cleanly. */
+    assert(!nu54_v2_link_set_telemetry(&board, false));
+    assert(nu54_v2_link_send(&board, &tel, collect, &sent) < 0);
+}
+
 int main(int argc, char **argv)
 {
     assert(argc == 2);
     review_vectors(argv[1]);
     progress_keeps_original_pending();
     clock_reaches_a_late_board();
+    telemetry_notify_keeps_pending_and_enforces_bounds();
     uint8_t epoch[16] = {1}, new_epoch[16] = {2}, peer[32] = {3}, body[737] = {4};
     nu54_v2_journal_entry entries[4] = {0};
     nu54_v2_journal journal = {entries, 4, digest_fixture, 0};

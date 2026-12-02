@@ -167,6 +167,16 @@ int32_t device_recovery_pin_wait(void)
 	return wait_left(record.count);
 }
 
+uint8_t device_recovery_pin_fail_count(void)
+{
+	struct pin_record record;
+	size_t length;
+	psa_status_t state = psa_its_get(PIN_UID, 0, sizeof(record), &record, &length);
+	if (state == PSA_ERROR_DOES_NOT_EXIST) return 0u;
+	if (state != PSA_SUCCESS || length != sizeof(record)) return NU54_PIN_LOCK_FAILURES;
+	return record.count > NU54_PIN_LOCK_FAILURES ? NU54_PIN_LOCK_FAILURES : record.count;
+}
+
 int device_recovery_pin_mark_returned(void)
 {
 	const uint32_t mark = PIN_RETURNED_MARK;

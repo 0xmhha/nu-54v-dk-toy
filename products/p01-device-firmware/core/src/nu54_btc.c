@@ -179,9 +179,10 @@ static bool digest(const transaction *tx, const span *scripts, const nu54_btc_po
 
 static bool supported_script(span script)
 {
-	/* Only the two displayed native v0 witness recipient forms. */
-	return (script.n == 22 || script.n == 34) &&
-	       script.p[0] == 0 && script.p[1] == script.n - 2;
+	/* Accept native SegWit v0 (P2WPKH, P2WSH) and Taproot v1 (P2TR) recipient forms, matching 0x8b. */
+	if (script.n == 22) return script.p[0] == 0x00u && script.p[1] == 0x14u;
+	if (script.n == 34) return (script.p[0] == 0x00u || script.p[0] == 0x51u) && script.p[1] == 0x20u;
+	return false;
 }
 
 int nu54_btc_review(const uint8_t *bytes, size_t length, const nu54_btc_policy *policy,
