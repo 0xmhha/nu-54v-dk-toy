@@ -56,7 +56,7 @@ import {color, font} from '../ui/theme.ts';
 import type {BoardWait} from './boardSteps.ts';
 import {importEnrollment, OWNER_GATT, type CommissioningPins, type Enrollment, type OwnerStatus, type SpendingStatus} from './ownerWire.ts';
 import {WalletGlyph} from '../ui/WalletGlyph.tsx';
-import {boardCheckBusy, boardCheckFailure, boardName, boardCheckLine, boardCheckReason, boardIdSuffix, enrollmentAuthorities, registrationWindowSentence, type BoardCheckState, type BoardCheckStep} from './boardEnrollment.ts';
+import {boardCheckBusy, boardCheckFailure, boardName, boardNameSuffix, boardCheckLine, boardCheckReason, boardIdSuffix, enrollmentAuthorities, registrationWindowSentence, type BoardCheckState, type BoardCheckStep} from './boardEnrollment.ts';
 
 // The cloud wallet stays out of the menus in this release; its screens and code remain.
 const showCloudWallet: boolean = false;
@@ -516,10 +516,14 @@ export function WalletHome({rental, orders, permission, honorExistingRental, onP
         try {
           const item = JSON.parse(value);
           if (typeof item.address !== 'string' || item.address.length > 64 || typeof item.name !== 'string') return;
-          heard.add(merged ? OWNER_GATT.service : item.address);
+          // A board that names its ID suffix is one row whatever address it advertises from, under the address heard last.
+          const key = (entry: {address: string; name: string}) =>
+            boardNameSuffix(entry.name) ? 'name:' + entry.name : merged ? OWNER_GATT.service : 'address:' + entry.address;
+          heard.add(key(item));
           setCheck({stage:'scanning',count:heard.size,left:left()});
-          if (merged) setFound([{address:item.address,name:item.name}]);
-          else setFound(previous => previous.some(entry => entry.address === item.address) ? previous : [...previous, item]);
+          const row = {address:item.address,name:item.name};
+          setFound(previous => previous.some(entry => key(entry) === key(row))
+            ? previous.map(entry => key(entry) === key(row) ? row : entry) : [...previous, row]);
         } catch {
           // Raw BLE advertisements cannot alter the wallet state.
         }
@@ -1812,7 +1816,10 @@ export function WalletHome({rental, orders, permission, honorExistingRental, onP
   const boardRow = (item: {address: string; name: string}, index?: number) => <View style={styles.boardRow}>
     <WalletGlyph />
     <Text style={[styles.body, styles.checkText]} testID={index === undefined ? undefined : `board-row-${index + 1}`}>
-      {profile && mine === item.address ? `내 보드 · ID 끝 ${boardIdSuffix(profile.device)}` : `${boardName(item.name)} · 확인 전`}</Text>
+      {profile && mine === item.address ? '내 보드 · 확인됨'
+        // The name only hints at the board: nothing is done on it until a pinned session reaches the stored board.
+        : profile && boardNameSuffix(item.name) === boardIdSuffix(profile.device) ? `내 보드 · ID 끝 ${boardIdSuffix(profile.device)}`
+        : `${boardName(item.name)} · 확인 전`}</Text>
   </View>;
   // The board this phone keeps, above the search: its name, its ID suffix and how far its registration went.
   const myBoardCard = profile && <View style={styles.device} testID="my-board-card">

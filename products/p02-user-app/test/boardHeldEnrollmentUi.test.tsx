@@ -366,7 +366,7 @@ test('with a registered board, its card stands above the list, and a row is its 
     const index = rows(tree).length - 1;
     await tap(tree, '등록 상태 확인', index);
     expect(mockConnect).toHaveBeenCalledTimes(1);
-    expect(rows(tree)[index]).toBe('내 보드 · ID 끝 a1b2c3');
+    expect(rows(tree)[index]).toBe('내 보드 · 확인됨');
     expect(rows(tree).filter(row => row.startsWith('내 보드'))).toHaveLength(1);
   } finally { await Renderer.act(async () => tree?.unmount()); }
 });
@@ -381,4 +381,41 @@ test('a pinned session that does not reach the board leaves its row unchecked', 
     await tap(tree, '등록 상태 확인', rows(tree).length - 1);
     expect(rows(tree).some(row => row.startsWith('내 보드'))).toBe(false);
   } finally { await Renderer.act(async () => tree?.unmount()); }
+});
+
+test('a board naming its ID suffix is one row under the address heard last, named NU54 하드월렛 with the suffix', async () => {
+  mockName = 'NU54 0a0b0c';
+  mockStored = JSON.stringify({version: 2, exercised: true, mode: 'personal', enrollment: mockEnrollment});
+  let tree!: Renderer.ReactTestRenderer;
+  try {
+    await Renderer.act(async () => { tree = Renderer.create(app()); });
+    await tap(tree, '하드월렛 기기 찾기');
+    expect(rows(tree)).toEqual(['NU54 하드월렛 · 0a0b0c · 확인 전']);
+    // The one row carries the address heard last.
+    expect(tree.root.findAll(node => node.props.accessibilityLabel === '등록 상태 확인' && typeof node.props.onPress === 'function')).toHaveLength(1);
+    await tap(tree, '등록 상태 확인', 0);
+    expect(mockConnect.mock.calls).toEqual([['board-222222']]);
+  } finally { await Renderer.act(async () => tree?.unmount()); }
+});
+
+test('a board whose name carries the stored board ID suffix is shown as mine before connecting, and confirmed after', async () => {
+  mockName = 'NU54 a1b2c3';
+  mockStored = JSON.stringify({version: 2, exercised: true, mode: 'personal', enrollment: mockEnrollment});
+  let tree!: Renderer.ReactTestRenderer;
+  try {
+    await Renderer.act(async () => { tree = Renderer.create(app()); });
+    await tap(tree, '하드월렛 기기 찾기');
+    expect(rows(tree)).toEqual(['내 보드 · ID 끝 a1b2c3']);
+    expect(mockConnect).not.toHaveBeenCalled();
+    await tap(tree, '등록 상태 확인', 0);
+    expect(rows(tree)).toEqual(['내 보드 · 확인됨']);
+  } finally { await Renderer.act(async () => tree?.unmount()); }
+});
+
+test('the NU54 names: with an ID suffix, the fixed name, and none', () => {
+  const {boardName, boardNameSuffix} = jest.requireActual('../src/wallet/boardEnrollment.ts');
+  expect(boardName('NU54 e18f0a')).toBe('NU54 하드월렛 · e18f0a');
+  expect(boardName('NU54-HW-Wallet')).toBe('NU54 하드월렛');
+  expect(boardName('')).toBe('하드월렛 보드');
+  for (const name of ['NU54 E18F0A', 'NU54 e18f0', 'NU54  e18f0a', 'xNU54 e18f0a', 'NU54 e18f0a ']) expect(boardNameSuffix(name)).toBeUndefined();
 });

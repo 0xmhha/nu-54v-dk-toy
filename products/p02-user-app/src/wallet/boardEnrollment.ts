@@ -24,7 +24,19 @@ export function enrollmentAuthorities(bound: readonly string[] | undefined = app
  * NU54 하드월렛, another name as it is, and no name as 하드월렛 보드. The name proves nothing; only a pinned TLS
  * session says which board it is.
  */
-export const boardName = (name: string) => name === 'NU54-HW-Wallet' ? 'NU54 하드월렛' : name || '하드월렛 보드';
+export function boardName(name: string) {
+  const suffix = boardNameSuffix(name);
+  return suffix ? `NU54 하드월렛 · ${suffix}` : name === 'NU54-HW-Wallet' ? 'NU54 하드월렛' : name || '하드월렛 보드';
+}
+
+/**
+ * The last six hex digits of its device ID that a board puts in its scan-response name ("NU54 e18f0a"), or undefined.
+ * A display hint only: anyone can advertise any name, and only the pinned TLS session and the board's document say
+ * which board it is.
+ */
+export function boardNameSuffix(name: string) {
+  return /^NU54 ([0-9a-f]{6})$/.exec(name)?.[1];
+}
 
 /** The last six hex digits of the board's ID, which the board's label shows (board-held-enrollment.md 11, decision 2). */
 export const boardIdSuffix = (device: string) => device.slice(-6);
