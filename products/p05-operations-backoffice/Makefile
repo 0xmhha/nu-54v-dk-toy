@@ -39,3 +39,14 @@ commerce-test:
 .PHONY: rental-browser-test
 rental-browser-test:
 	sh test/settlement/anvil.sh --rental-browser
+
+# Read-only: opsd's start checks of generated payment settings against the public test network (code, tokens,
+# GasSponsor relay and actions). It sends nothing and is not part of `make test`. RELAY defaults to the
+# sponsor-stablenet account of deployments/8283-v2.json. The root target testnet-consumer-smoke supplies the files.
+#   make test-settlement-testnet TARGETS=<settlement-targets.json> COMMERCE=<commerce-profiles.json> [RPC=…] [RELAY=0x…]
+.PHONY: test-settlement-testnet
+test-settlement-testnet:
+	NU54_TESTNET_SMOKE=1 P05_SMOKE_RPC="$(or $(RPC),https://api.test.stablenet.network/)" \
+		P05_SMOKE_RELAY="$(or $(RELAY),0xa2c9b88db19fae37809041edb8c87275432b04e8)" \
+		P05_SMOKE_TARGETS="$(abspath $(TARGETS))" P05_SMOKE_COMMERCE_PROFILES="$(abspath $(COMMERCE))" \
+		go test ./cmd/opsd -run TestTestnetSettlementTargetsSmoke -v -count=1
