@@ -2197,6 +2197,92 @@
       "introducedVersion": 20,
       "basisRef": "docs/design-v3/SYSTEM-ARCHITECTURE-AND-PROTOCOL-DESIGN.md#61-p09-migration-020_travel_concierge_and_memoriessql",
       "periodRef": "P09-OPTIONAL-CONTENT-EXPIRY"
+    },
+    {
+      "table": "ledger.rental_return_settlement",
+      "columns": [
+        "tx_hash_8283",
+        "tx_hash_11155111",
+        "open_orders"
+      ],
+      "purpose": "Persist dual-chain reverse-swap transaction hashes and the open-order count snapshot observed during rental return settlement so retries and audits stay idempotent.",
+      "retentionTrigger": "the rental return is closed and the rental reconciliation and audit window has ended",
+      "disposal": "dispose with the rental audit records; holds public transaction hashes and an integer open-order count only",
+      "owner": "p05",
+      "introducedVersion": 132,
+      "basisRef": "docs/design-v3/DESIGN-V3.1-GAP-CLOSURE-AND-VERIFICATION.md#32-p05-additive-migration-132_design_v3_1_hardeningsql-g2",
+      "periodRef": "p05-deployment-policy:commercial-record-retention"
+    },
+    {
+      "table": "chainview.chain_watermark",
+      "columns": [
+        "chain_id",
+        "rpc_tag",
+        "finalized_height",
+        "finalized_hash",
+        "updated_at"
+      ],
+      "purpose": "Track independent finalized block watermarks per chain ID so dual-chain exchange views apply each chain's own finality gate without cross-chain height deadlock.",
+      "retentionTrigger": "the dual-chain exchange stream is decommissioned",
+      "disposal": "delete when the exchange index stream is retired; holds public chain head metadata only",
+      "owner": "p07",
+      "introducedVersion": 23,
+      "basisRef": "docs/design-v3/DESIGN-V3.1-GAP-CLOSURE-AND-VERIFICATION.md#34-p07-dual-chain-finality-indexing-023_charge_exchange_dual_chainsql-g3",
+      "periodRef": "p07-deployment-policy:chainview.generation"
+    },
+    {
+      "table": "chainview.exchange_deposit_fact",
+      "columns": [
+        "block_height_8283",
+        "block_height_11155111"
+      ],
+      "purpose": "Record per-chain observation heights for each cross-chain deposit so finalized visibility evaluates StableNet 8283 and Sepolia 11155111 independently.",
+      "retentionTrigger": "the index generation is superseded and the chain checkpoint and incident investigation window has expired",
+      "disposal": "delete with the retired generation; holds public block numbers only",
+      "owner": "p07",
+      "introducedVersion": 23,
+      "basisRef": "docs/design-v3/DESIGN-V3.1-GAP-CLOSURE-AND-VERIFICATION.md#34-p07-dual-chain-finality-indexing-023_charge_exchange_dual_chainsql-g3",
+      "periodRef": "p07-deployment-policy:chainview.generation"
+    },
+    {
+      "table": "chainview.exchange_redeem_fact",
+      "columns": [
+        "block_height_8283",
+        "block_height_11155111"
+      ],
+      "purpose": "Record per-chain observation heights for each cross-chain reverse redeem so finalized visibility evaluates StableNet 8283 and Sepolia 11155111 independently.",
+      "retentionTrigger": "the index generation is superseded and the chain checkpoint and incident investigation window has expired",
+      "disposal": "delete with the retired generation; holds public block numbers only",
+      "owner": "p07",
+      "introducedVersion": 23,
+      "basisRef": "docs/design-v3/DESIGN-V3.1-GAP-CLOSURE-AND-VERIFICATION.md#34-p07-dual-chain-finality-indexing-023_charge_exchange_dual_chainsql-g3",
+      "periodRef": "p07-deployment-policy:chainview.generation"
+    },
+    {
+      "table": "travel_private.concierge_message",
+      "columns": [
+        "external_message_id"
+      ],
+      "purpose": "Deduplicate operator and system replies synchronized from P05 support tickets into a concierge session.",
+      "retentionTrigger": "the parent concierge session is erased",
+      "disposal": "erase with the parent session (cascade); holds an opaque support message identifier only",
+      "owner": "p09",
+      "introducedVersion": 21,
+      "basisRef": "docs/design-v3/DESIGN-V3.1-GAP-CLOSURE-AND-VERIFICATION.md#43-p09-additive-migration-021_concierge_worker_and_recapsql-g4",
+      "periodRef": "P09-OPTIONAL-CONSENT"
+    },
+    {
+      "table": "travel_private.trip_recap",
+      "columns": [
+        "top_mood"
+      ],
+      "purpose": "Store the dominant trip mood derived from recorded travel memories so the end-of-trip recap stays consistent across reloads.",
+      "retentionTrigger": "explicit request, withdrawal scope or earlier permitted retention deadline",
+      "disposal": "erase with the trip recap on request or consent expiry",
+      "owner": "p09",
+      "introducedVersion": 21,
+      "basisRef": "docs/design-v3/DESIGN-V3.1-GAP-CLOSURE-AND-VERIFICATION.md#43-p09-additive-migration-021_concierge_worker_and_recapsql-g4",
+      "periodRef": "P09-OPTIONAL-CONTENT-EXPIRY"
     }
   ]
 }
