@@ -351,24 +351,6 @@ static bool owner_pin_live(void *context, bool local_input, uint32_t input_promp
 }
 
 /* Called with the mutex held, and returns with it held. */
-#if defined(CONFIG_NU54_SPENDING_PROFILE)
-/* The registering phone that offered progress (op 0x76) hears the PIN entry: the entry and the
- * digits kept so far, never a digit (owner decision of 2026-12-02). The PIN entry runs on the button
- * thread with the lock released (pilot_pin); this takes it for the send. */
-static void registration_pin_progress(uint8_t entry, uint8_t kept)
-{
-	k_mutex_lock(&pilot_lock, K_FOREVER);
-	uint8_t body[NU54_V2_PIN_PROGRESS_SIZE];
-	if (connection && link.approval_generation && enrollment.proven && link.pending_expiry &&
-	    !nu54_v2_pin_progress_body(entry, kept, link.approval_generation, body)) {
-		nu54_v2_request note = {.command = NU54_V2_APPROVAL_PROGRESS, .expires = link.pending_expiry,
-			.payload = body, .payload_length = sizeof(body)};
-		memcpy(note.id, link.pending_id, sizeof(note.id));
-		(void)nu54_v2_link_send(&link, &note, send_frame, NULL);
-	}
-	k_mutex_unlock(&pilot_lock);
-}
-#endif
 
 static int pilot_pin(bool virgin, uint32_t prompt)
 {
@@ -425,6 +407,25 @@ static int send_frame(void *context, const uint8_t *frame, size_t length)
 	memcpy(packet + 2, frame, length);
 	return mbedtls_ssl_write(&tls, packet, length + 2) == (int)(length + 2) ? 0 : -1;
 }
+
+#if defined(CONFIG_NU54_SPENDING_PROFILE)
+/* The registering phone that offered progress (op 0x76) hears the PIN entry: the entry and the
+ * digits kept so far, never a digit (owner decision of 2026-12-02). The PIN entry runs on the button
+ * thread with the lock released (pilot_pin); this takes it for the send. */
+static void registration_pin_progress(uint8_t entry, uint8_t kept)
+{
+	k_mutex_lock(&pilot_lock, K_FOREVER);
+	uint8_t body[NU54_V2_PIN_PROGRESS_SIZE];
+	if (connection && link.approval_generation && enrollment.proven && link.pending_expiry &&
+	    !nu54_v2_pin_progress_body(entry, kept, link.approval_generation, body)) {
+		nu54_v2_request note = {.command = NU54_V2_APPROVAL_PROGRESS, .expires = link.pending_expiry,
+			.payload = body, .payload_length = sizeof(body)};
+		memcpy(note.id, link.pending_id, sizeof(note.id));
+		(void)nu54_v2_link_send(&link, &note, send_frame, NULL);
+	}
+	k_mutex_unlock(&pilot_lock);
+}
+#endif
 
 static int present(void *context, const uint8_t *preimage, size_t length)
 {
