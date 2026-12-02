@@ -16,16 +16,28 @@ const pinLockedDetail = 'PIN을 10번 틀려 보드의 PIN이 잠겨 결제할 �
 
 export type OrderBlock = 'no-board' | 'no-return' | 'wrong-account' | 'unsupported' | 'answered' | 'board-unready' | 'over-limit' | 'over-daily' | 'pin-wait' | 'token' | 'balance' | 'expired' | 'key-lost' | 'clock';
 export type OrderBoard = {perPayment: string; left: string; balance?: string};
+export type OrderTaxSummary = {
+  instantRefundApplied: boolean;
+  grossTotal: string;
+  vatAmount: string;
+  taxRefundDeduction: string;
+  netPayable: string;
+  taxFreeShop?: string;
+};
+export type EscrowDeliveryConfirmation = {
+  stage: 'locked' | 'delivered' | 'released';
+  onConfirmReceipt?: () => void;
+};
 export type OrderPaymentView = {store: string; amount: string} & (
   | {kind: 'confirm'; deadline?: number; spent?: boolean; items: {label: string; amount: string}[]; block?: OrderBlock; pinWait?: number;
-      board?: OrderBoard; boards?: {handle: string; name: string}[]; searching?: boolean; resumed?: boolean}
+      board?: OrderBoard; boards?: {handle: string; name: string}[]; searching?: boolean; resumed?: boolean; taxBreakdown?: OrderTaxSummary}
   | {kind: 'waiting'; deadline: number}
   | {kind: 'stopped'; reason: 'refused' | 'cancelled' | 'expired' | 'changed' | 'interrupted';
       /** The board will not answer this order again before then. */ until?: number; spent?: boolean;
       /** No signature left the phone, so another order can start now. */ fresh?: boolean}
   | {kind: 'submitting'}
   | {kind: 'unknown'; unsent?: boolean}
-  | {kind: 'done'; number: number}
+  | {kind: 'done'; number: number; taxBreakdown?: OrderTaxSummary; escrowSettlement?: EscrowDeliveryConfirmation}
   | {kind: 'failed'}
 );
 export type OrderPaymentActions = {
@@ -129,6 +141,17 @@ function Confirm({view, actions, busy, storePage}: {view: Extract<OrderPaymentVi
     {!!view.items.length && <Section title="주문 내용"><View style={styles.rows}>
       {view.items.map(item => <Row key={item.label} label={item.label} value={item.amount} />)}
     </View></Section>}
+    {view.taxBreakdown?.instantRefundApplied && (
+      <Section title="즉시 Tax-Free 차감 내역">
+        <View style={styles.rows} testID="order-payment-tax-free">
+          <Row label="총 주문 금액" value={view.taxBreakdown.grossTotal} />
+          <Row label="부가세 (10%)" value={view.taxBreakdown.vatAmount} />
+          <Row label="즉시 Tax-Free 차감" value={`-${view.taxBreakdown.taxRefundDeduction}`} />
+          <Row label="실결제 KRWC (부가세 제외)" value={view.taxBreakdown.netPayable} />
+          {!!view.taxBreakdown.taxFreeShop && <Row label="지정 면세판매장" value={view.taxBreakdown.taxFreeShop} />}
+        </View>
+      </Section>
+    )}
     {view.board && <Section title="보드 확인"><View style={styles.rows}>
       <Row label="한 번에 승인하는 금액" value={view.board.perPayment} />
       <Row label="오늘 남은 한도" value={view.board.left} />
@@ -199,7 +222,26 @@ export function OrderPayment({view, actions, busy = false, message, storePage = 
       <View style={styles.paidMark}><PaidMark size={88} label="결제했습니다" /></View>
       <PickupTicket number={view.number} store={view.store} />
       <Card><AmountLine amount={view.amount} label="결제 금액" />
+        {view.taxBreakdown?.instantRefundApplied && (
+          <View style={styles.taxSavedBanner} testID="order-done-tax-free">
+            <Text style={styles.taxSavedText}>{`즉시 Tax-Free 차감 적용 (-${view.taxBreakdown.taxRefundDeduction} · 원가 ${view.taxBreakdown.grossTotal})`}</Text>
+          </View>
+        )}
         <Text style={type.body}>매장에서 이 번호를 보여 주세요. 준비 상태는 결제 탭에서 볼 수 있습니다.</Text></Card>
+      {view.escrowSettlement?.stage === 'delivered' && (
+        <Card style={styles.escrowReleaseCard} testID="order-done-escrow-delivered">
+          <Text style={type.section}>매장 전달 완료 · 즉시 수령확인 정산</Text>
+          <Text style={type.body}>물품을 수령하셨다면 아래 버튼을 눌러 에스크로 대금을 가맹점에 즉시 정산할 수 있습니다.</Text>
+          {view.escrowSettlement.onConfirmReceipt && (
+            <KitButton label="수령 확인 및 즉시 정산 (release)" run={view.escrowSettlement.onConfirmReceipt} disabled={busy} />
+          )}
+        </Card>
+      )}
+      {view.escrowSettlement?.stage === 'released' && (
+        <View style={styles.taxSavedBanner} testID="order-done-escrow-released">
+          <Text style={styles.taxSavedText}>수령 확인 및 에스크로 즉시 정산(OrderEscrow.release)이 완료되었습니다.</Text>
+        </View>
+      )}
       <KitButton label="확인" run={actions.close} />
     </>}
     {view.kind === 'failed' && <>
@@ -230,4 +272,7 @@ const styles = StyleSheet.create({
   noticeBody: {fontFamily: font, fontSize: 15, lineHeight: 22, color: color.ink},
   progress: {flexDirection: 'row', alignItems: 'center', gap: 12, backgroundColor: color.mintSoft, borderRadius: radius.m, padding: 14},
   progressText: {fontFamily: font, fontSize: 15, lineHeight: 22, color: color.deep, flex: 1},
+  taxSavedBanner: {backgroundColor: color.mintSoft, borderRadius: radius.s, padding: 10},
+  taxSavedText: {fontFamily: font, fontSize: 14, fontWeight: '700', color: color.deep},
+  escrowReleaseCard: {borderColor: color.green, backgroundColor: color.mintSoft},
 });

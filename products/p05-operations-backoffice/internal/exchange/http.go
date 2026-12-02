@@ -1,0 +1,439 @@
+package exchange
+
+import (
+	"context"
+	"crypto/ecdsa"
+	"encoding/json"
+	"errors"
+	"math/big"
+	"net/http"
+	"strings"
+	"time"
+
+	"github.com/0xmhha/nu-54v-dk-toy/packages/protocol/go/service"
+	"github.com/ethereum/go-ethereum/common"
+	"github.com/ethereum/go-ethereum/crypto"
+)
+
+// Engine wires the separated Quoter, Witness, Relayer, CircuitBreaker, and Reconciler.
+type Engine struct {
+	Deployment DeploymentConfig
+	Limits     LimitsConfig
+	Store      Store
+	Primary    RateProvider
+	Secondary  RateProvider
+	Liquidity  LiquidityReader
+	Breaker    *CircuitBreaker
+	Quoter     *Quoter
+	Witness    *Witness
+	Relayer    *Relayer
+	Reconciler *Reconciler
+	// DevMode relaxes mTLS/Origin checks on operator routes ONLY when explicitly configured.
+	DevMode bool
+}
+
+// EngineConfig configures all separated keys and dependencies for Engine.
+type EngineConfig struct {
+	Deployment    DeploymentConfig
+	Limits        LimitsConfig
+	BreakerConfig CircuitBreakerConfig
+	QuoterKey     *ecdsa.PrivateKey
+	WitnessKey    *ecdsa.PrivateKey
+	RelayerKey    *ecdsa.PrivateKey
+	Store         Store
+	PrimaryRate   RateProvider
+	SecondaryRate RateProvider
+	Liquidity     LiquidityReader
+	Verifier      ChainVerifier
+	Submitter     ChainSubmitter
+	ChainviewURL  string
+	Clock         func() time.Time
+	DevMode       bool
+}
+
+// NewEngine enforces strict key isolation (Quoter != Witness != Relayer) before constructing components.
+func NewEngine(cfg EngineConfig) (*Engine, error) {
+	if cfg.QuoterKey == nil || cfg.WitnessKey == nil || cfg.RelayerKey == nil {
+		return nil, ErrInvalidExchangeInput
+	}
+	qAddr := crypto.PubkeyToAddress(cfg.QuoterKey.PublicKey)
+	wAddr := crypto.PubkeyToAddress(cfg.WitnessKey.PublicKey)
+	rAddr := crypto.PubkeyToAddress(cfg.RelayerKey.PublicKey)
+	if qAddr == wAddr || qAddr == rAddr || wAddr == rAddr {
+		return nil, ErrSharedRoleKeys
+	}
+	if cfg.Store == nil {
+		cfg.Store = NewMemoryStore(cfg.Clock)
+	}
+	if cfg.PrimaryRate == nil {
+		cfg.PrimaryRate = NewStaticRateProvider(cfg.Deployment.RateProviderAddr, big.NewInt(DefaultFixedRate), "FixedRateProvider", true, cfg.Clock)
+	}
+	if cfg.BreakerConfig.ProviderAddr == (common.Address{}) {
+		cfg.BreakerConfig.ProviderAddr = cfg.Deployment.RateProviderAddr
+	}
+	breaker := NewCircuitBreaker(cfg.BreakerConfig, cfg.Store, cfg.Clock)
+	quoter, err := NewQuoter(cfg.QuoterKey, cfg.Deployment, cfg.Limits, cfg.PrimaryRate, cfg.SecondaryRate, breaker, cfg.Liquidity, cfg.Store, cfg.Clock)
+	if err != nil {
+		return nil, err
+	}
+	witness, err := NewWitness(cfg.WitnessKey, cfg.Deployment, cfg.Verifier, cfg.Clock)
+	if err != nil {
+		return nil, err
+	}
+	relayer, err := NewRelayer(cfg.RelayerKey, cfg.Deployment, witness, cfg.Submitter, breaker, cfg.Store, cfg.Clock)
+	if err != nil {
+		return nil, err
+	}
+	reconciler := NewReconciler(cfg.Store, relayer, breaker, cfg.BreakerConfig.MaxCompletionLag, cfg.ChainviewURL, cfg.Clock)
+	return &Engine{
+		Deployment: cfg.Deployment,
+		Limits:     cfg.Limits.withDefaults(),
+		Store:      cfg.Store,
+		Primary:    cfg.PrimaryRate,
+		Secondary:  cfg.SecondaryRate,
+		Liquidity:  cfg.Liquidity,
+		Breaker:    breaker,
+		Quoter:     quoter,
+		Witness:    witness,
+		Relayer:    relayer,
+		Reconciler: reconciler,
+		DevMode:    cfg.DevMode,
+	}, nil
+}
+
+// RegisterPublic registers customer/app-facing exchange quote, submit, and status routes.
+func (e *Engine) RegisterPublic(mux *http.ServeMux) {
+	mux.HandleFunc("POST /v2/exchange/forward/quote", e.HandleForwardQuote)
+	mux.HandleFunc("POST /v2/exchange/forward/submit", e.HandleForwardSubmit)
+	mux.HandleFunc("GET /v2/exchange/status/{depositId}", e.HandleStatus)
+	mux.HandleFunc("POST /v2/exchange/reverse/quote", e.HandleReverseQuote)
+	mux.HandleFunc("POST /v2/exchange/reverse/submit", e.HandleReverseSubmit)
+}
+
+// RegisterOperations registers operator-only exchange overview & circuit breaker control routes.
+func (e *Engine) RegisterOperations(mux *http.ServeMux, auth func(*http.Request) (service.Principal, bool), origin string) {
+	mux.HandleFunc("GET /v2/operations/exchange/overview", func(w http.ResponseWriter, r *http.Request) {
+		if !e.DevMode {
+			if auth == nil {
+				http.NotFound(w, r)
+				return
+			}
+			if _, ok := auth(r); !ok {
+				http.NotFound(w, r)
+				return
+			}
+		}
+		e.HandleOverview(w, r)
+	})
+	mux.HandleFunc("POST /v2/operations/exchange/circuit-breaker", func(w http.ResponseWriter, r *http.Request) {
+		if !e.DevMode {
+			if auth == nil {
+				http.NotFound(w, r)
+				return
+			}
+			if _, ok := auth(r); !ok || origin == "" || r.Header.Get("Origin") != origin ||
+				!strings.HasPrefix(strings.TrimSpace(r.Header.Get("Content-Type")), "application/json") {
+				http.NotFound(w, r)
+				return
+			}
+		}
+		e.HandleCircuitBreaker(w, r)
+	})
+}
+
+func writeExchangeJSON(w http.ResponseWriter, status int, payload any) {
+	w.Header().Set("Content-Type", "application/json")
+	w.Header().Set("Cache-Control", "no-store")
+	w.WriteHeader(status)
+	_ = json.NewEncoder(w).Encode(payload)
+}
+
+func writeExchangeError(w http.ResponseWriter, err error) {
+	status := http.StatusBadRequest
+	code := string(service.BadRequest)
+	switch {
+	case errors.Is(err, ErrCircuitBreakerTripped), errors.Is(err, ErrRateStale), errors.Is(err, ErrRateSpreadExceeded), errors.Is(err, ErrRateJumpExceeded):
+		status = http.StatusServiceUnavailable
+		code = "CIRCUIT_BREAKER_TRIPPED"
+	case errors.Is(err, ErrInsufficientLiquidity):
+		status = http.StatusConflict
+		code = "INSUFFICIENT_LIQUIDITY"
+	case errors.Is(err, ErrFirstPairCapExceeded):
+		status = http.StatusConflict
+		code = "FIRST_PAIR_CAP_EXCEEDED"
+	case errors.Is(err, ErrLimitExceeded):
+		status = http.StatusConflict
+		code = "LIMIT_EXCEEDED"
+	case errors.Is(err, ErrQuoteExpired):
+		status = http.StatusConflict
+		code = string(service.Expired)
+	case errors.Is(err, ErrOrderNotFound):
+		status = http.StatusNotFound
+		code = "NOT_FOUND"
+	case errors.Is(err, ErrReceiptNotFinal):
+		status = http.StatusAccepted
+		code = "AWAITING_FINALITY"
+	case errors.Is(err, ErrChainSubmitFailed):
+		status = http.StatusBadGateway
+		code = "RELAY_FAILED"
+	}
+	writeExchangeJSON(w, status, map[string]string{
+		"status": "error",
+		"error":  code,
+		"detail": err.Error(),
+	})
+}
+
+func decodeExchangeBody(w http.ResponseWriter, r *http.Request, dst any) bool {
+	dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, 16<<10))
+	dec.DisallowUnknownFields()
+	return dec.Decode(dst) == nil
+}
+
+// HandleForwardQuote serves POST /v2/exchange/forward/quote.
+func (e *Engine) HandleForwardQuote(w http.ResponseWriter, r *http.Request) {
+	var req ForwardQuoteRequest
+	if !decodeExchangeBody(w, r, &req) {
+		writeExchangeError(w, ErrInvalidExchangeInput)
+		return
+	}
+	resp, err := e.Quoter.QuoteForward(r.Context(), req)
+	if err != nil {
+		writeExchangeError(w, err)
+		return
+	}
+	writeExchangeJSON(w, http.StatusOK, resp)
+}
+
+type forwardSubmitRequest struct {
+	DepositID     string `json:"depositId"`
+	Authorization string `json:"authorization"`
+	Fast          bool   `json:"fast,omitempty"`
+}
+
+// HandleForwardSubmit serves POST /v2/exchange/forward/submit.
+func (e *Engine) HandleForwardSubmit(w http.ResponseWriter, r *http.Request) {
+	var req forwardSubmitRequest
+	if !decodeExchangeBody(w, r, &req) {
+		writeExchangeError(w, ErrInvalidExchangeInput)
+		return
+	}
+	order, err := e.Relayer.SubmitForward(r.Context(), req.DepositID, req.Authorization, req.Fast)
+	if err != nil {
+		writeExchangeError(w, err)
+		return
+	}
+	writeExchangeJSON(w, http.StatusOK, map[string]any{
+		"depositId":      order.DepositID,
+		"state":          order.State,
+		"usdcAmount":     order.USDCAmount,
+		"wonAmount":      order.WonAmount,
+		"rate":           order.Rate,
+		"txHash11155111": order.TxHash11155111,
+		"txHash8283":     order.TxHash8283,
+		"errorReason":    order.ErrorReason,
+	})
+}
+
+// HandleStatus serves GET /v2/exchange/status/{depositId} for both forward deposits and reverse redeems.
+func (e *Engine) HandleStatus(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("depositId")
+	if !isHex32(id) {
+		writeExchangeError(w, ErrInvalidExchangeInput)
+		return
+	}
+	if fwd, err := e.Store.GetForwardOrder(r.Context(), id); err == nil {
+		writeExchangeJSON(w, http.StatusOK, map[string]any{
+			"state":          fwd.State,
+			"depositId":      fwd.DepositID,
+			"boardAddr":      fwd.BoardAddr,
+			"payerAddr":      fwd.PayerAddr,
+			"usdcAmount":     fwd.USDCAmount,
+			"wonAmount":      fwd.WonAmount,
+			"rate":           fwd.Rate,
+			"txHash11155111": fwd.TxHash11155111,
+			"txHash8283":     fwd.TxHash8283,
+			"errorReason":    fwd.ErrorReason,
+		})
+		return
+	}
+	if rev, err := e.Store.GetReverseOrder(r.Context(), id); err == nil {
+		writeExchangeJSON(w, http.StatusOK, map[string]any{
+			"state":          rev.State,
+			"depositId":      rev.OriginDepositID,
+			"redeemId":       rev.RedeemID,
+			"boardAddr":      rev.BoardAddr,
+			"beneficiary":    rev.BeneficiaryAddr,
+			"usdcAmount":     rev.USDCAmount,
+			"wonAmount":      rev.WonAmount,
+			"rate":           rev.Rate,
+			"txHash8283":     rev.TxHash8283,
+			"txHash11155111": rev.TxHash11155111,
+			"errorReason":    rev.ErrorReason,
+		})
+		return
+	}
+	writeExchangeError(w, ErrOrderNotFound)
+}
+
+// HandleReverseQuote serves POST /v2/exchange/reverse/quote.
+func (e *Engine) HandleReverseQuote(w http.ResponseWriter, r *http.Request) {
+	var req ReverseQuoteRequest
+	if !decodeExchangeBody(w, r, &req) {
+		writeExchangeError(w, ErrInvalidExchangeInput)
+		return
+	}
+	resp, err := e.Quoter.QuoteReverse(r.Context(), req)
+	if err != nil {
+		writeExchangeError(w, err)
+		return
+	}
+	writeExchangeJSON(w, http.StatusOK, resp)
+}
+
+// HandleReverseSubmit serves POST /v2/exchange/reverse/submit.
+func (e *Engine) HandleReverseSubmit(w http.ResponseWriter, r *http.Request) {
+	var req ReverseSubmitInput
+	if !decodeExchangeBody(w, r, &req) {
+		writeExchangeError(w, ErrInvalidExchangeInput)
+		return
+	}
+	order, err := e.Relayer.SubmitReverse(r.Context(), req)
+	if err != nil {
+		writeExchangeError(w, err)
+		return
+	}
+	writeExchangeJSON(w, http.StatusOK, map[string]any{
+		"redeemId":       order.RedeemID,
+		"txHash8283":     order.TxHash8283,
+		"txHash11155111": order.TxHash11155111,
+		"state":          order.State,
+		"usdcAmount":     order.USDCAmount,
+		"wonAmount":      order.WonAmount,
+		"errorReason":    order.ErrorReason,
+	})
+}
+
+// HandleOverview serves GET /v2/operations/exchange/overview.
+func (e *Engine) HandleOverview(w http.ResponseWriter, r *http.Request) {
+	ctx := r.Context()
+	forwards, _ := e.Store.ListForwardOrders(ctx, 50)
+	reverses, _ := e.Store.ListReverseOrders(ctx, 50)
+	if forwards == nil {
+		forwards = []ChargeSwapOrder{}
+	}
+	if reverses == nil {
+		reverses = []RedeemSwapOrder{}
+	}
+	rateSnap, _ := e.Primary.LatestRate(ctx)
+	var wonPoolAvail, depAvail string
+	if e.Liquidity != nil {
+		if wv, err := e.Liquidity.WonPoolAvailableWon(ctx); err == nil && wv != nil {
+			wonPoolAvail = wv.String()
+		}
+		if uv, err := e.Liquidity.ChargeDepositAvailableUSDC(ctx); err == nil && uv != nil {
+			depAvail = uv.String()
+		}
+	}
+	rateStr := ""
+	if rateSnap.Rate != nil {
+		rateStr = rateSnap.Rate.String()
+	}
+	report := e.Reconciler.LastReport()
+	if report.Discrepancies == nil {
+		report.Discrepancies = []Discrepancy{}
+	}
+	writeExchangeJSON(w, http.StatusOK, map[string]any{
+		"status":         "ok",
+		"rate":           rateStr,
+		"rateSource":     rateSnap.Source,
+		"rateUpdatedAt":  rateSnap.UpdatedAt,
+		"circuitBreaker": e.Breaker.State(),
+		"roles": map[string]string{
+			"quoter":  strings.ToLower(e.Quoter.Address().Hex()),
+			"witness": strings.ToLower(e.Witness.Address().Hex()),
+			"relayer": strings.ToLower(e.Relayer.Address().Hex()),
+		},
+		"contracts": map[string]string{
+			"chargeDeposit": strings.ToLower(e.Deployment.ChargeDepositAddr.Hex()),
+			"sepoliaUsdc":   strings.ToLower(e.Deployment.SepoliaUSDCAddr.Hex()),
+			"wonPool":       strings.ToLower(e.Deployment.WonPoolAddr.Hex()),
+			"wonAsset":      strings.ToLower(e.Deployment.WonAssetAddr.Hex()),
+			"returnVault":   strings.ToLower(e.Deployment.ReturnVaultAddr.Hex()),
+			"wonRedeem":     strings.ToLower(e.Deployment.WonRedeemAddr.Hex()),
+			"rateProvider":  strings.ToLower(e.Deployment.RateProviderAddr.Hex()),
+		},
+		"liquidity": map[string]string{
+			"wonPoolWon":        wonPoolAvail,
+			"chargeDepositUsdc": depAvail,
+		},
+		"limits": map[string]string{
+			"minWon":          e.Limits.MinWon.String(),
+			"maxWon":          e.Limits.MaxWon.String(),
+			"firstPairMaxWon": e.Limits.FirstPairMaxWon.String(),
+			"accountDailyWon": e.Limits.AccountDailyWon.String(),
+			"totalDailyWon":   e.Limits.TotalDailyWon.String(),
+		},
+		"forwardOrders": forwards,
+		"reverseOrders": reverses,
+		"discrepancies": report.Discrepancies,
+	})
+}
+
+type circuitBreakerActionRequest struct {
+	Action       string `json:"action"` // "trip" | "reset"
+	Reason       string `json:"reason,omitempty"`
+	BaselineRate string `json:"baselineRate,omitempty"`
+}
+
+// HandleCircuitBreaker serves POST /v2/operations/exchange/circuit-breaker.
+func (e *Engine) HandleCircuitBreaker(w http.ResponseWriter, r *http.Request) {
+	var req circuitBreakerActionRequest
+	if !decodeExchangeBody(w, r, &req) {
+		writeExchangeError(w, ErrInvalidExchangeInput)
+		return
+	}
+	var state CircuitBreakerState
+	switch req.Action {
+	case "trip":
+		reason := strings.TrimSpace(req.Reason)
+		if reason == "" {
+			reason = "manual operator trip"
+		}
+		state = e.Breaker.Trip(r.Context(), reason)
+	case "reset":
+		var baseline *big.Int
+		if req.BaselineRate != "" {
+			val, ok := new(big.Int).SetString(req.BaselineRate, 10)
+			if !ok || val.Sign() <= 0 {
+				writeExchangeError(w, ErrInvalidExchangeInput)
+				return
+			}
+			baseline = val
+		}
+		state = e.Breaker.Reset(r.Context(), baseline)
+	default:
+		writeExchangeError(w, ErrInvalidExchangeInput)
+		return
+	}
+	writeExchangeJSON(w, http.StatusOK, map[string]any{
+		"status":         "ok",
+		"circuitBreaker": state,
+	})
+}
+
+// QuoteAndSubmitReverse is a helper used by internal/settlement/rental_redeem.go to reverse-swap
+// residual KRWC on device return cleanly within the same process.
+func (e *Engine) QuoteAndSubmitReverse(ctx context.Context, req ReverseQuoteRequest, validAfter, validBefore uint64, authNonce, authSig string) (RedeemSwapOrder, error) {
+	qResp, err := e.Quoter.QuoteReverse(ctx, req)
+	if err != nil {
+		return RedeemSwapOrder{}, err
+	}
+	return e.Relayer.SubmitReverse(ctx, ReverseSubmitInput{
+		RedeemID:    qResp.RedeemID,
+		ValidAfter:  validAfter,
+		ValidBefore: validBefore,
+		AuthNonce:   authNonce,
+		AuthSig:     authSig,
+	})
+}

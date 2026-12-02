@@ -164,6 +164,40 @@ func run() error {
 				return err
 			}
 		}
+		if escalationEndpoint := os.Getenv("P09_SUPPORT_ESCALATION_ENDPOINT"); escalationEndpoint != "" {
+			hmacKey, err := records.LoadKey(os.Getenv("P09_SUPPORT_ESCALATION_HMAC_KEY"))
+			if err != nil {
+				return err
+			}
+			var escalationHTTP *http.Client
+			if escCA := os.Getenv("P09_SUPPORT_ESCALATION_CA"); escCA != "" {
+				caPEM, err := os.ReadFile(escCA)
+				escRoots := x509.NewCertPool()
+				if err != nil || !escRoots.AppendCertsFromPEM(caPEM) {
+					clear(hmacKey)
+					return errors.New("P05 support escalation CA unavailable")
+				}
+				tlsCfg := &tls.Config{MinVersion: tls.VersionTLS13, RootCAs: escRoots}
+				if escCert := os.Getenv("P09_SUPPORT_ESCALATION_CERT"); escCert != "" {
+					pair, err := tls.LoadX509KeyPair(escCert, os.Getenv("P09_SUPPORT_ESCALATION_KEY"))
+					if err != nil {
+						clear(hmacKey)
+						return errors.New("P05 support escalation client identity unavailable")
+					}
+					tlsCfg.Certificates = []tls.Certificate{pair}
+				}
+				escalationHTTP = &http.Client{
+					Timeout:       4 * time.Second,
+					Transport:     &http.Transport{TLSClientConfig: tlsCfg},
+					CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
+				}
+			}
+			err = service.EnableSupportEscalation(escalationEndpoint, hmacKey, escalationHTTP)
+			clear(hmacKey)
+			if err != nil {
+				return err
+			}
+		}
 		service.Register(mux)
 		guard, err := service.RestorePublication(ctx, records.RestorePublicationConfig{
 			ControlDSN:      os.Getenv("P09_RECOVERY_DATABASE_URL"),

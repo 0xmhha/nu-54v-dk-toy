@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import type { PhotoInfo } from "./MenuPhotos";
 import { TaxField } from "./MenuTax";
+import type { InstantTaxPolicy } from "./taxes";
 import { allergenNames, MenuDeclarations } from "./MenuDeclarations";
 import { commerceAllergens, type CommerceMenuMetadata } from "@nu54/protocol";
 import { assetToken, type CatalogAsset } from "./prices";
@@ -65,11 +66,13 @@ export function ProductList({ products, plain, asset, lines, edit, add, show }: 
   );
 }
 
-export function ProductEditor({ product, asset, refundShop, taken, otherLines, fresh, save, remove, cancel, photo, photoField }: {
+export function ProductEditor({ product, asset, refundShop, instantPolicy, taken, otherLines, fresh, save, remove, cancel, photo, photoField }: {
   product: Product;
   asset: CatalogAsset;
   /** The store's tax-free shop designation number, when it has one. */
   refundShop?: string;
+  /** Store-level instant tax-free deduction policy when enabled. */
+  instantPolicy?: InstantTaxPolicy;
   /** Codes of the other products. */
   taken: string[];
   /** Rows of the rest of the menu. */
@@ -124,7 +127,7 @@ export function ProductEditor({ product, asset, refundShop, taken, otherLines, f
             </label>
           ))}
           {problems.product && <p role="alert" className="problem">{problems.product}</p>}
-          <TaxField row={draft} metadata={draft.metadata} asset={asset} refundShop={refundShop} change={(metadata, tax) => change({ metadata, tax })} />
+          <TaxField row={draft} metadata={draft.metadata} asset={asset} refundShop={refundShop} instantPolicy={instantPolicy} change={(metadata, tax) => change({ metadata, tax })} />
           {!draft.metadata?.tax && <p>세금을 가격에 더해 받는 상품에는 더하는 금액을 적을 수 없습니다.</p>}
           <p>알레르기 성분을 적지 않은 상품에는 값의 성분도 적을 수 없습니다. 들어 있지 않으면 성분을 하나도 고르지 않고 게시합니다.</p>
           {photoField(draft.label || "새 상품", picture, setPicture)}

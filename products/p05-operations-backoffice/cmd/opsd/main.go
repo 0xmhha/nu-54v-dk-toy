@@ -15,16 +15,29 @@ import (
 )
 
 func main() {
+	addr := os.Getenv("P05_HTTP_ADDR")
+	if addr == "" {
+		addr = ":8090"
+	}
+	for _, arg := range os.Args[1:] {
+		if arg == "--dev" || arg == "-dev" {
+			_ = os.Setenv("P05_DEV_MODE", "1")
+		}
+	}
+	if os.Getenv("P05_DEV_MODE") == "1" && os.Getenv("P05_COMMERCE_DATABASE_URL") == "" {
+		ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+		defer stop()
+		if err := serveDevMode(ctx, addr); err != nil {
+			log.Fatal(err)
+		}
+		return
+	}
 	gate, err := service.OpenRecoveryGate("pgx", os.Getenv("P05_RECOVERY_DATABASE_URL"),
 		os.Getenv("P05_RECOVERY_SCOPE"), os.Getenv("P05_RECOVERY_MANIFEST"))
 	if err != nil {
 		log.Fatal(err)
 	}
 	defer gate.Close()
-	addr := os.Getenv("P05_HTTP_ADDR")
-	if addr == "" {
-		addr = ":8090"
-	}
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusOK) })
 	database := os.Getenv("P05_COMMERCE_DATABASE_URL")

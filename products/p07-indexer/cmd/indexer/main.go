@@ -92,6 +92,8 @@ func main() {
 			entry = runExplorerOperations
 		case "prove-absence":
 			entry = runProveAbsence
+		case "charge-exchange":
+			entry = runChargeExchange
 		default:
 			log.Fatal("unknown indexer command")
 		}

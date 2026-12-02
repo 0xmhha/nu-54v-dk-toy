@@ -522,9 +522,24 @@ func serveCommerce(lifetime context.Context, addr, database string, mux *http.Se
 		}
 		customer = newCustomerEntrance(os.Getenv("P05_CUSTOMER_OPERATOR_CONTACT"), gate, funds)
 	}
-	handlers := commerce.HTTP{Customer: customer, NetworkList: networks, QuoteAdmission: make(chan struct{}, 24), Store: store, Credentials: credentials, Profiles: profiles, Payment: payment, GasSponsors: sponsors, RentalEscrow: rentalEscrow, RentalReview: commissioning, PresentationKey: presentationKey, OperatorOrigin: origin, Rental: rentalControl, ProtectedClose: protectedClose, ProtectedWithdrawal: protectedWithdrawal == "1", RenterEvidence: renterEvidence, RenterV1Origins: renterV1Origins, Legacy: legacyControl, Firmware: firmware,
+	supportOps, closeSupport, err := loadSupportOps(ctx, database)
+	if err != nil {
+		return err
+	}
+	defer closeSupport()
+	handlers := commerce.HTTP{Customer: customer, Support: supportOps, NetworkList: networks, QuoteAdmission: make(chan struct{}, 24), Store: store, Credentials: credentials, Profiles: profiles, Payment: payment, GasSponsors: sponsors, RentalEscrow: rentalEscrow, RentalReview: commissioning, PresentationKey: presentationKey, OperatorOrigin: origin, Rental: rentalControl, ProtectedClose: protectedClose, ProtectedWithdrawal: protectedWithdrawal == "1", RenterEvidence: renterEvidence, RenterV1Origins: renterV1Origins, Legacy: legacyControl, Firmware: firmware,
 		Signer: signer, Cipher: cipher}
 	handlers.Register(mux)
+	var entrance *http.ServeMux
+	if customer != nil {
+		entrance = http.NewServeMux()
+		handlers.RegisterCustomer(entrance)
+	}
+	closeExchange, err := installExchangeAndRentalRedeem(ctx, poll, database, credentials, origin, mux, entrance)
+	if err != nil {
+		return err
+	}
+	defer closeExchange()
 	// The customer entrance is a second listener. When it stops serving for any reason but shutdown, opsd stops
 	// too: a process that answers staff but no customer must not look healthy.
 	var customerServer *http.Server
@@ -534,8 +549,6 @@ func serveCommerce(lifetime context.Context, addr, database string, mux *http.Se
 		if err != nil {
 			return err
 		}
-		entrance := http.NewServeMux()
-		handlers.RegisterCustomer(entrance)
 		customerServer = customerEntranceServer(customerAddr, entrance, certificate, lifetime)
 		listener, err := listenCustomers(customerAddr, share)
 		if err != nil {

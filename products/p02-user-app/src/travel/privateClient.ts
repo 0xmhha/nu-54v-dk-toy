@@ -2,7 +2,7 @@ import {commerceRequestId, fromBase64} from '@nu54/protocol';
 import Native from '../specs/NativeCommerceHttp.ts';
 
 export const opaqueTravelID = /^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/;
-export type Purpose = 'location' | 'voice' | 'transcription' | 'recommendation' | 'review' | 'challenge';
+export type Purpose = 'location' | 'voice' | 'transcription' | 'recommendation' | 'review' | 'challenge' | 'profile' | 'concierge' | 'memories';
 export type TravelPolicy = {
   purpose: Purpose;
   version: number;
@@ -24,6 +24,7 @@ export type Consent = {
 const limits: Record<Purpose, number> = {
   location: 2592000, voice: 604800, transcription: 2592000,
   recommendation: 1209600, review: 31536000, challenge: 31536000,
+  profile: 7776000, concierge: 2592000, memories: 31536000,
 };
 
 export async function privateTravelPolicies(): Promise<TravelPolicy[]> {
@@ -57,9 +58,10 @@ export class TravelAuthorityError extends Error {
   constructor(readonly reason: string) { super('Travel authority unavailable'); }
 }
 
-export async function privateTravel<T>(path: string, body?: object): Promise<T> {
+export async function privateTravel<T>(path: string, body?: object, method?: 'GET' | 'POST' | 'PUT'): Promise<T> {
   if (!Native) throw new Error('Private transport unavailable');
-  const answer = JSON.parse(await Native.exchangeTravel(body ? 'POST' : 'GET', path, body ? JSON.stringify(body) : ''));
+  const verb = method ?? (body ? 'POST' : 'GET');
+  const answer = JSON.parse(await Native.exchangeTravel(verb, path, body ? JSON.stringify(body) : ''));
   if (!answer || typeof answer !== 'object') throw new Error('Travel authority unavailable');
   if (typeof answer.error === 'string') throw new TravelAuthorityError(answer.error);
   return answer as T;

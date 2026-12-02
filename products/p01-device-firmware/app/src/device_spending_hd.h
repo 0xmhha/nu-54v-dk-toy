@@ -40,4 +40,14 @@ int device_spending_hd_add(uint8_t chain, uint32_t index, uint8_t entry[NU54_SPE
 int device_spending_hd_prove(uint8_t chain, uint32_t index, const uint8_t challenge[32],
 			     uint8_t entry[NU54_SPEND_ENTRY_SIZE], uint8_t signature[65]);
 
+/* V2 multi-chain / multi-account derivation & signing (never exports seed or private key). */
+int device_spending_hd_derive_account(uint8_t chain, uint32_t index, uint8_t public_key[33], uint8_t hash[20]);
+int device_spending_hd_sign_account(uint8_t chain, uint32_t index, const uint8_t digest[32],
+				    uint8_t public_key[33], uint8_t hash[20], uint8_t signature[64]);
+int device_spending_hd_btc_derive(uint32_t branch, uint32_t index, uint8_t public_key[33], uint8_t hash[20]);
+int device_spending_hd_btc_sign(uint32_t branch, uint32_t index, const uint8_t expected_pubkey[33],
+				const uint8_t digest[32], uint8_t signature[64]);
+/* SHA-256 digest of the stored seed (for 0x8d wipe attestation only; never reveals the seed). */
+int device_spending_hd_seed_digest(uint8_t digest[32]);
+
 #endif

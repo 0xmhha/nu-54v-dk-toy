@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import { AppState, Pressable, StyleSheet, Text, View } from 'react-native';
 import { commerceRequestId, fromBase64 } from '@nu54/protocol';
 import Http from '../specs/NativeCommerceHttp.ts';
+import { formatReceiptTaxLines, type ReceiptTaxSummary } from './receipt.ts';
 
 const ref = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/;
 const states = {
@@ -10,7 +11,7 @@ const states = {
   printed: '출력 확인',
   superseded: '새 시도로 인계',
 } as const;
-type Receipt = { saleRef: string; receiptRef: string; pickupNo: number };
+type Receipt = { saleRef: string; receiptRef: string; pickupNo: number; taxBreakdown?: ReceiptTaxSummary };
 type Attempt = {
   attemptId: string;
   previousId?: string;
@@ -66,12 +67,18 @@ export function ReceiptPrint({
   sale,
   transport,
   close,
+  taxSummary,
+  formatAmount,
+  locale = 'ko',
 }: {
   branch: string;
   journal: string;
   sale?: string;
   transport: Transport;
   close: () => void;
+  taxSummary?: ReceiptTaxSummary;
+  formatAmount?: (units: string) => string;
+  locale?: 'ko' | 'en';
 }) {
   const [queue, setQueue] = useState<Receipt[]>();
   const [selected, setSelected] = useState<Receipt>();
@@ -255,6 +262,26 @@ export function ReceiptPrint({
           <Text selectable>영수증 {selected.receiptRef}</Text>
           <Text selectable>원주문 {selected.saleRef}</Text>
           <Text>픽업 번호 {selected.pickupNo}</Text>
+          {(() => {
+            const summary = selected.taxBreakdown ?? taxSummary;
+            if (!summary) return null;
+            const fmt = (u: bigint) => (formatAmount ? formatAmount(u.toString()) : `${u.toString()} units`);
+            const lines = formatReceiptTaxLines(summary, fmt, locale);
+            return (
+              <View style={styles.taxSummary} testID="receipt-print-tax-summary">
+                {summary.instantRefundApplied && (
+                  <Text style={styles.taxTitle}>
+                    {locale === 'ko'
+                      ? `외국인 즉시 세금 환급 적용${summary.taxFreeShopCode ? ` · 지정번호 ${summary.taxFreeShopCode}` : ''}`
+                      : `Instant Tax-Free Applied${summary.taxFreeShopCode ? ` · Shop ${summary.taxFreeShopCode}` : ''}`}
+                  </Text>
+                )}
+                {lines.map((line) => (
+                  <Text key={line.key}>{`${line.label} · ${line.value}`}</Text>
+                ))}
+              </View>
+            );
+          })()}
           {attempts?.map(row => (
             <Text key={row.attemptId} selectable>
               {states[row.state]} · {row.attemptId}
@@ -329,4 +356,8 @@ export function ReceiptPrint({
   );
 }
 
-const styles = StyleSheet.create({ panel: { gap: 10 } });
+const styles = StyleSheet.create({
+  panel: { gap: 10 },
+  taxSummary: { borderWidth: 1, borderColor: '#c7d3ca', borderRadius: 8, padding: 10, gap: 4, backgroundColor: '#eef6f0' },
+  taxTitle: { fontWeight: '700', color: '#123a2b' },
+});

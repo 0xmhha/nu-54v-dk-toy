@@ -161,6 +161,9 @@ func (s *OperatorStore) HandlerWithLookup(lookup func(string) (OperatorGrant, bo
 	mux.HandleFunc("GET /v2/explorer/monitor", func(w http.ResponseWriter, r *http.Request) {
 		s.monitor(w, r, lookup)
 	})
+	mux.HandleFunc("GET /v2/explorer/exchange", func(w http.ResponseWriter, r *http.Request) {
+		s.exchange(w, r, lookup)
+	})
 	boundary := func(w http.ResponseWriter, r *http.Request) { s.boundary(w, r, lookup) }
 	mux.HandleFunc("GET /v2/explorer/boundary", boundary)
 	mux.HandleFunc("POST /v2/explorer/boundary", boundary)

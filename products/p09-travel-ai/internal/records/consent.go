@@ -19,6 +19,7 @@ var recipientName = regexp.MustCompile(`^[a-z0-9][a-z0-9_-]{0,63}$`)
 var fingerprint = regexp.MustCompile(`^[a-f0-9]{64}$`)
 var purposes = map[string]bool{
 	"location": true, "voice": true, "transcription": true, "recommendation": true, "review": true, "challenge": true,
+	"profile": true, "concierge": true, "memories": true, "memory_journal": true,
 }
 
 type Principal struct {
@@ -58,18 +59,24 @@ type Receipt struct {
 }
 
 type Service struct {
-	benefitRead *benefitReader
-	pool        *pgxpool.Pool
-	grants      map[string]Principal
-	lookup      func(string) (Principal, bool)
-	visitPool   *pgxpool.Pool
-	visitTrust  map[string]VisitIssuer
-	content     *vault
-	review      *vault
-	catalog     catalogLoader
-	benefit     *BenefitSigner
-	ranker      *Ranker
-	clock       func() time.Time
+	benefitRead    *benefitReader
+	pool           *pgxpool.Pool
+	grants         map[string]Principal
+	lookup         func(string) (Principal, bool)
+	visitPool      *pgxpool.Pool
+	visitTrust     map[string]VisitIssuer
+	content        *vault
+	review         *vault
+	catalog        catalogLoader
+	benefit        *BenefitSigner
+	ranker         *Ranker
+	clock          func() time.Time
+	profileStore   ProfileStore
+	conciergeStore ConciergeStore
+	memoryStore    MemoryStore
+	escalation     *EscalationClient
+	orderLookup    OrderStatusLookup
+	recCheck       func(ctx context.Context, subject string, revision int64, id string, until time.Time) error
 }
 
 func Open(ctx context.Context, database string, grants map[string]Principal) (*Service, error) {
@@ -106,6 +113,9 @@ func Open(ctx context.Context, database string, grants map[string]Principal) (*S
 }
 
 func (s *Service) Close() {
+	if s.escalation != nil {
+		s.escalation.Close()
+	}
 	if s.benefit != nil {
 		s.benefit.pool.Close()
 		clear(s.benefit.key)
@@ -113,7 +123,14 @@ func (s *Service) Close() {
 	if s.visitPool != nil {
 		s.visitPool.Close()
 	}
-	s.pool.Close()
+	if s.pool != nil {
+		s.pool.Close()
+	}
+}
+
+// SetRecommendationCheck injects a recommendation consent check hook (primarily for unit tests).
+func (s *Service) SetRecommendationCheck(check func(ctx context.Context, subject string, revision int64, id string, until time.Time) error) {
+	s.recCheck = check
 }
 
 func (s *Service) now() time.Time {
@@ -151,6 +168,18 @@ func (s *Service) Register(mux *http.ServeMux) {
 	register("POST /v1/private/itineraries/preview", s.itinerary)
 	register("POST /v1/private/itineraries/apply", s.itinerary)
 	register("POST /v1/private/itineraries/generate", s.generateItinerary)
+	register("GET /v1/private/profile", s.profileHandler)
+	register("PUT /v1/private/profile", s.profileHandler)
+	register("POST /v1/private/recommendations/hybrid", s.hybridRecommendHandler)
+	register("POST /v1/private/places/nearby", s.nearbyPlacesHandler)
+	register("POST /v1/private/concierge/sessions", s.createConciergeSessionHandler)
+	register("GET /v1/private/concierge/sessions/{id}", s.getConciergeSessionHandler)
+	register("POST /v1/private/concierge/messages", s.sendConciergeMessageHandler)
+	register("POST /v1/private/concierge/escalate", s.escalateConciergeHandler)
+	register("GET /v1/private/memories", s.memoriesHandler)
+	register("POST /v1/private/memories", s.memoriesHandler)
+	register("POST /v1/private/recap/generate", s.generateRecapHandler)
+	register("GET /v1/private/recap", s.getRecapHandler)
 }
 
 func reply(w http.ResponseWriter, code int, data any) {

@@ -7,6 +7,7 @@
 import { Linking, Pressable, StyleSheet, Text, View } from 'react-native';
 import qrcode from 'qrcode-generator';
 import { explorerTxUrl, receiptAmount, type DigitalReceipt } from '@nu54/protocol';
+import { formatReceiptTaxLines, type ReceiptTaxSummary } from './kiosk/receipt.ts';
 
 const short = (h: string) => `${h.slice(0, 8)}…${h.slice(-4)}`;
 
@@ -40,9 +41,22 @@ export function QrCode({ text, size = 200 }: { text: string; size?: number }) {
   return <View style={[s.qrBox, { width: size, height: size }]}>{rows}</View>;
 }
 
-export function DigitalReceiptView({ receipt: r, txHash, onNew }: { receipt: DigitalReceipt; txHash?: string; onNew: () => void }) {
+export function DigitalReceiptView({
+  receipt: r,
+  txHash,
+  taxSummary,
+  locale = 'ko',
+  onNew,
+}: {
+  receipt: DigitalReceipt;
+  txHash?: string;
+  taxSummary?: ReceiptTaxSummary;
+  locale?: 'ko' | 'en';
+  onNew: () => void;
+}) {
   const amount = (v: string | bigint) => `${receiptAmount(v, r.token.decimals)} ${r.token.symbol}`;
   const url = txHash ? explorerTxUrl(r.chainId, txHash) : null;
+  const taxLines = taxSummary ? formatReceiptTaxLines(taxSummary, (u) => amount(u), locale) : undefined;
   return (
     <View style={s.paper}>
       <Text style={s.store}>{r.store}</Text>
@@ -70,8 +84,33 @@ export function DigitalReceiptView({ receipt: r, txHash, onNew }: { receipt: Dig
         </View>
       ))}
       <View style={s.rule} />
+      {taxLines && taxSummary && (
+        <View style={s.taxBox} testID="digital-receipt-tax-summary">
+          {taxSummary.instantRefundApplied && (
+            <Text style={s.taxBadge}>
+              {locale === 'ko'
+                ? `외국인 즉시 세금 환급 적용${taxSummary.taxFreeShopCode ? ` · ${taxSummary.taxFreeShopCode}` : ''}`
+                : `Instant Tax-Free Applied${taxSummary.taxFreeShopCode ? ` · ${taxSummary.taxFreeShopCode}` : ''}`}
+            </Text>
+          )}
+          {taxLines.map((line) => (
+            <View key={line.key} style={s.row}>
+              <Text style={line.highlight ? s.bold : s.small}>{line.label}</Text>
+              <Text style={line.highlight ? s.bold : s.small}>{line.value}</Text>
+            </View>
+          ))}
+          {taxSummary.instantRefundApplied && (
+            <Text style={s.small}>
+              {locale === 'ko'
+                ? `공항 환급 대기 없이 세금 제외 금액만 결제됨${taxSummary.countryCode ? ` · 국가 ${taxSummary.countryCode}` : ''}`
+                : `Paid net tax-free amount now${taxSummary.countryCode ? ` · Country ${taxSummary.countryCode}` : ''}`}
+            </Text>
+          )}
+          <View style={s.rule} />
+        </View>
+      )}
       <View style={s.row}>
-        <Text style={s.total}>합계</Text>
+        <Text style={s.total}>{taxSummary?.instantRefundApplied ? (locale === 'ko' ? '최종 결제 금액' : 'Net Payable') : '합계'}</Text>
         <Text style={s.total}>{amount(r.total)}</Text>
       </View>
       <Text style={s.small}>결제수단 {r.token.symbol} (StableNet, chain {r.chainId})</Text>
@@ -105,6 +144,8 @@ const s = StyleSheet.create({
   total: { fontSize: 20, fontWeight: '700', color: '#111', marginVertical: 4 },
   row: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' },
   rule: { borderBottomWidth: StyleSheet.hairlineWidth, borderColor: '#999', marginVertical: 8 },
+  taxBox: { gap: 4, marginBottom: 4 },
+  taxBadge: { fontSize: 13, fontWeight: '700', color: '#123a2b', backgroundColor: '#d4efa7', paddingHorizontal: 8, paddingVertical: 4, borderRadius: 6, alignSelf: 'flex-start', overflow: 'hidden' },
   qr: { alignItems: 'center', marginTop: 12 },
   link: { marginTop: 8, paddingVertical: 10, paddingHorizontal: 16, borderRadius: 6, borderWidth: 1, borderColor: '#1b4fa0' },
   linkText: { color: '#1b4fa0', fontSize: 16, fontWeight: '600' },

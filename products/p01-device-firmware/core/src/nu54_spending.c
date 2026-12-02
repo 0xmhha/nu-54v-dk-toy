@@ -46,6 +46,24 @@ static void hash_text(const char *text, uint8_t out[32])
 	nu54_keccak256((const uint8_t *)text, strlen(text), out);
 }
 
+static bool valid_btc_return_script(const uint8_t *script, size_t len)
+{
+	if (!script) return false;
+	if (len == NU54_BTC_RETURN_SCRIPT_P2WPKH) return script[0] == 0x00u && script[1] == 0x14u && !zero(script + 2, 20);
+	if (len == NU54_BTC_RETURN_SCRIPT_MAX)
+		return (script[0] == 0x00u || script[0] == 0x51u) && script[1] == 0x20u && !zero(script + 2, 32);
+	return false;
+}
+
+static bool valid_v2_label(const uint8_t *bytes, size_t len, size_t max_len)
+{
+	if (!bytes || !len || len > max_len) return false;
+	if (bytes[0] < 0x21u || bytes[0] > 0x7eu || bytes[len - 1] < 0x21u || bytes[len - 1] > 0x7eu) return false;
+	for (size_t i = 0; i < len; ++i)
+		if (bytes[i] < 0x20u || bytes[i] > 0x7eu) return false;
+	return true;
+}
+
 int nu54_spend_stage(nu54_spend_action *action, const nu54_v2_link *link, const nu54_v2_request *request,
 		     uint64_t now, uint64_t earliest, uint64_t generation, uint32_t prompt)
 {
@@ -69,6 +87,47 @@ int nu54_spend_stage(nu54_spend_action *action, const nu54_v2_link *link, const 
 		memcpy(next.nonce, body + 16, 32);
 		if (!next.amount || zero(next.nonce, 32) || !earliest || next.valid_before <= now ||
 		    next.valid_before - earliest > NU54_SPEND_RETURN_MAX_SECONDS) return -1;
+		break;
+	case NU54_SPEND_RETURN_V2_OP: {
+		if (request->payload_length < NU54_RETURN_V2_HEADER_SIZE ||
+		    request->payload_length > NU54_RETURN_V2_REQ_MAX) return -1;
+		const uint8_t *raw = request->payload;
+		next.chain = raw[1];
+		next.index = (uint32_t)raw[2] << 24 | (uint32_t)raw[3] << 16 | (uint32_t)raw[4] << 8 | raw[5];
+		next.chain_id = get64(raw + 6);
+		if ((next.chain != 1u && next.chain != 2u) || next.index >= 8u ||
+		    (next.chain == 1u && next.chain_id != UINT64_C(8283)) ||
+		    (next.chain == 2u && next.chain_id != UINT64_C(11155111))) return -1;
+		memcpy(next.token, raw + 14, 20);
+		memcpy(next.address, raw + 34, 20);
+		memcpy(next.amount_u256, raw + 54, 32);
+		next.valid_after = get64(raw + 86);
+		next.valid_before = get64(raw + 94);
+		memcpy(next.nonce, raw + 102, 32);
+		next.token_name_len = raw[134];
+		next.token_ver_len = raw[135];
+		if (!next.token_name_len || next.token_name_len > NU54_RETURN_V2_NAME_MAX ||
+		    !next.token_ver_len || next.token_ver_len > NU54_RETURN_V2_VER_MAX ||
+		    request->payload_length !=
+			NU54_RETURN_V2_HEADER_SIZE + (size_t)next.token_name_len + (size_t)next.token_ver_len ||
+		    zero(next.token, 20) || zero(next.address, 20) || zero(next.amount_u256, 32) ||
+		    zero(next.nonce, 32) || !earliest || next.valid_before <= now ||
+		    next.valid_before <= next.valid_after || next.valid_after > now ||
+		    next.valid_before < earliest ||
+		    next.valid_before - earliest > NU54_SPEND_RETURN_MAX_SECONDS ||
+		    !valid_v2_label(raw + 136, next.token_name_len, NU54_RETURN_V2_NAME_MAX) ||
+		    !valid_v2_label(raw + 136 + next.token_name_len, next.token_ver_len, NU54_RETURN_V2_VER_MAX))
+			return -1;
+		memcpy(next.token_name, raw + 136, next.token_name_len);
+		memcpy(next.token_ver, raw + 136 + next.token_name_len, next.token_ver_len);
+		break;
+	}
+	case NU54_SPEND_SET_BTC_RETURN_OP:
+		if (request->payload_length < NU54_BTC_RETURN_HEADER || body[0] != NU54_BTC_RETURN_SET ||
+		    request->payload_length != NU54_BTC_RETURN_HEADER + (size_t)body[1] ||
+		    !valid_btc_return_script(body + 2, body[1])) return -1;
+		next.btc_script_len = body[1];
+		memcpy(next.btc_script, body + 2, next.btc_script_len);
 		break;
 	case NU54_SPEND_RESET_OP:
 	case NU54_SPEND_PIN_CHANGE_OP:
@@ -102,7 +161,8 @@ bool nu54_spend_consume(nu54_spend_action *action, const nu54_v2_link *link, uin
 	    !now || now >= current.expires || current.prompt != prompt || current.generation != generation ||
 	    link->pending_expiry != current.expires || memcmp(link->epoch, current.session, sizeof(current.session)) ||
 	    memcmp(link->pending_id, current.request, sizeof(current.request)) ||
-	    (current.op == NU54_SPEND_RETURN_OP && now >= current.valid_before)) return false;
+	    ((current.op == NU54_SPEND_RETURN_OP || current.op == NU54_SPEND_RETURN_V2_OP) &&
+	     now >= current.valid_before)) return false;
 	*out = current;
 	return true;
 }
@@ -128,6 +188,36 @@ void nu54_spend_return_preimage(const uint8_t token[20], const uint8_t from[20],
 	word64(fields + 160, valid_before);
 	memcpy(fields + 192, nonce, 32);
 	nu54_keccak256(fields, 224, out + 34);
+}
+
+int nu54_spend_return_preimage_v2(uint64_t chain_id, const uint8_t token[20], const uint8_t *name, size_t name_len,
+				  const uint8_t *version, size_t ver_len, const uint8_t from[20], const uint8_t to[20],
+				  const uint8_t amount[32], uint64_t valid_after, uint64_t valid_before,
+				  const uint8_t nonce[32], uint8_t out[NU54_LOCAL_PREIMAGE_SIZE])
+{
+	if (!chain_id || !token || !from || !to || !amount || !nonce || !out || zero(token, 20) || zero(from, 20) ||
+	    zero(to, 20) || zero(amount, 32) || zero(nonce, 32) ||
+	    !valid_v2_label(name, name_len, NU54_RETURN_V2_NAME_MAX) ||
+	    !valid_v2_label(version, ver_len, NU54_RETURN_V2_VER_MAX))
+		return -1;
+	uint8_t fields[224];
+	hash_text("EIP712Domain(string name,string version,uint256 chainId,address verifyingContract)", fields);
+	nu54_keccak256(name, name_len, fields + 32);
+	nu54_keccak256(version, ver_len, fields + 64);
+	word64(fields + 96, chain_id);
+	word_address(fields + 128, token);
+	out[0] = 0x19;
+	out[1] = 1;
+	nu54_keccak256(fields, 160, out + 2);
+	hash_text(TRANSFER_TYPE, fields);
+	word_address(fields + 32, from);
+	word_address(fields + 64, to);
+	memcpy(fields + 96, amount, 32);
+	word64(fields + 128, valid_after);
+	word64(fields + 160, valid_before);
+	memcpy(fields + 192, nonce, 32);
+	nu54_keccak256(fields, 224, out + 34);
+	return 0;
 }
 
 _Static_assert(NU54_SPEND_ORDER_LIFE_MS > NU54_ORDER_MAX_SECONDS * INT64_C(1000), "an order outlives the boot wait");

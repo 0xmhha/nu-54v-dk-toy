@@ -1,0 +1,485 @@
+// Typed client & domain models for private travel profile, hybrid AI recommender,
+// nearby geo-search, real-time AI concierge + operator escalation, and travel memories / recap.
+// Matches backend schemas in travel-ai records/{profile,recommendation,concierge,memories}.go.
+
+import {privateTravel} from './privateClient.ts';
+import type {Place} from './catalog.ts';
+
+export type TravelStyle =
+  | 'foodie'
+  | 'culture'
+  | 'shopping'
+  | 'nature'
+  | 'trendy'
+  | 'relaxing'
+  | 'nightlife'
+  | 'family'
+  | 'balanced';
+
+export type TripPurpose =
+  | 'leisure'
+  | 'honeymoon'
+  | 'family'
+  | 'solo'
+  | 'business'
+  | 'medical'
+  | 'transit'
+  | 'study';
+
+export type Companions = 'solo' | 'couple' | 'family' | 'friends';
+export type BudgetTier = 'budget' | 'moderate' | 'premium' | 'luxury';
+export type PreferredLang = 'ko' | 'en' | 'ja' | 'zh';
+
+export interface TravelerProfile {
+  consentRevision: number;
+  travelStyle: TravelStyle;
+  tripPurpose: TripPurpose;
+  companions?: Companions;
+  budgetTier?: BudgetTier;
+  dailyBudgetKrw: number;
+  homeCountry?: string;
+  preferredLang: PreferredLang;
+  dietaryTags?: string[];
+  accessibilityNeeds?: string[];
+  stayRegion?: string;
+  stayName?: string;
+  stayLat?: number;
+  stayLng?: number;
+  arrivalAt?: string;
+  departureAt?: string;
+  mobilityNotes?: string;
+  updatedAt?: string;
+}
+
+/* ---- Hybrid Recommendation & Nearby Geo Search ---- */
+
+export interface HybridRecommendationRequest {
+  id: string;
+  region?: string;
+  consentRevision: number;
+  catalogVersion: number;
+  expectedRevision: number;
+  expiresAt: string;
+  start: string;
+  end: string;
+  days?: number;
+  budgetLimit?: string;
+  budgetUnit?: 'KRW' | 'TestUSDC';
+  preference?: 'all' | 'restaurant' | 'attraction';
+  profile?: TravelerProfile;
+  taxFreeBranches?: string[];
+  maxResults?: number;
+}
+
+export interface ScoreBreakdown {
+  distanceScore: number;
+  styleAffinity: number;
+  budgetFit: number;
+  bookingAndHours: number;
+  taxFreeAndKrwc: number;
+  deterministicRaw: number;
+  deterministicPart: number;
+  llmRankBoost: number;
+  finalScore: number;
+}
+
+export interface RankedPlace {
+  place: Place;
+  distanceKm?: number;
+  krwcPrepayReady: boolean;
+  taxFreeEligible: boolean;
+  score: ScoreBreakdown;
+  reasons: string[];
+}
+
+export interface DayStop {
+  place: string;
+  start: string;
+  end: string;
+}
+
+export interface DayStopDetail {
+  name: string;
+  category?: string;
+  opening?: {timezone: string; opens: string; closes: string};
+  estimatedCost?: string;
+}
+
+export interface DayItinerary {
+  day: number;
+  date: string;
+  stops: DayStop[];
+  details?: DayStopDetail[];
+  projectedCost?: string;
+}
+
+export interface HybridRecommendationResponse {
+  catalogVersion: number;
+  rankingMode: 'hybrid_70_30' | 'deterministic_fallback' | string;
+  provider: string;
+  ranked: RankedPlace[];
+  days?: DayItinerary[];
+  confirmation?: string;
+}
+
+export interface NearbyPlacesRequest {
+  latitude?: number;
+  longitude?: number;
+  radiusKm?: number;
+  region?: string;
+  category?: 'restaurant' | 'attraction' | '';
+  capability?: 'booking' | 'pickup' | '';
+  maxCostKrw?: number;
+  taxFreeBranches?: string[];
+  limit?: number;
+}
+
+export interface NearbyPlaceItem {
+  place: Place;
+  distanceKm: number;
+  krwcPrepayReady?: boolean;
+  taxFreeEligible?: boolean;
+}
+
+export interface NearbyPlacesResponse {
+  catalogVersion: number;
+  anchorSource: 'explicit' | 'profile_accommodation' | string;
+  count: number;
+  places: NearbyPlaceItem[];
+}
+
+/* ---- Real-Time AI Concierge & Operator Escalation ---- */
+
+export type ConciergeCategory =
+  | 'general'
+  | 'payment'
+  | 'kiosk'
+  | 'booking'
+  | 'transport'
+  | 'lost_device'
+  | 'emergency'
+  | 'order_delay'
+  | 'pickup_missed'
+  | 'escrow_dispute'
+  | 'tax_refund'
+  | 'board_pin_lock'
+  | 'swap_stuck';
+
+export type ConciergeSeverity = 'low' | 'medium' | 'high' | 'critical';
+
+export interface StructuredAction {
+  id: string;
+  label: string;
+  kind: 'escalate' | 'call' | 'open_screen' | 'check_order' | 'guide' | string;
+  target?: string;
+}
+
+export interface ConciergeSession {
+  id: string;
+  consentRevision: number;
+  title: string;
+  category: ConciergeCategory;
+  severity: ConciergeSeverity;
+  preferredLang: PreferredLang;
+  linkedSaleId?: string;
+  linkedBranchId?: string;
+  linkedPlaceId?: string;
+  linkedOrderRef?: string;
+  linkedBookingRef?: string;
+  state: 'active' | 'resolved' | 'escalated' | 'closed' | string;
+  escalationTicketId?: string;
+  createdAt: string;
+  lastMessageAt: string;
+}
+
+export interface ConciergeMessage {
+  seq: number;
+  role: 'user' | 'assistant' | 'system_playbook' | 'operator';
+  body: string;
+  structuredActions?: StructuredAction[];
+  createdAt: string;
+}
+
+export interface CreateConciergeSessionRequest {
+  id?: string;
+  consentRevision: number;
+  title: string;
+  category?: ConciergeCategory;
+  severity?: ConciergeSeverity;
+  preferredLang?: PreferredLang;
+  linkedSaleId?: string;
+  linkedBranchId?: string;
+  linkedPlaceId?: string;
+  linkedOrderRef?: string;
+  linkedBookingRef?: string;
+}
+
+export interface SendConciergeMessageRequest {
+  sessionId: string;
+  consentRevision: number;
+  body: string;
+  preferredLang?: PreferredLang;
+  linkedSaleId?: string;
+  linkedOrderRef?: string;
+  linkedBookingRef?: string;
+}
+
+export interface SendConciergeMessageResponse {
+  session: ConciergeSession;
+  userMessage: ConciergeMessage;
+  assistantMessage: ConciergeMessage;
+  playbook: string;
+  category: ConciergeCategory;
+  severity: ConciergeSeverity;
+  recommendEscalate: boolean;
+  provider: string;
+}
+
+export interface EscalateConciergeRequest {
+  sessionId: string;
+  escalationId?: string;
+  consentRevision: number;
+  category?: ConciergeCategory;
+  severity?: ConciergeSeverity;
+  reason?: string;
+}
+
+export interface EscalateConciergeResponse {
+  escalationId: string;
+  sessionId: string;
+  ticketId?: string;
+  dispatchState: 'pending' | 'sent' | 'acked' | 'failed' | string;
+  category: string;
+  severity: ConciergeSeverity;
+  dispatchError?: string;
+}
+
+/* ---- Travel Memories & Korea Trip Recap ---- */
+
+export type MemoryMood = 'happy' | 'amazed' | 'relaxed' | 'hungry' | 'challenged' | 'grateful' | 'inspired';
+
+export interface TravelMemory {
+  id?: string;
+  consentRevision: number;
+  consentPurpose?: 'memories' | 'memory_journal';
+  placeId?: string;
+  region?: string;
+  branchId?: string;
+  saleId?: string;
+  linkedPaymentRef?: string;
+  title: string;
+  note?: string;
+  mood: MemoryMood;
+  lat?: number;
+  lng?: number;
+  visitedAt?: string;
+  expenseKrw: number;
+  taxSavedKrw: number;
+  photoDigest?: string;
+  deleteAfter?: string;
+}
+
+export interface RouteWaypoint {
+  memoryId: string;
+  placeId?: string;
+  region?: string;
+  title: string;
+  mood: MemoryMood;
+  lat: number;
+  lng: number;
+  visitedAt: string;
+  legDistanceKm: number;
+  cumulativeDistanceKm: number;
+}
+
+export interface ListMemoriesResponse {
+  memories: TravelMemory[];
+  routePolyline: RouteWaypoint[];
+  totalDistanceKm: number;
+  totalSpentKrw: number;
+  totalTaxSavedKrw: number;
+}
+
+export interface RecapHighlight {
+  memoryId: string;
+  title: string;
+  placeId?: string;
+  region?: string;
+  mood: MemoryMood;
+  visitedAt: string;
+  expenseKrw: number;
+  taxSavedKrw: number;
+  noteExcerpt?: string;
+}
+
+export interface TripRecap {
+  id: string;
+  consentRevision: number;
+  consentPurpose?: string;
+  tripTitle: string;
+  preferredLang: PreferredLang;
+  startAt: string;
+  endAt: string;
+  totalPlaces: number;
+  uniqueRegions: string[];
+  totalDistanceKm: number;
+  totalSpentKrw: number;
+  totalTaxSavedKrw: number;
+  moodSummary: Record<string, number>;
+  topMood: string;
+  routePolyline: RouteWaypoint[];
+  highlights: RecapHighlight[];
+  narrativeSummary: string;
+  farewellMessage: string;
+  shareableMarkdown: string;
+  generatedAt: string;
+}
+
+export interface GenerateRecapRequest {
+  id?: string;
+  consentRevision: number;
+  consentPurpose?: 'memories' | 'memory_journal';
+  tripTitle?: string;
+  preferredLang?: PreferredLang;
+}
+
+/* ---- Helpers ---- */
+
+export function haversineKm(lat1: number, lng1: number, lat2: number, lng2: number): number {
+  const toRad = (deg: number) => (deg * Math.PI) / 180;
+  const dLat = toRad(lat2 - lat1);
+  const dLng = toRad(lng2 - lng1);
+  const a =
+    Math.sin(dLat / 2) ** 2 +
+    Math.cos(toRad(lat1)) * Math.cos(toRad(lat2)) * Math.sin(dLng / 2) ** 2;
+  const km = 6371.0088 * 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
+  return Math.round(km * 100) / 100;
+}
+
+export function formatDistanceKm(km: number, lang: 'ko' | 'en' = 'ko'): string {
+  if (km < 1) {
+    const meters = Math.max(10, Math.round(km * 1000));
+    return lang === 'ko' ? `${meters} m` : `${meters} m`;
+  }
+  return `${km.toFixed(1)} km`;
+}
+
+export function formatKrwInteger(amount: number | bigint, lang: 'ko' | 'en' = 'ko'): string {
+  const value = typeof amount === 'bigint' ? amount : BigInt(Math.max(0, Math.trunc(amount)));
+  const formatted = value.toString().replace(/\B(?=(\d{3})+(?!\d))/g, ',');
+  return lang === 'ko' ? `${formatted}원` : `${formatted} KRW`;
+}
+
+const EMERGENCY_KEYWORDS = [
+  'emergency', 'ambulance', 'hospital', 'doctor', 'injured', 'bleeding', 'police',
+  'stolen', 'robbed', 'fire', 'embassy', 'lost passport', 'passport stolen', 'passport lost',
+  '112', '119', '1330', '응급', '구급', '병원', '경찰', '소방', '화재', '도난',
+  '여권 분실', '여권분실', '여권 잃어', '대사관', '위급',
+];
+
+/** Immediately flags urgent/safety queries client-side so 112/119/1330 appear with zero latency. */
+export function isUrgentEmergencyQuery(text: string): boolean {
+  const lower = text.toLowerCase();
+  return EMERGENCY_KEYWORDS.some(keyword => lower.includes(keyword));
+}
+
+/* ---- Transport & Client ---- */
+
+export type TravelV3Transport = <T>(method: 'GET' | 'POST' | 'PUT', path: string, body?: object) => Promise<T>;
+
+export class TravelV3Client {
+  readonly #transport: TravelV3Transport;
+
+  constructor(transport?: TravelV3Transport) {
+    this.#transport =
+      transport ??
+      ((method, path, body) => {
+        const cleanPath = path.startsWith('/v1/private') ? path.slice('/v1/private'.length) : path;
+        return privateTravel(cleanPath, body, method);
+      });
+  }
+
+  async getProfile(): Promise<TravelerProfile> {
+    const res = await this.#transport<{profile: TravelerProfile}>('GET', '/v1/private/profile');
+    return res.profile;
+  }
+
+  async saveProfile(profile: TravelerProfile): Promise<TravelerProfile> {
+    const res = await this.#transport<{profile: TravelerProfile}>('PUT', '/v1/private/profile', profile);
+    return res.profile;
+  }
+
+  hybridRecommend(req: HybridRecommendationRequest): Promise<HybridRecommendationResponse> {
+    return this.#transport<HybridRecommendationResponse>('POST', '/v1/private/recommendations/hybrid', req);
+  }
+
+  nearbyPlaces(req: NearbyPlacesRequest): Promise<NearbyPlacesResponse> {
+    return this.#transport<NearbyPlacesResponse>('POST', '/v1/private/places/nearby', req);
+  }
+
+  async createConciergeSession(req: CreateConciergeSessionRequest): Promise<ConciergeSession> {
+    const res = await this.#transport<{session: ConciergeSession}>('POST', '/v1/private/concierge/sessions', req);
+    return res.session;
+  }
+
+  getConciergeSession(sessionId: string): Promise<{session: ConciergeSession; messages: ConciergeMessage[]}> {
+    return this.#transport<{session: ConciergeSession; messages: ConciergeMessage[]}>('GET', `/v1/private/concierge/sessions/${sessionId}`);
+  }
+
+  sendConciergeMessage(req: SendConciergeMessageRequest): Promise<SendConciergeMessageResponse> {
+    return this.#transport<SendConciergeMessageResponse>('POST', '/v1/private/concierge/messages', req);
+  }
+
+  escalateConcierge(req: EscalateConciergeRequest): Promise<EscalateConciergeResponse> {
+    return this.#transport<EscalateConciergeResponse>('POST', '/v1/private/concierge/escalate', req);
+  }
+
+  listMemories(): Promise<ListMemoriesResponse> {
+    return this.#transport<ListMemoriesResponse>('GET', '/v1/private/memories');
+  }
+
+  async addMemory(memory: TravelMemory): Promise<TravelMemory> {
+    const res = await this.#transport<{memory: TravelMemory}>('POST', '/v1/private/memories', memory);
+    return res.memory;
+  }
+
+  async generateRecap(req: GenerateRecapRequest): Promise<TripRecap> {
+    const res = await this.#transport<{recap: TripRecap}>('POST', '/v1/private/recap/generate', req);
+    return res.recap;
+  }
+
+  async getLatestRecap(): Promise<TripRecap> {
+    const res = await this.#transport<{recap: TripRecap}>('GET', '/v1/private/recap');
+    return res.recap;
+  }
+}
+
+export function createHttpTravelV3Client(
+  baseUrl: string,
+  fetchImpl?: (url: string, init: {method: string; headers: Record<string, string>; body?: string}) => Promise<{ok: boolean; status: number; json(): Promise<unknown>}>,
+): TravelV3Client {
+  const origin = baseUrl.trim().replace(/\/+$/, '');
+  const doFetch =
+    fetchImpl ??
+    ((url, init) =>
+      fetch(url, init).then(res => ({
+        ok: res.ok,
+        status: res.status,
+        json: () => res.json(),
+      })));
+  return new TravelV3Client(async <T,>(method: 'GET' | 'POST' | 'PUT', path: string, body?: object): Promise<T> => {
+    const res = await doFetch(`${origin}${path}`, {
+      method,
+      headers: {
+        Accept: 'application/json',
+        ...(body ? {'Content-Type': 'application/json'} : {}),
+      },
+      ...(body ? {body: JSON.stringify(body)} : {}),
+    });
+    const parsed = (await res.json()) as Record<string, unknown>;
+    if (!res.ok || typeof parsed?.error === 'string') {
+      throw new Error(typeof parsed?.error === 'string' ? parsed.error : `TRAVEL_HTTP_${res.status}`);
+    }
+    return parsed as T;
+  });
+}

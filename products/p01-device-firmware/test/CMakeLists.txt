@@ -568,3 +568,38 @@ add_test(NAME owner_wait_links COMMAND test_owner_wait_links)
 # is built and started here, where those sources are tested, so that a change to them cannot break
 # it unnoticed: nothing else that runs without PostgreSQL and a chain compiles it.
 add_subdirectory(../../p05-operations-backoffice/test/order-flow/board order-flow-board)
+
+# --- Hardware Wallet V2 extensions (Design v3, Module M1) -----------------------------------
+add_executable(test_spending_v2_return test_spending_v2_return.c
+  ../core/src/nu54_hw_v2.c ../core/src/nu54_spending.c ../core/src/nu54_spend_accounts.c
+  ../core/src/nu54_evm_tx.c ../core/src/nu54_btc.c ../core/src/nu54_hd.c
+  ../core/src/nu54_bip39.c ../core/src/nu54_bip39_english.c ../core/src/nu54_pin_attempt.c
+  ../core/src/nu54_order.c ../core/src/nu54_pilot.c ../core/src/nu54_local_approval.c
+  ../core/src/nu54_vault.c ../../../packages/protocol/c/src/nu54_quote_v2.c
+  ../app/src/device_spending.c ../app/src/device_spending_hd.c ../app/src/device_order.c)
+target_include_directories(test_spending_v2_return BEFORE PRIVATE fakes-spending-hd fakes-spending ../app/src)
+target_compile_definitions(test_spending_v2_return PRIVATE CONFIG_NU54_SPENDING_PROFILE=1 CONFIG_NU54_SPENDING_HD=1
+  CONFIG_NU54_HW_V2=1 CONFIG_NU54_SPENDING_DAILY_CAP=100)
+target_link_libraries(test_spending_v2_return PRIVATE nu54_crypto OpenSSL::Crypto)
+target_compile_options(test_spending_v2_return PRIVATE -Wall -Wextra -Werror)
+add_test(NAME spending_v2_return COMMAND test_spending_v2_return)
+
+add_executable(test_hw_telemetry test_hw_telemetry.c
+  ../core/src/nu54_hw_v2.c ../core/src/nu54_button.c ../core/src/nu54_spend_accounts.c
+  ../core/src/nu54_order.c ../core/src/nu54_pilot.c ../core/src/nu54_local_approval.c
+  ../../../packages/protocol/c/src/nu54_quote_v2.c
+  ../core/src/nu54_evm_tx.c ../core/src/nu54_btc.c ../app/src/status_led.c)
+target_include_directories(test_hw_telemetry PRIVATE ../core/include ../app/src fakes-status-led)
+target_link_libraries(test_hw_telemetry PRIVATE nu54_crypto)
+target_compile_options(test_hw_telemetry PRIVATE -Wall -Wextra -Werror)
+add_test(NAME hw_telemetry COMMAND test_hw_telemetry)
+
+add_executable(test_mode_lifecycle test_mode_lifecycle.c
+  ../core/src/nu54_hw_v2.c ../core/src/nu54_spend_accounts.c
+  ../core/src/nu54_order.c ../core/src/nu54_pilot.c ../core/src/nu54_local_approval.c
+  ../../../packages/protocol/c/src/nu54_quote_v2.c
+  ../core/src/nu54_evm_tx.c ../core/src/nu54_btc.c)
+target_include_directories(test_mode_lifecycle PRIVATE ../core/include)
+target_link_libraries(test_mode_lifecycle PRIVATE nu54_crypto OpenSSL::Crypto)
+target_compile_options(test_mode_lifecycle PRIVATE -Wall -Wextra -Werror)
+add_test(NAME mode_lifecycle COMMAND test_mode_lifecycle)

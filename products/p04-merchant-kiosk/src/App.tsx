@@ -345,7 +345,7 @@ function Kiosk() {
           return (
             <View>
               <Text style={[styles.title, styles.ok]}>결제 완료</Text>
-              <DigitalReceiptView receipt={r.receipt} txHash={r.txHash} onNew={newOrder} />
+              <DigitalReceiptView receipt={r.receipt} txHash={r.txHash} taxSummary={r.taxSummary} onNew={newOrder} />
             </View>
           );
         }

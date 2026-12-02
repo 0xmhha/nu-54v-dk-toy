@@ -32,6 +32,11 @@ type orderStateChange struct {
 	DesignatedOn   string  `json:"designatedOn,omitempty"`
 	RefundOperator string  `json:"refundOperator,omitempty"`
 	Confirmed      bool    `json:"confirmed,omitempty"`
+	// Instant tax-free checkout policy (opt-in once the store has a valid taxFreeShop designation).
+	Enabled *bool   `json:"enabled,omitempty"`
+	MinWon  *string `json:"minWon,omitempty"`
+	MaxWon  *string `json:"maxWon,omitempty"`
+	FeeBps  *int    `json:"feeBps,omitempty"`
 	// Cancelling one order that cannot be prepared: the order, the stage seen, and a key for repeating the same request.
 	Sale     string `json:"sale,omitempty"`
 	Revision *int64 `json:"revision,omitempty"`
@@ -47,12 +52,15 @@ type CustomerOrderState struct {
 	AutoKitchen bool `json:"autoKitchen,omitempty"`
 	// TaxFreeShop is the designation number of a tax-free shop for foreign visitors, as the store entered it.
 	TaxFreeShop string `json:"taxFreeShop,omitempty"`
+	// InstantTaxRefund is populated only when the tax-free shop opted into on-checkout VAT deduction.
+	InstantTaxRefund *InstantTaxRefundState `json:"instantTaxRefund,omitempty"`
 	// SoldOut is applied to the menu rows (their counts read as zero), not sent, so a page keeps its size.
 	SoldOut []string `json:"-"`
 }
 
 func (h HTTP) registerOrderState(mux *http.ServeMux) {
 	mux.HandleFunc("GET /v2/operations/state/{branch}", h.operateOrderState)
+	mux.HandleFunc("POST /v2/operations/state/{branch}/tax-preview", h.HandleTaxPreview)
 	mux.HandleFunc("POST /v2/operations/state/{branch}/{action}", h.operateOrderState)
 	mux.HandleFunc("GET /v2/operations/state/{branch}/order", h.findOrder)
 }
@@ -135,6 +143,32 @@ func (h HTTP) operateOrderState(w http.ResponseWriter, r *http.Request) {
 			err = h.Store.db.QueryRow(ctx, "SELECT ledger.set_tax_free_shop($1,$2,$3,$4,$5::date,$6)",
 				actor.Tenant, branch, actor.Subject, *change.Designation, change.DesignatedOn, change.RefundOperator).Scan(&reply)
 		}
+	case "instant-tax-refund":
+		if change.Enabled == nil {
+			err = service.BadRequest
+			break
+		}
+		minWon := DefaultInstantRefundMinWon
+		if change.MinWon != nil && *change.MinWon != "" {
+			minWon = *change.MinWon
+		}
+		maxWon := DefaultInstantRefundMaxWon
+		if change.MaxWon != nil && *change.MaxWon != "" {
+			maxWon = *change.MaxWon
+		}
+		feeBps := 0
+		if change.FeeBps != nil {
+			feeBps = *change.FeeBps
+		}
+		minVal, minOK := parseWholeWonString(minWon, nil)
+		maxVal, maxOK := parseWholeWonString(maxWon, nil)
+		if !minOK || !maxOK || maxVal.Cmp(minVal) < 0 || feeBps < 0 || feeBps > MaxInstantRefundFeeBps {
+			err = service.BadRequest
+			break
+		}
+		err = h.Store.db.QueryRow(ctx,
+			"SELECT ledger.set_instant_tax_refund_policy($1,$2,$3,$4,$5::text::numeric,$6::text::numeric,$7)",
+			actor.Tenant, branch, actor.Subject, *change.Enabled, minVal.String(), maxVal.String(), int16(feeBps)).Scan(&reply)
 	default:
 		http.NotFound(w, r)
 		return

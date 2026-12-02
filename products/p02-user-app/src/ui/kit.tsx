@@ -47,8 +47,8 @@ export function Chip({label, tone = 'off', onPress}: {label: string; tone?: 'ok'
   return onPress ? <Pressable accessibilityRole="button" accessibilityLabel={label} onPress={onPress}>{body}</Pressable> : body;
 }
 
-export function Card({children, tone = 'sheet', style}: {children: React.ReactNode; tone?: 'sheet' | 'green'; style?: StyleProp<ViewStyle>}) {
-  return <View style={[styles.card, tone === 'green' && styles.cardGreen, style]}>{children}</View>;
+export function Card({children, tone = 'sheet', style, testID}: {children: React.ReactNode; tone?: 'sheet' | 'green'; style?: StyleProp<ViewStyle>; testID?: string}) {
+  return <View testID={testID} style={[styles.card, tone === 'green' && styles.cardGreen, style]}>{children}</View>;
 }
 
 export function Section({title, aside, children}: {title: string; aside?: string; children: React.ReactNode}) {

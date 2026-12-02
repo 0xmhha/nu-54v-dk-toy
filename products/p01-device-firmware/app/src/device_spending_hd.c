@@ -294,3 +294,74 @@ int device_spending_hd_prove(uint8_t chain, uint32_t index, const uint8_t challe
 	if (!result) nu54_spend_entry(chain, index, public_key, hash, entry);
 	return result;
 }
+
+int device_spending_hd_derive_account(uint8_t chain, uint32_t index, uint8_t public_key[33], uint8_t hash[20])
+{
+	uint8_t seed[NU54_BIP39_SEED_SIZE];
+	nu54_spend_accounts accounts;
+	if (!public_key || !hash || read_accounts(&accounts) || !nu54_spend_accounts_has(&accounts, chain, index))
+		return -1;
+	int result = load(SEED_UID, seed, sizeof(seed)) || derive(seed, chain, index, public_key, hash) ? -1 : 0;
+	erase(seed, sizeof(seed));
+	return result;
+}
+
+int device_spending_hd_sign_account(uint8_t chain, uint32_t index, const uint8_t digest[32],
+				    uint8_t public_key[33], uint8_t hash[20], uint8_t signature[64])
+{
+	uint8_t seed[NU54_BIP39_SEED_SIZE];
+	nu54_spend_accounts accounts;
+	if (!digest || !public_key || !hash || !signature || read_accounts(&accounts) ||
+	    !nu54_spend_accounts_has(&accounts, chain, index))
+		return -1;
+	int result = load(SEED_UID, seed, sizeof(seed)) || derive(seed, chain, index, public_key, hash) ||
+		     sign_with(seed, chain, index, public_key, digest, signature) ? -1 : 0;
+	erase(seed, sizeof(seed));
+	return result;
+}
+
+int device_spending_hd_btc_derive(uint32_t branch, uint32_t index, uint8_t public_key[33], uint8_t hash[20])
+{
+	uint8_t seed[NU54_BIP39_SEED_SIZE], blind[32];
+	uint32_t path[NU54_SPEND_PATH_DEPTH];
+	nu54_spend_accounts accounts;
+	const nu54_spend_chain *btc = nu54_spend_chain_get(NU54_SPEND_CHAIN_BITCOIN_TESTNET);
+	if (!public_key || !hash || !btc || read_accounts(&accounts)) return -1;
+	if (branch == 0u && !nu54_spend_accounts_has(&accounts, NU54_SPEND_CHAIN_BITCOIN_TESTNET, index)) return -1;
+	if (branch > 1u || index >= NU54_SPEND_CHAIN_ACCOUNTS) return -1;
+	int result = nu54_spend_btc_path(branch, index, path) || load(SEED_UID, seed, sizeof(seed)) ||
+		     blinding(blind) ||
+		     nu54_hd_bip32_public_from(seed, NU54_BIP39_SEED_SIZE, blind, hmac_sha512, path,
+					       NU54_SPEND_PATH_DEPTH, public_key) ||
+		     nu54_spend_account_hash(btc, public_key, &hashes, hash) ? -1 : 0;
+	erase(seed, sizeof(seed));
+	erase(blind, sizeof(blind));
+	return result;
+}
+
+int device_spending_hd_btc_sign(uint32_t branch, uint32_t index, const uint8_t expected_pubkey[33],
+				const uint8_t digest[32], uint8_t signature[64])
+{
+	uint8_t seed[NU54_BIP39_SEED_SIZE], blind[32];
+	uint32_t path[NU54_SPEND_PATH_DEPTH];
+	nu54_spend_accounts accounts;
+	if (!expected_pubkey || !digest || !signature || read_accounts(&accounts)) return -1;
+	if (branch == 0u && !nu54_spend_accounts_has(&accounts, NU54_SPEND_CHAIN_BITCOIN_TESTNET, index)) return -1;
+	if (branch > 1u || index >= NU54_SPEND_CHAIN_ACCOUNTS) return -1;
+	int result = nu54_spend_btc_path(branch, index, path) || load(SEED_UID, seed, sizeof(seed)) ||
+		     blinding(blind) ||
+		     nu54_hd_bip32_sign_from(seed, NU54_BIP39_SEED_SIZE, blind, hmac_sha512, path,
+					     NU54_SPEND_PATH_DEPTH, expected_pubkey, digest, signature) ? -1 : 0;
+	erase(seed, sizeof(seed));
+	erase(blind, sizeof(blind));
+	return result;
+}
+
+int device_spending_hd_seed_digest(uint8_t digest[32])
+{
+	uint8_t seed[NU54_BIP39_SEED_SIZE];
+	if (!digest) return -1;
+	int result = load(SEED_UID, seed, sizeof(seed)) || sha256(seed, sizeof(seed), digest) ? -1 : 0;
+	erase(seed, sizeof(seed));
+	return result;
+}

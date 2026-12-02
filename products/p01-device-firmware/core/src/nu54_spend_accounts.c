@@ -43,6 +43,30 @@ int nu54_spend_path(uint8_t code, uint32_t index, uint32_t path[NU54_SPEND_PATH_
 	return 0;
 }
 
+int nu54_spend_btc_path(uint32_t branch, uint32_t index, uint32_t path[NU54_SPEND_PATH_DEPTH])
+{
+	const nu54_spend_chain *chain = nu54_spend_chain_get(NU54_SPEND_CHAIN_BITCOIN_TESTNET);
+	if (!chain || !path || branch > 1u || index >= NU54_SPEND_CHAIN_ACCOUNTS) return -1;
+	path[0] = HARDENED | chain->purpose;
+	path[1] = HARDENED | chain->coin;
+	path[2] = HARDENED | chain->account;
+	path[3] = branch;
+	path[4] = index;
+	return 0;
+}
+
+int nu54_spend_btc_p2wpkh_script(const uint8_t hash[20], uint8_t out[22])
+{
+	uint8_t any = 0;
+	if (!hash || !out) return -1;
+	for (size_t i = 0; i < 20; ++i) any |= hash[i];
+	if (!any) return -1;
+	out[0] = 0x00u;
+	out[1] = 0x14u;
+	memcpy(out + 2, hash, 20);
+	return 0;
+}
+
 int nu54_spend_accounts_read(const uint8_t raw[NU54_SPEND_ACCOUNTS_RECORD_SIZE], nu54_spend_accounts *accounts)
 {
 	if (!raw || !accounts || raw[0] != RECORD_VERSION || !raw[1]) return -1;

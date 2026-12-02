@@ -9,9 +9,13 @@ import {CustomerOrders} from '../merchant/CustomerOrders.tsx';
 import {customerDigest} from '../merchant/customerJournal.ts';
 import {holdJournal, matchesHold, readHold, type Hold, type HoldCheckpoint, type HoldRejection} from './bookingHold.ts';
 import {BookingPaymentTerms, BookingPolicy, type TravelBooking as Booking, type TravelBookingPayment, type TravelBookingScope, type TravelLegKind, type TravelTerms as Terms} from './BookingPaymentTerms.tsx';
-import {TravelMap} from './TravelMap.tsx';
+import {TravelMap, type MapAnchor} from './TravelMap.tsx';
 import {pickupStateLabel} from './TravelPickupDetail.tsx';
 import {TravelPrivate, type PrivateTravelScreen} from './TravelPrivate.tsx';
+import {TravelConciergeScreen} from './TravelConciergeScreen.tsx';
+import {TravelMemoriesScreen} from './TravelMemoriesScreen.tsx';
+import {TravelProfileScreen} from './TravelProfileScreen.tsx';
+import type {TravelV3Client} from './travelV3Client.ts';
 import {approvedTravelOrigin} from './publicDeployment.ts';
 import {orderMoney, orderUnits, type Shown} from '../wallet/tokens.ts';
 import {actionBranch, defaultPlaceFilters, filterPlaces, geographicPoint, publicOrigin, publicSearchURL, publishedOpening, readPublicCatalog, type PlaceFilters, type Catalog, type MapInfo, type Place, type Region} from './catalog.ts';
@@ -99,14 +103,18 @@ async function exchange(branch: string, operation: string, values?: Hold | {book
   return response;
 }
 
-export function TravelHome({back, backLabel, permission, bookingScope}: {
+export function TravelHome({back, backLabel, permission, bookingScope, v3Client, initialAnchor}: {
   back: () => void;
   backLabel?: string;
   permission: () => Promise<boolean>;
   bookingScope?: TravelBookingScope;
+  v3Client?: TravelV3Client;
+  initialAnchor?: MapAnchor;
 }) {
   const [endpoint, setEndpoint] = useState('');
   const [privateTravelOpen, setPrivateTravelOpen] = useState<PrivateTravelScreen>();
+  const [v3Screen, setV3Screen] = useState<'concierge' | 'profile' | 'memories'>();
+  const [stayAnchor, setStayAnchor] = useState<MapAnchor | undefined>(initialAnchor);
   const [myTrip, setMyTrip] = useState(false);
   const [myTripBooking, setMyTripBooking] = useState<TravelBookingScope>();
   const [myTripBookingError, setMyTripBookingError] = useState(false);
@@ -561,6 +569,20 @@ export function TravelHome({back, backLabel, permission, bookingScope}: {
 
   if (myTripBooking) return <TravelHome back={() => setMyTripBooking(undefined)} backLabel="내 여행으로 돌아가기"
     bookingScope={myTripBooking} permission={permission} />;
+  if (v3Screen === 'concierge') return <TravelConciergeScreen
+    client={v3Client}
+    linkedOrder={place ? {placeId: place.id, branchId: branch ?? pickup, storeName: place.name} : undefined}
+    onBack={() => setV3Screen(undefined)} />;
+  if (v3Screen === 'profile') return <TravelProfileScreen
+    client={v3Client}
+    catalogVersion={catalog?.version ?? 1}
+    onAnchorChange={setStayAnchor}
+    onSelectPlace={picked => { setV3Screen(undefined); setMyTrip(false); select(picked); }}
+    onBack={() => setV3Screen(undefined)} />;
+  if (v3Screen === 'memories') return <TravelMemoriesScreen
+    client={v3Client}
+    initialPlace={place}
+    onBack={() => setV3Screen(undefined)} />;
   if (privateTravelOpen) return <TravelPrivate back={() => setPrivateTravelOpen(undefined)}
     backLabel={myTrip ? '내 여행으로 돌아가기' : undefined} initialScreen={privateTravelOpen}
     place={myTrip && privateTravelOpen === 'review' ? undefined : place}
@@ -578,6 +600,9 @@ export function TravelHome({back, backLabel, permission, bookingScope}: {
     <Action label="기록과 동의" disabled={busy} onPress={() => setPrivateTravelOpen('records')} />
     <Action label="AI 코스" disabled={busy} onPress={() => setPrivateTravelOpen('itinerary')} />
     <Action label="챌린지" disabled={busy} onPress={() => setPrivateTravelOpen('challenge')} />
+    <Action label="AI 실시간 상담" disabled={busy} onPress={() => setV3Screen('concierge')} />
+    <Action label="맞춤 여행 프로필·추천" disabled={busy} onPress={() => setV3Screen('profile')} />
+    <Action label="내 여행 동선·기억" disabled={busy} onPress={() => setV3Screen('memories')} />
     <Action label="탐색" disabled={busy} onPress={() => setMyTrip(false)} />
   </ScrollView>;
   if (checkout) return <CustomerOrders back={() => {
@@ -677,6 +702,11 @@ export function TravelHome({back, backLabel, permission, bookingScope}: {
     <Text style={styles.title}>여행지 찾기</Text>
     <Action label="내 여행" disabled={busy} onPress={() => {setMyTripBookingError(false); setMyTrip(true);}} />
     <Action label="여행 기록과 동의" onPress={()=>setPrivateTravelOpen('records')} />
+    <View style={styles.row}>
+      <Action label="AI 실시간 상담" disabled={busy} onPress={() => setV3Screen('concierge')} />
+      <Action label="맞춤 여행 프로필·추천" disabled={busy} onPress={() => setV3Screen('profile')} />
+      <Action label="내 여행 동선·기억" disabled={busy} onPress={() => setV3Screen('memories')} />
+    </View>
     {loading ? <Text>공개 지역을 불러오는 중입니다.</Text> : !endpoint ?
       <Action label="여행 서비스 다시 연결" disabled={busy} onPress={() => {run(workspace, '승인된 여행 서비스 설정을 확인해 주세요.');}} />
       : <>
@@ -728,7 +758,8 @@ export function TravelHome({back, backLabel, permission, bookingScope}: {
       </View>
       {mode === 'map' && mapInfo && pagePlaces.length > 0 && <>
         <TravelMap key={`${region?.code}/${mapAttempt}/${pagePlaces.find(geographicPoint)?.id ?? ''}`}
-          origin={endpoint} info={mapInfo} places={pagePlaces} select={select} fallback={() => setMode('list')} disabled={busy || !!pending} />
+          origin={endpoint} info={mapInfo} places={pagePlaces} select={select} fallback={() => setMode('list')}
+          disabled={busy || !!pending} anchor={stayAnchor} />
         {pagePlaces.some(item => !geographicPoint(item)) && <Text>좌표가 공개되지 않은 장소는 목록에서 확인할 수 있습니다.</Text>}
       </>}
       {mode === 'list' && pagePlaces.map(result => <View key={result.id} style={styles.item}>
@@ -753,6 +784,10 @@ export function TravelHome({back, backLabel, permission, bookingScope}: {
       {branch && !slots && <Text>예약 기능 있음 · 좌석 미확인</Text>}
       {place.opening?.map(({weekday, opens, closes, timezone}, index) => <Text key={index}>{['일', '월', '화', '수', '목', '금', '토'][weekday]} {opens}–{closes} ({timezone})</Text>)}
       <Action label="이 장소의 후기와 이용 자격" onPress={()=>setPrivateTravelOpen('review')} />
+      <View style={styles.row}>
+        <Action label="이 장소 AI 상담" onPress={() => setV3Screen('concierge')} />
+        <Action label="이 장소 기억 남기기" onPress={() => setV3Screen('memories')} />
+      </View>
       {pickup && <>
         <Action label="픽업 선주문" disabled={busy || !!pending} onPress={() => {
           run(async () => {

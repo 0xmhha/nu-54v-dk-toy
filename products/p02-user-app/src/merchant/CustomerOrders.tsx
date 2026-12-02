@@ -126,6 +126,7 @@ import {isOpenOrder, orderRecords, type OpenOrder, type OrderItem} from './order
 import {useScreenProtection} from '../ui/screenProtection.ts';
 import {FormerOrderDetail, isFormerBoard, OpenOrderCard, OrderDetail} from './OpenOrders.tsx';
 import {OrderPayment, phoneClockOff, type OrderBlock, type OrderBoard, type OrderPaymentView} from './OrderPayment.tsx';
+import {TaxFreeCheckoutCard, type TaxFreeCheckoutState} from './TaxFreeCheckoutCard.tsx';
 import {waitForIssue, type QuoteWait} from './quoteClock.ts';
 import {configuredEntrance, issuePickupQr, shortAccount} from './customerEntrance.ts';
 import {isPinnedPolicy} from './orderPaymentTrust.ts';
@@ -404,6 +405,7 @@ export function CustomerOrders({
   const categories = shopMenuCategories(catalog);
   const selectedCategory = categories.some(({key}) => key === menuCategory) ? menuCategory : '';
   const [cart, setCart] = useState<CommerceSelection>({});
+  const [instantTaxState, setInstantTaxState] = useState<TaxFreeCheckoutState>({});
   const [choosing, setChoosing] = useState('');
   // The menu may come next to the kiosk, but photos are read from the server; without it the page shows names.
   const photos = useMemo(() => client ? new CommercePhotoCache(name => client.catalogPhoto(name)) : undefined, [client]);
@@ -2627,9 +2629,21 @@ export function CustomerOrders({
       return busy || (entry.forwardAccepted && !orderSilent) ? {...shown, kind: 'submitting'} : {...shown, kind: 'unknown'};
     }
     if (boardWaiting) return {...shown, kind: 'waiting', deadline: entry.quote.expiresAt};
+    const instantBreakdown =
+      instantTaxState.breakdown?.instantRefundApplied && policy
+        ? {
+            instantRefundApplied: true,
+            grossTotal: orderMoney(instantTaxState.breakdown.grossTotal.toString(), entry.order.asset, policy, 'charge'),
+            vatAmount: orderMoney(instantTaxState.breakdown.vatAmount.toString(), entry.order.asset, policy, 'tax'),
+            taxRefundDeduction: orderMoney(instantTaxState.breakdown.taxRefundDeduction.toString(), entry.order.asset, policy, 'charge'),
+            netPayable: orderMoney(instantTaxState.breakdown.netPayable.toString(), entry.order.asset, policy, 'charge'),
+            taxFreeShop: storeState.state?.taxFreeShop,
+          }
+        : undefined;
     return {
       ...shown, kind: 'confirm', deadline: entry.quote.expiresAt, block: board?.block, pinWait: board?.pinWait,
       board: board?.view, boards, searching: busy && !boards.length && !board, resumed: !!entry.boardStarted && !busy,
+      ...(instantBreakdown ? {taxBreakdown: instantBreakdown} : {}),
       items: point?.order === entry.order.id ? Object.values(point.selection ?? {}).map(({row, quantity}) => {
         const names = commerceMenuLabels(row, menuLocale);
         const line = commerceLineTax(row, quantity, policy);
@@ -3553,6 +3567,16 @@ export function CustomerOrders({
               <Text style={s.text}>공급가액은 품목마다 원 단위에서 반올림하고, 남은 금액이 세금입니다.</Text>
             </> : null;
           })()}
+          {!point && policy && storeState.state?.taxFreeShop && storeState.state.instantTaxRefund?.enabled && Object.keys(cart).length > 0 && (
+            <TaxFreeCheckoutCard
+              selection={cart}
+              profile={policy}
+              taxFreeShop={storeState.state.taxFreeShop}
+              instantPolicy={storeState.state.instantTaxRefund}
+              onChange={setInstantTaxState}
+              language={menuLocale}
+            />
+          )}
           {!point && storeAccess && Object.keys(cart).length > 0 && (() => {
             // The board is never asked to approve what its account cannot pay: a short balance is said at the basket.
             const total = commerceCartTotals(cart).find(row => row.asset === policy?.asset);

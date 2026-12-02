@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
-import { BranchPicker, useAuthorizedBranches } from "./BranchPicker";
+import { apiFetch } from "./api";
+import { BranchPicker, useBranchAccess } from "./BranchPicker";
 
 type AuditEvent = {
   kind: string;
@@ -53,6 +54,10 @@ const scopePages: Array<{
   { page: "v2", name: "v2 지급 증거", capabilities: ["reconcile_read"] },
   { page: "v1", name: "v1 적립 인출", capabilities: ["legacy_ledger"] },
   { page: "catalog", name: "메뉴와 가격", capabilities: ["catalog"] },
+  { page: "store-state", name: "매장 상태·면세", capabilities: ["catalog"] },
+  { page: "exchange", name: "환전·유동성 풀", capabilities: ["catalog", "exchange_ops"] },
+  { page: "support", name: "실시간 상담 큐", capabilities: ["catalog", "support_ops"] },
+  { page: "rental-return", name: "대여 반납·역환전·초기화", capabilities: ["rental_manage"] },
   {
     page: "finance",
     name: "정산과 이행",
@@ -95,8 +100,13 @@ export function OperatorHome({
 }: {
   choose: (page: string, branch: string) => void;
 }) {
-  const operator = useAuthorizedBranches("operator");
-  const finance = useAuthorizedBranches("finance");
+  const operatorAccess = useBranchAccess("operator");
+  const operator = operatorAccess.branches;
+  const isDevMode = operator.some((site) => site.devMode);
+  const finance = useBranchAccess(
+    "finance",
+    operatorAccess.access !== "loading" && !isDevMode
+  ).branches;
   const [branch, setBranch] = useState("");
   const [displayName, setDisplayName] = useState("");
   const [nameSaved, setNameSaved] = useState<Record<string, string>>({});
@@ -132,9 +142,8 @@ export function OperatorHome({
     setDisplayName("");
   }, [branch]);
   async function request(path: string, body?: object) {
-    const response = await fetch(path, {
+    const response = await apiFetch(path, {
       method: body ? "POST" : "GET",
-      credentials: "same-origin",
       headers: body && { "Content-Type": "application/json" },
       body: body && JSON.stringify(body),
     });

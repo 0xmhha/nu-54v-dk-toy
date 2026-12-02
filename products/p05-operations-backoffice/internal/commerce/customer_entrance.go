@@ -362,6 +362,7 @@ func (h HTTP) RegisterCustomer(mux *http.ServeMux) {
 	// A store's menu and its photos are public too (menu_public.go). Nothing else is: every other request above
 	// needs a challenge, a proof or a session.
 	mux.Handle("GET /v2/customer/stores/{branch}/menu/{page}", limit(h.customerMenu))
+	mux.Handle("POST /v2/customer/stores/{branch}/tax-preview", limit(h.HandleTaxPreview))
 	mux.Handle("GET /v2/customer/stores/{branch}/photos/{photo}/{offset}", limited("photo", photos, h.customerMenuPhoto))
 }
 

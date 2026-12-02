@@ -1,5 +1,21 @@
 import { useEffect, useState } from "react";
+import { apiFetch } from "./api";
 import { PickupCheck } from "./PickupCheck";
+import {
+  DEFAULT_INSTANT_REFUND_MAX_WON,
+  DEFAULT_INSTANT_REFUND_MIN_WON,
+  MAX_INSTANT_REFUND_FEE_BPS,
+  validateInstantTaxPolicy,
+} from "./taxes";
+
+export type InstantTaxRefundRecord = {
+  enabled: boolean;
+  minWon: string;
+  maxWon: string;
+  feeBps: number;
+  by?: string | null;
+  at?: string | null;
+};
 
 /** What the server keeps for the branch: its order state, closed days from today, sold-out products and recent changes. */
 export type OrderState = {
@@ -13,6 +29,7 @@ export type OrderState = {
   soldOut: { sku: string; by: string; at: string }[];
   log: { by: string; at: string; change: Record<string, unknown> }[];
   taxFreeShop?: { designation: string; designatedOn: string; refundOperator: string; by: string; at: string } | null;
+  instantTaxRefund?: InstantTaxRefundRecord | null;
   autoKitchen?: boolean;
   me: string;
 };
@@ -24,9 +41,16 @@ const modeName: Record<Mode, string> = { open: "받는 중", busy: "바쁨", pau
 const stateUrl = (branch: string) => `/v2/operations/state/${encodeURIComponent(branch)}`;
 
 async function send(path: string, body?: unknown): Promise<OrderState> {
-  const reply = await fetch(path, body === undefined ? { credentials: "same-origin" } : {
-    method: "POST", credentials: "same-origin", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body),
-  });
+  const reply = await apiFetch(
+    path,
+    body === undefined
+      ? undefined
+      : {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(body),
+        }
+  );
   if (!reply.ok) throw new Error(reply.status === 400 ? "INVALID" : reply.status === 404 ? "DENIED" : "UNKNOWN");
   return reply.json();
 }
@@ -45,6 +69,12 @@ export function logLine(entry: OrderState["log"][number], names: Map<string, str
   if (typeof c.mode === "string") return describe(c as Change);
   if (typeof c.closedDay === "string") return `휴무일 ${c.closed ? "더함" : "뺌"} · ${dayName(c.closedDay)}`;
   if ("taxFreeShop" in c) return c.taxFreeShop ? `면세판매장 지정 번호 저장 · ${c.taxFreeShop}` : "면세판매장 지정 번호 지움";
+  if ("instantTaxRefund" in c && c.instantTaxRefund && typeof c.instantTaxRefund === "object") {
+    const p = c.instantTaxRefund as { enabled?: boolean; minWon?: string; maxWon?: string; feeBps?: number };
+    const range = p.minWon && p.maxWon ? ` · ${Number(p.minWon).toLocaleString("ko-KR")}~${Number(p.maxWon).toLocaleString("ko-KR")}원` : "";
+    const fee = typeof p.feeBps === "number" ? ` · 수수료 ${p.feeBps} bps` : "";
+    return `즉시 세금 환급 차감 ${p.enabled ? "켬" : "끔"}${range}${fee}`;
+  }
   if (Array.isArray(c.products))
     return `${c.soldOut ? "품절로" : "다시 팔기"} · ${(c.products as string[]).map((sku) => names.get(sku) ?? sku).join(", ")}`;
   return "바꿈";
@@ -85,6 +115,12 @@ export function StoreState({ branch, zone, products, onState, money }: {
   const [notice, setNotice] = useState("");
   const [busy, setBusy] = useState(false);
   const [shop, setShop] = useState({ designation: "", designatedOn: "", refundOperator: "", confirmed: false });
+  const [instantForm, setInstantForm] = useState({
+    enabled: false,
+    minWon: DEFAULT_INSTANT_REFUND_MIN_WON,
+    maxWon: DEFAULT_INSTANT_REFUND_MAX_WON,
+    feeBps: "0",
+  });
   const [number, setNumber] = useState("");
   const [order, setOrder] = useState<FoundOrder>();
   const [orderNote, setOrderNote] = useState("");
@@ -98,6 +134,12 @@ export function StoreState({ branch, zone, products, onState, money }: {
     setResume(next.resumeAt ?? "");
     setShop({ designation: next.taxFreeShop?.designation ?? "", designatedOn: next.taxFreeShop?.designatedOn ?? "",
       refundOperator: next.taxFreeShop?.refundOperator ?? "", confirmed: false });
+    setInstantForm({
+      enabled: Boolean(next.instantTaxRefund?.enabled && next.taxFreeShop),
+      minWon: next.instantTaxRefund?.minWon || DEFAULT_INSTANT_REFUND_MIN_WON,
+      maxWon: next.instantTaxRefund?.maxWon || DEFAULT_INSTANT_REFUND_MAX_WON,
+      feeBps: String(next.instantTaxRefund?.feeBps ?? 0),
+    });
     onState?.(next);
   };
   useEffect(() => {
@@ -125,7 +167,7 @@ export function StoreState({ branch, zone, products, onState, money }: {
   }, [order]);
   async function find(value: string, quiet = false) {
     if (!quiet) { setOrder(undefined); setOrderNote(""); }
-    const reply = await fetch(`${stateUrl(branch)}/order?number=${encodeURIComponent(value)}`, { credentials: "same-origin" });
+    const reply = await apiFetch(`${stateUrl(branch)}/order?number=${encodeURIComponent(value)}`);
     if (reply.ok) { setOrder(await reply.json()); if (!quiet) setCancelKey(fresh()); }
     else if (!quiet) setOrderNote(reply.status === 404 ? "오늘 이 번호의 주문을 찾지 못했습니다. 주문 취소 권한이 없을 때도 이렇게 보입니다." : "주문을 읽지 못했습니다. 다시 시도해 주세요.");
   }
@@ -285,8 +327,105 @@ export function StoreState({ branch, zone, products, onState, money }: {
           onClick={() => ask(`면세판매장 지정 번호 ${shop.designation}을(를) 저장할까요?`, () => send(stateUrl(branch) + "/tax-free", { ...shop }))}>저장</button>{" "}
         {state.taxFreeShop && <button className="secondary" disabled={busy}
           onClick={() => ask("면세판매장 지정 번호를 지울까요? 모든 상품의 환급 대상 표시가 손님 화면에서 함께 꺼집니다.", () => send(stateUrl(branch) + "/tax-free", { designation: "" }))}>지정 번호 지우기</button>}
-        <p className="warning">이 시스템은 국세청에 지정 여부를 묻지 않고, 매장이 적은 번호를 그대로 보입니다. 환급 금액을 계산하거나 돌려주지 않습니다. 결제 금액은 그대로이고, 환급은 매장의 환급 창구에서 합니다.</p>
+        <p className="warning">
+          {state.instantTaxRefund?.enabled && state.taxFreeShop
+            ? "즉시 세금 환급 차감이 켜져 있습니다. 외국인 관광객이 체크아웃에서 자격을 선언하면 적격 품목의 부가세(수수료 제외)를 즉시 차감한 금액으로 결제됩니다."
+            : "이 시스템은 국세청에 지정 여부를 묻지 않고, 매장이 적은 번호를 그대로 보입니다. 환급 금액을 계산하거나 돌려주지 않습니다. 결제 금액은 그대로이고, 환급은 매장의 환급 창구에서 합니다."}
+        </p>
         <p>손님에게 보이는 조건: 부가세가 붙은, 포장해 가져가는 물품만 대상입니다. 한 번 결제에 15,000원 이상 사면 환급 서류를 받을 수 있고, 구입일부터 3개월 안에 출국하며 물품을 가지고 나가야 합니다. 환급액은 환급 창구의 수수료를 뺀 금액입니다. 간이과세자는 지정받을 수 없습니다.</p>
+
+        {(() => {
+          const parsedFee = /^[0-9]{1,4}$/.test(instantForm.feeBps.trim()) ? Number(instantForm.feeBps.trim()) : -1;
+          const draftPolicy = {
+            enabled: instantForm.enabled,
+            minWon: instantForm.minWon.trim(),
+            maxWon: instantForm.maxWon.trim(),
+            feeBps: parsedFee,
+          };
+          const policyError = validateInstantTaxPolicy(draftPolicy, Boolean(state.taxFreeShop));
+          const currentPolicy = state.instantTaxRefund;
+          const unchanged =
+            Boolean(currentPolicy?.enabled) === draftPolicy.enabled &&
+            (currentPolicy?.minWon ?? DEFAULT_INSTANT_REFUND_MIN_WON) === draftPolicy.minWon &&
+            (currentPolicy?.maxWon ?? DEFAULT_INSTANT_REFUND_MAX_WON) === draftPolicy.maxWon &&
+            (currentPolicy?.feeBps ?? 0) === draftPolicy.feeBps;
+          return (
+            <fieldset aria-labelledby="instant-tax-refund-heading" disabled={busy || !state.taxFreeShop}>
+              <legend id="instant-tax-refund-heading">즉시 세금 환급 차감 (Instant Tax-Free Deduction)</legend>
+              {!state.taxFreeShop ? (
+                <p className="note">면세판매장 지정 번호를 먼저 저장해야 즉시 세금 환급 차감을 설정할 수 있습니다.</p>
+              ) : (
+                <>
+                  <p>
+                    현재 상태:{" "}
+                    <strong className={currentPolicy?.enabled ? "badge ok" : "badge"}>
+                      {currentPolicy?.enabled ? "즉시 차감 활성" : "표시 전용 (비활성)"}
+                    </strong>
+                    {currentPolicy?.at && ` · ${when(currentPolicy.at, zone)} · 바꾼 사람 ${who(state, currentPolicy.by)}`}
+                  </p>
+                  <label>
+                    <input
+                      type="checkbox"
+                      checked={instantForm.enabled}
+                      onChange={(e) => setInstantForm({ ...instantForm, enabled: e.target.checked })}
+                    />
+                    즉시 세금 환급 차감 활성화 (공항 환급 대기 없이 세금 제외 금액만 즉시 결제)
+                  </label>
+                  <div className="grid">
+                    <label>
+                      최소 적용 금액 (원)
+                      <input
+                        inputMode="numeric"
+                        pattern="[0-9]*"
+                        value={instantForm.minWon}
+                        onChange={(e) => setInstantForm({ ...instantForm, minWon: e.target.value.replace(/[^0-9]/g, "") })}
+                      />
+                    </label>
+                    <label>
+                      최대 적용 금액 (원)
+                      <input
+                        inputMode="numeric"
+                        pattern="[0-9]*"
+                        value={instantForm.maxWon}
+                        onChange={(e) => setInstantForm({ ...instantForm, maxWon: e.target.value.replace(/[^0-9]/g, "") })}
+                      />
+                    </label>
+                    <label>
+                      환급 수수료 (bps, 0~{MAX_INSTANT_REFUND_FEE_BPS})
+                      <input
+                        inputMode="numeric"
+                        pattern="[0-9]*"
+                        value={instantForm.feeBps}
+                        onChange={(e) => setInstantForm({ ...instantForm, feeBps: e.target.value.replace(/[^0-9]/g, "") })}
+                      />
+                    </label>
+                  </div>
+                  {policyError && <p role="alert" className="problem">{policyError}</p>}
+                  <button
+                    type="button"
+                    disabled={busy || Boolean(policyError) || unchanged}
+                    onClick={() =>
+                      ask(
+                        draftPolicy.enabled
+                          ? `즉시 세금 환급 차감을 켤까요? (${Number(draftPolicy.minWon).toLocaleString("ko-KR")}~${Number(draftPolicy.maxWon).toLocaleString("ko-KR")}원, 수수료 ${draftPolicy.feeBps} bps)`
+                          : "즉시 세금 환급 차감을 끄고 표시 전용으로 전환할까요?",
+                        () =>
+                          send(stateUrl(branch) + "/instant-tax-refund", {
+                            enabled: draftPolicy.enabled,
+                            minWon: draftPolicy.minWon,
+                            maxWon: draftPolicy.maxWon,
+                            feeBps: draftPolicy.feeBps,
+                          })
+                      )
+                    }
+                  >
+                    {unchanged ? "현재 즉시 환급 설정과 같습니다" : "즉시 세금 환급 설정 저장"}
+                  </button>
+                </>
+              )}
+            </fieldset>
+          );
+        })()}
       </section>
 
       <section aria-labelledby="state-log">
