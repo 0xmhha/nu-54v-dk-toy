@@ -32,4 +32,4 @@ migrate:
 test-chainview-testnet:
 	NU54_TESTNET_SMOKE=1 P07_SMOKE_RPC="$(or $(RPC),https://api.test.stablenet.network/)" NU54_SMOKE_SKIP_PINNED="$(SKIP_PINNED)" \
 		P07_SMOKE_PROFILES="$(abspath $(or $(PROFILES),../p06-stablenet-contracts/deployments/consumers/8283-v2/deployment-profiles.json))" \
-		go test ./internal/chainview -run TestTestnetChainviewSmoke -v -count=1
+		go test -tags testnet ./internal/chainview -run TestTestnetChainviewSmoke -v -count=1

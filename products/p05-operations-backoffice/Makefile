@@ -49,4 +49,4 @@ test-settlement-testnet:
 	NU54_TESTNET_SMOKE=1 P05_SMOKE_RPC="$(or $(RPC),https://api.test.stablenet.network/)" \
 		P05_SMOKE_RELAY="$(or $(RELAY),0xa2c9b88db19fae37809041edb8c87275432b04e8)" \
 		P05_SMOKE_TARGETS="$(abspath $(TARGETS))" P05_SMOKE_COMMERCE_PROFILES="$(abspath $(COMMERCE))" \
-		go test ./cmd/opsd -run TestTestnetSettlementTargetsSmoke -v -count=1
+		go test -tags testnet ./cmd/opsd -run TestTestnetSettlementTargetsSmoke -v -count=1
