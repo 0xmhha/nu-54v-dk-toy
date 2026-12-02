@@ -4,12 +4,15 @@
 //
 // Environment:
 //
-//	P07_DATABASE_URL  PostgreSQL URL (required)
-//	P07_RPC           JSON-RPC URL (default the StableNet testnet)
-//	P07_DEPLOYMENT    deployment record with the settlement address and block
-//	                  (default products/p06-stablenet-contracts/deployments/8283.json)
-//	P07_HTTP_ADDR     listen address (default :8080)
-//	P07_POLL          poll period (default 2s)
+//	P07_DATABASE_URL          PostgreSQL URL (required for default v1 receipt indexer)
+//	P07_RPC                   JSON-RPC URL (default the StableNet testnet)
+//	P07_DEPLOYMENT            deployment record with the settlement address and block
+//	                          (default products/p06-stablenet-contracts/deployments/8283.json)
+//	P07_HTTP_ADDR             listen address (default :8080)
+//	P07_POLL                  poll period (default 2s)
+//	P07_CORS_ORIGIN           optional comma-separated allowed CORS origins for /v2/explorer/exchange
+//	P07_EXCHANGE_8283_RPC     StableNet (8283) RPC URL for `indexer charge-exchange`
+//	P07_EXCHANGE_11155111_RPC Sepolia (11155111) RPC URL for `indexer charge-exchange`
 package main
 
 import (

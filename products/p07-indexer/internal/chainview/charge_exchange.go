@@ -8,62 +8,121 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 
 	"github.com/0xmhha/nu-54v-dk-toy/products/p07-indexer/internal/ingest"
+	"github.com/ethereum/go-ethereum/common"
 	"github.com/jackc/pgx/v5"
 )
 
+const (
+	ChainIDStableNet uint64 = 8283
+	ChainIDSepolia   uint64 = 11155111
+)
+
+// ContractsAndTopicsForChain strictly scopes contract addresses and event topics per chain:
+// Sepolia (11155111) only monitors ChargeDeposit & WonRedeem; StableNet (8283) only monitors
+// WonPool & WonReturnVault.
+func ContractsAndTopicsForChain(chainID uint64, all ingest.ChargeContracts) (ingest.ChargeContracts, []common.Address, []common.Hash) {
+	var scoped ingest.ChargeContracts
+	switch chainID {
+	case ChainIDSepolia:
+		scoped.ChargeDeposit = all.ChargeDeposit
+		scoped.WonRedeem = all.WonRedeem
+	case ChainIDStableNet:
+		scoped.WonPool = all.WonPool
+		scoped.WonReturnVault = all.WonReturnVault
+	default:
+		scoped = all
+	}
+
+	var addrs []common.Address
+	var topics []common.Hash
+	if scoped.ChargeDeposit != (common.Address{}) {
+		addrs = append(addrs, scoped.ChargeDeposit)
+		topics = append(topics,
+			ingest.TopicChargeDeposited,
+			ingest.TopicChargeCompleted,
+			ingest.TopicChargeContested,
+			ingest.TopicChargeRefunded,
+			ingest.TopicChargeSpent,
+		)
+	}
+	if scoped.WonRedeem != (common.Address{}) {
+		addrs = append(addrs, scoped.WonRedeem)
+		topics = append(topics, ingest.TopicUsdcRedeemed)
+	}
+	if scoped.WonPool != (common.Address{}) {
+		addrs = append(addrs, scoped.WonPool)
+		topics = append(topics, ingest.TopicWonPaid)
+	}
+	if scoped.WonReturnVault != (common.Address{}) {
+		addrs = append(addrs, scoped.WonReturnVault)
+		topics = append(topics,
+			ingest.TopicRedeemInitiated,
+			ingest.TopicRedeemCompleted,
+			ingest.TopicRedeemRefunded,
+		)
+	}
+	return scoped, addrs, topics
+}
+
 // ExchangeDepositFact is the public/explorer projection of one Sepolia ChargeDeposit + StableNet WonPool record.
 type ExchangeDepositFact struct {
-	ChainRef      string  `json:"chainRef"`
-	ChainID       int64   `json:"chainId"`
-	Contract      string  `json:"contract"`
-	DepositID     string  `json:"depositId"`
-	Payer         string  `json:"payer"`
-	Board         string  `json:"board"`
-	UsdcAmount    string  `json:"usdcAmount"`
-	RemainingUsdc string  `json:"remainingUsdc"`
-	WonAmount     string  `json:"wonAmount"`
-	Rate          string  `json:"rate"`
-	State         string  `json:"state"`
-	ContestUntil  int64   `json:"contestUntil"`
-	WonPaid       bool    `json:"wonPaid"`
-	WonPaidTxHash *string `json:"wonPaidTxHash,omitempty"`
-	WonBlockHash  *string `json:"wonBlockHash,omitempty"`
-	TxHash        string  `json:"txHash"`
-	LogIndex      int32   `json:"logIndex"`
-	BlockHeight   int64   `json:"blockHeight"`
+	ChainRef            string  `json:"chainRef"`
+	ChainID             int64   `json:"chainId"`
+	Contract            string  `json:"contract"`
+	DepositID           string  `json:"depositId"`
+	Payer               string  `json:"payer"`
+	Board               string  `json:"board"`
+	UsdcAmount          string  `json:"usdcAmount"`
+	RemainingUsdc       string  `json:"remainingUsdc"`
+	WonAmount           string  `json:"wonAmount"`
+	Rate                string  `json:"rate"`
+	State               string  `json:"state"`
+	ContestUntil        int64   `json:"contestUntil"`
+	WonPaid             bool    `json:"wonPaid"`
+	WonPaidTxHash       *string `json:"wonPaidTxHash,omitempty"`
+	WonBlockHash        *string `json:"wonBlockHash,omitempty"`
+	TxHash              string  `json:"txHash"`
+	LogIndex            int32   `json:"logIndex"`
+	BlockHeight         int64   `json:"blockHeight"`
+	BlockHeight8283     *int64  `json:"blockHeight8283,omitempty"`
+	BlockHeight11155111 *int64  `json:"blockHeight11155111,omitempty"`
 }
 
 // ExchangeRedeemFact is the public/explorer projection of one StableNet WonReturnVault + Sepolia WonRedeem record.
 type ExchangeRedeemFact struct {
-	ChainRef        string  `json:"chainRef"`
-	ChainID         int64   `json:"chainId"`
-	Contract        string  `json:"contract"`
-	RedeemID        string  `json:"redeemId"`
-	OriginDepositID *string `json:"originDepositId,omitempty"`
-	Board           string  `json:"board"`
-	Beneficiary     string  `json:"beneficiary"`
-	WonAmount       string  `json:"wonAmount"`
-	AssetAmount     string  `json:"assetAmount"`
-	UsdcAmount      string  `json:"usdcAmount"`
-	Rate            string  `json:"rate"`
-	QuoteExpiry     int64   `json:"quoteExpiry"`
-	State           string  `json:"state"`
-	TxHash8283      *string `json:"txHash8283,omitempty"`
-	TxHash11155111  *string `json:"txHash11155111,omitempty"`
-	SourceBlockHash *string `json:"sourceBlockHash,omitempty"`
-	LogIndex        int32   `json:"logIndex"`
-	BlockHeight     int64   `json:"blockHeight"`
+	ChainRef            string  `json:"chainRef"`
+	ChainID             int64   `json:"chainId"`
+	Contract            string  `json:"contract"`
+	RedeemID            string  `json:"redeemId"`
+	OriginDepositID     *string `json:"originDepositId,omitempty"`
+	Board               string  `json:"board"`
+	Beneficiary         string  `json:"beneficiary"`
+	WonAmount           string  `json:"wonAmount"`
+	AssetAmount         string  `json:"assetAmount"`
+	UsdcAmount          string  `json:"usdcAmount"`
+	Rate                string  `json:"rate"`
+	QuoteExpiry         int64   `json:"quoteExpiry"`
+	State               string  `json:"state"`
+	TxHash8283          *string `json:"txHash8283,omitempty"`
+	TxHash11155111      *string `json:"txHash11155111,omitempty"`
+	SourceBlockHash     *string `json:"sourceBlockHash,omitempty"`
+	LogIndex            int32   `json:"logIndex"`
+	BlockHeight         int64   `json:"blockHeight"`
+	BlockHeight8283     *int64  `json:"blockHeight8283,omitempty"`
+	BlockHeight11155111 *int64  `json:"blockHeight11155111,omitempty"`
 }
 
 // ExchangeFilter restricts GET /v2/explorer/exchange queries.
 type ExchangeFilter struct {
-	Board     string
-	Payer     string
-	DepositID string
-	RedeemID  string
-	State     string
+	Board       string
+	Payer       string
+	Beneficiary string
+	DepositID   string
+	RedeemID    string
+	State       string
 }
 
 // ExchangeResponse is the JSON payload returned by GET /v2/explorer/exchange.
@@ -83,6 +142,42 @@ var validExchangeStates = map[string]bool{
 	"redeemed_11155111": true,
 	"completed_8283":    true,
 	"refunded_8283":     true,
+}
+
+// UpsertChainWatermark records the latest finalized block height & hash observed for one chain
+// via migration 023's SECURITY DEFINER RPC.
+func (r *Repository) UpsertChainWatermark(ctx context.Context, chainID uint64, rpcTag string, finalizedHeight int64, finalizedHash string) error {
+	rpcTag = strings.TrimSpace(rpcTag)
+	hashLower := strings.ToLower(strings.TrimSpace(finalizedHash))
+	if chainID == 0 || rpcTag == "" || len(rpcTag) > 64 || finalizedHeight < 0 || !hexKey(hashLower, 64) {
+		return errors.New("invalid chain watermark")
+	}
+	_, err := r.db.Exec(ctx, `SELECT chainview.upsert_chain_watermark($1,$2,$3,$4)`,
+		int64(chainID), rpcTag, finalizedHeight, hashLower)
+	return err
+}
+
+// BootstrapExchangeStream idempotently ensures a dedicated charge-exchange stream, ready generation,
+// and read_target exist (without altering any pre-existing stream) and returns the active generation UUID.
+func (r *Repository) BootstrapExchangeStream(
+	ctx context.Context,
+	streamID, generationID, chainRef, contractRef string,
+	anchorHeight int64,
+	anchorHash string,
+) (string, error) {
+	contractLower := strings.ToLower(strings.TrimSpace(contractRef))
+	hashLower := strings.ToLower(strings.TrimSpace(anchorHash))
+	chainRef = strings.TrimSpace(chainRef)
+	if !uuidPattern.MatchString(streamID) || !uuidPattern.MatchString(generationID) ||
+		chainRef == "" || !hexKey(contractLower, 40) || anchorHeight < 0 || !hexKey(hashLower, 64) {
+		return "", errors.New("invalid exchange stream bootstrap parameters")
+	}
+	var activeGen string
+	err := r.db.QueryRow(ctx,
+		`SELECT chainview.bootstrap_exchange_stream($1::uuid,$2::uuid,$3,$4,$5,$6)::text`,
+		streamID, generationID, chainRef, contractLower, anchorHeight, hashLower,
+	).Scan(&activeGen)
+	return activeGen, err
 }
 
 // IngestExchangeEvents applies decoded ChargeDeposit, WonPool, WonReturnVault, and WonRedeem events
@@ -130,58 +225,132 @@ func applyExchangeEventTx(ctx context.Context, tx pgx.Tx, generationID string, u
 	case ingest.KindChargeDeposited:
 		_, err = tx.Exec(ctx, `INSERT INTO chainview.exchange_deposit_fact(
 			generation_id, deposit_id, chain_id, contract_ref, payer_addr, board_addr,
-			usdc_amount, remaining_usdc, won_amount, rate, state, contest_until, tx_hash, log_index, block_height)
-			VALUES($1,$2,$3,$4,$5,$6,$7::numeric,$7::numeric,$8::numeric,$9::numeric,'open',0,$10,$11,$12)
+			usdc_amount, remaining_usdc, won_amount, rate, state, contest_until,
+			won_paid, won_paid_tx_hash, block_height_8283,
+			tx_hash, log_index, block_height, block_height_11155111)
+			SELECT
+				$1, $2, $3::bigint, $4, $5, $6,
+				$7::numeric, $7::numeric, $8::numeric, $9::numeric, 'open', 0,
+				(wp.tx_hash IS NOT NULL), wp.tx_hash, wp.block_height,
+				$10, $11, $12::bigint, CASE WHEN $3::bigint = 11155111::bigint THEN $12::bigint ELSE NULL::bigint END
+			FROM (SELECT 1) AS _
+			LEFT JOIN LATERAL (
+				SELECT l.tx_hash, l.block_height
+				FROM chainview.exchange_event_log l
+				WHERE l.event_kind = 'won_paid' AND l.subject_id = $2
+				ORDER BY l.block_height DESC, l.log_index DESC
+				LIMIT 1
+			) wp ON true
 			ON CONFLICT (generation_id, deposit_id) DO NOTHING`,
 			generationID, ev.DepositID, int64(ev.ChainID), ev.Contract, ev.Payer, ev.Board,
 			ev.UsdcAmount, ev.WonAmount, ev.Rate, ev.TxHash, ev.LogIndex, ev.BlockHeight)
 		return err
 
 	case ingest.KindWonPaid:
-		_, err = tx.Exec(ctx, `UPDATE chainview.exchange_deposit_fact
+		res, err := tx.Exec(ctx, `UPDATE chainview.exchange_deposit_fact
 			SET won_paid = true,
 			    won_paid_tx_hash = $3,
+			    block_height_8283 = CASE WHEN $4::bigint = 8283::bigint THEN GREATEST(COALESCE(block_height_8283, 0::bigint), $5::bigint) ELSE block_height_8283 END,
 			    updated_at = statement_timestamp()
 			WHERE generation_id = $1 AND deposit_id = $2`,
-			generationID, ev.DepositID, ev.TxHash)
+			generationID, ev.DepositID, ev.TxHash, int64(ev.ChainID), ev.BlockHeight)
+		if err != nil || res.RowsAffected() > 0 {
+			return err
+		}
+		_, err = tx.Exec(ctx, `UPDATE chainview.exchange_deposit_fact d
+			SET won_paid = true,
+			    won_paid_tx_hash = $2,
+			    block_height_8283 = CASE WHEN $3::bigint = 8283::bigint THEN GREATEST(COALESCE(d.block_height_8283, 0::bigint), $4::bigint) ELSE d.block_height_8283 END,
+			    updated_at = statement_timestamp()
+			WHERE d.deposit_id = $1
+			  AND EXISTS (SELECT 1 FROM chainview.read_target t WHERE t.generation_id = d.generation_id)`,
+			ev.DepositID, ev.TxHash, int64(ev.ChainID), ev.BlockHeight)
 		return err
 
 	case ingest.KindChargeCompleted:
-		// Contest window is 7 days (604800 seconds) from completion block; exact timestamp may be refined by caller.
-		_, err = tx.Exec(ctx, `UPDATE chainview.exchange_deposit_fact
+		res, err := tx.Exec(ctx, `UPDATE chainview.exchange_deposit_fact
 			SET state = CASE WHEN state = 'spent' THEN 'spent' ELSE 'completed' END,
 			    won_block_hash = COALESCE(NULLIF($3, ''), won_block_hash),
+			    block_height_11155111 = CASE WHEN $4::bigint = 11155111::bigint THEN GREATEST(COALESCE(block_height_11155111, 0::bigint), $5::bigint) ELSE block_height_11155111 END,
 			    updated_at = statement_timestamp()
 			WHERE generation_id = $1 AND deposit_id = $2`,
-			generationID, ev.DepositID, ev.WonBlockHash)
+			generationID, ev.DepositID, ev.WonBlockHash, int64(ev.ChainID), ev.BlockHeight)
+		if err != nil || res.RowsAffected() > 0 {
+			return err
+		}
+		_, err = tx.Exec(ctx, `UPDATE chainview.exchange_deposit_fact d
+			SET state = CASE WHEN d.state = 'spent' THEN 'spent' ELSE 'completed' END,
+			    won_block_hash = COALESCE(NULLIF($2, ''), d.won_block_hash),
+			    block_height_11155111 = CASE WHEN $3::bigint = 11155111::bigint THEN GREATEST(COALESCE(d.block_height_11155111, 0::bigint), $4::bigint) ELSE d.block_height_11155111 END,
+			    updated_at = statement_timestamp()
+			WHERE d.deposit_id = $1
+			  AND EXISTS (SELECT 1 FROM chainview.read_target t WHERE t.generation_id = d.generation_id)`,
+			ev.DepositID, ev.WonBlockHash, int64(ev.ChainID), ev.BlockHeight)
 		return err
 
 	case ingest.KindChargeContested:
-		_, err = tx.Exec(ctx, `UPDATE chainview.exchange_deposit_fact
+		res, err := tx.Exec(ctx, `UPDATE chainview.exchange_deposit_fact
 			SET state = 'contested',
 			    contest_until = $3,
+			    block_height_11155111 = CASE WHEN $4::bigint = 11155111::bigint THEN GREATEST(COALESCE(block_height_11155111, 0::bigint), $5::bigint) ELSE block_height_11155111 END,
 			    updated_at = statement_timestamp()
 			WHERE generation_id = $1 AND deposit_id = $2`,
-			generationID, ev.DepositID, ev.AnswerBy)
+			generationID, ev.DepositID, ev.AnswerBy, int64(ev.ChainID), ev.BlockHeight)
+		if err != nil || res.RowsAffected() > 0 {
+			return err
+		}
+		_, err = tx.Exec(ctx, `UPDATE chainview.exchange_deposit_fact d
+			SET state = 'contested',
+			    contest_until = $2,
+			    block_height_11155111 = CASE WHEN $3::bigint = 11155111::bigint THEN GREATEST(COALESCE(d.block_height_11155111, 0::bigint), $4::bigint) ELSE d.block_height_11155111 END,
+			    updated_at = statement_timestamp()
+			WHERE d.deposit_id = $1
+			  AND EXISTS (SELECT 1 FROM chainview.read_target t WHERE t.generation_id = d.generation_id)`,
+			ev.DepositID, ev.AnswerBy, int64(ev.ChainID), ev.BlockHeight)
 		return err
 
 	case ingest.KindChargeRefunded:
-		_, err = tx.Exec(ctx, `UPDATE chainview.exchange_deposit_fact
+		res, err := tx.Exec(ctx, `UPDATE chainview.exchange_deposit_fact
 			SET state = 'refunded',
 			    remaining_usdc = 0,
 			    won_block_hash = COALESCE(NULLIF($3, ''), won_block_hash),
+			    block_height_11155111 = CASE WHEN $4::bigint = 11155111::bigint THEN GREATEST(COALESCE(block_height_11155111, 0::bigint), $5::bigint) ELSE block_height_11155111 END,
 			    updated_at = statement_timestamp()
 			WHERE generation_id = $1 AND deposit_id = $2`,
-			generationID, ev.DepositID, ev.WonBlockHash)
+			generationID, ev.DepositID, ev.WonBlockHash, int64(ev.ChainID), ev.BlockHeight)
+		if err != nil || res.RowsAffected() > 0 {
+			return err
+		}
+		_, err = tx.Exec(ctx, `UPDATE chainview.exchange_deposit_fact d
+			SET state = 'refunded',
+			    remaining_usdc = 0,
+			    won_block_hash = COALESCE(NULLIF($2, ''), d.won_block_hash),
+			    block_height_11155111 = CASE WHEN $3::bigint = 11155111::bigint THEN GREATEST(COALESCE(d.block_height_11155111, 0::bigint), $4::bigint) ELSE d.block_height_11155111 END,
+			    updated_at = statement_timestamp()
+			WHERE d.deposit_id = $1
+			  AND EXISTS (SELECT 1 FROM chainview.read_target t WHERE t.generation_id = d.generation_id)`,
+			ev.DepositID, ev.WonBlockHash, int64(ev.ChainID), ev.BlockHeight)
 		return err
 
 	case ingest.KindChargeSpent:
-		_, err = tx.Exec(ctx, `UPDATE chainview.exchange_deposit_fact
+		res, err := tx.Exec(ctx, `UPDATE chainview.exchange_deposit_fact
 			SET remaining_usdc = GREATEST(remaining_usdc - $3::numeric, 0),
 			    state = CASE WHEN remaining_usdc - $3::numeric <= 0 THEN 'spent' ELSE state END,
+			    block_height_11155111 = CASE WHEN $4::bigint = 11155111::bigint THEN GREATEST(COALESCE(block_height_11155111, 0::bigint), $5::bigint) ELSE block_height_11155111 END,
 			    updated_at = statement_timestamp()
 			WHERE generation_id = $1 AND deposit_id = $2`,
-			generationID, ev.DepositID, ev.UsdcAmount)
+			generationID, ev.DepositID, ev.UsdcAmount, int64(ev.ChainID), ev.BlockHeight)
+		if err != nil || res.RowsAffected() > 0 {
+			return err
+		}
+		_, err = tx.Exec(ctx, `UPDATE chainview.exchange_deposit_fact d
+			SET remaining_usdc = GREATEST(d.remaining_usdc - $2::numeric, 0),
+			    state = CASE WHEN d.remaining_usdc - $2::numeric <= 0 THEN 'spent' ELSE d.state END,
+			    block_height_11155111 = CASE WHEN $3::bigint = 11155111::bigint THEN GREATEST(COALESCE(d.block_height_11155111, 0::bigint), $4::bigint) ELSE d.block_height_11155111 END,
+			    updated_at = statement_timestamp()
+			WHERE d.deposit_id = $1
+			  AND EXISTS (SELECT 1 FROM chainview.read_target t WHERE t.generation_id = d.generation_id)`,
+			ev.DepositID, ev.UsdcAmount, int64(ev.ChainID), ev.BlockHeight)
 		return err
 
 	case ingest.KindRedeemInitiated:
@@ -189,12 +358,29 @@ func applyExchangeEventTx(ctx context.Context, tx pgx.Tx, generationID string, u
 		if err != nil {
 			return err
 		}
+		// If an active redeem row already exists (e.g. out-of-order UsdcRedeemed on another generation), enrich it cleanly.
+		res, err := tx.Exec(ctx, `UPDATE chainview.exchange_redeem_fact r
+			SET origin_deposit_id = COALESCE(NULLIF($2, ''), r.origin_deposit_id),
+			    board_addr = $3,
+			    asset_amount = $4::numeric,
+			    rate = $5::numeric,
+			    tx_hash_8283 = $6,
+			    quote_expiry = GREATEST(r.quote_expiry, $7::bigint),
+			    block_height_8283 = CASE WHEN $8::bigint = 8283::bigint THEN GREATEST(COALESCE(r.block_height_8283, 0::bigint), $9::bigint) ELSE r.block_height_8283 END,
+			    updated_at = statement_timestamp()
+			WHERE r.redeem_id = $1
+			  AND (r.generation_id = $10::uuid OR EXISTS (SELECT 1 FROM chainview.read_target t WHERE t.generation_id = r.generation_id))`,
+			ev.RedeemID, ev.OriginDepositID, ev.Board, assetAmount, ev.Rate, ev.TxHash,
+			ev.QuoteExpiry, int64(ev.ChainID), ev.BlockHeight, generationID)
+		if err != nil || res.RowsAffected() > 0 {
+			return err
+		}
 		_, err = tx.Exec(ctx, `INSERT INTO chainview.exchange_redeem_fact(
 			generation_id, redeem_id, chain_id, contract_ref, origin_deposit_id,
 			board_addr, beneficiary_addr, won_amount, asset_amount, usdc_amount, rate,
-			quote_expiry, state, tx_hash, log_index, tx_hash_8283, block_height)
-			VALUES($1,$2,$3,$4,NULLIF($5,''),$6,$7,$8::numeric,$9::numeric,$10::numeric,$11::numeric,$12,
-				'initiated_8283',$13,$14,$13,$15)
+			quote_expiry, state, tx_hash, log_index, tx_hash_8283, block_height, block_height_8283)
+			VALUES($1,$2,$3::bigint,$4,NULLIF($5,''),$6,$7,$8::numeric,$9::numeric,$10::numeric,$11::numeric,$12::bigint,
+				'initiated_8283',$13,$14,$13,$15::bigint,CASE WHEN $3::bigint = 8283::bigint THEN $15::bigint ELSE NULL::bigint END)
 			ON CONFLICT (generation_id, redeem_id) DO UPDATE SET
 				origin_deposit_id = COALESCE(EXCLUDED.origin_deposit_id, chainview.exchange_redeem_fact.origin_deposit_id),
 				board_addr = EXCLUDED.board_addr,
@@ -202,6 +388,7 @@ func applyExchangeEventTx(ctx context.Context, tx pgx.Tx, generationID string, u
 				rate = EXCLUDED.rate,
 				tx_hash_8283 = EXCLUDED.tx_hash_8283,
 				quote_expiry = GREATEST(chainview.exchange_redeem_fact.quote_expiry, EXCLUDED.quote_expiry),
+				block_height_8283 = COALESCE(EXCLUDED.block_height_8283, chainview.exchange_redeem_fact.block_height_8283),
 				updated_at = statement_timestamp()`,
 			generationID, ev.RedeemID, int64(ev.ChainID), ev.Contract, ev.OriginDepositID,
 			ev.Board, ev.Beneficiary, ev.WonAmount, assetAmount, ev.UsdcAmount, ev.Rate,
@@ -213,41 +400,80 @@ func applyExchangeEventTx(ctx context.Context, tx pgx.Tx, generationID string, u
 		if err != nil {
 			return err
 		}
+		// Enrich existing redeem row across chains/generations first without duplicating.
+		res, err := tx.Exec(ctx, `UPDATE chainview.exchange_redeem_fact r
+			SET state = CASE WHEN r.state = 'completed_8283' THEN 'completed_8283' ELSE 'redeemed_11155111' END,
+			    tx_hash_11155111 = $2,
+			    source_block_hash = $3,
+			    origin_deposit_id = COALESCE(NULLIF($4, ''), r.origin_deposit_id),
+			    block_height_11155111 = CASE WHEN $5::bigint = 11155111::bigint THEN GREATEST(COALESCE(r.block_height_11155111, 0::bigint), $6::bigint) ELSE r.block_height_11155111 END,
+			    updated_at = statement_timestamp()
+			WHERE r.redeem_id = $1
+			  AND (r.generation_id = $7::uuid OR EXISTS (SELECT 1 FROM chainview.read_target t WHERE t.generation_id = r.generation_id))`,
+			ev.RedeemID, ev.TxHash, ev.SourceBlockHash, ev.OriginDepositID, int64(ev.ChainID), ev.BlockHeight, generationID)
+		if err != nil || res.RowsAffected() > 0 {
+			return err
+		}
 		_, err = tx.Exec(ctx, `INSERT INTO chainview.exchange_redeem_fact(
 			generation_id, redeem_id, chain_id, contract_ref, origin_deposit_id,
 			board_addr, beneficiary_addr, won_amount, asset_amount, usdc_amount, rate,
-			quote_expiry, state, tx_hash, log_index, tx_hash_11155111, source_block_hash, block_height)
-			VALUES($1,$2,$3,$4,NULLIF($5,''),
+			quote_expiry, state, tx_hash, log_index, tx_hash_11155111, source_block_hash, block_height, block_height_11155111)
+			VALUES($1,$2,$3::bigint,$4,NULLIF($5,''),
 				COALESCE((SELECT board_addr FROM chainview.exchange_redeem_fact WHERE redeem_id=$2 LIMIT 1), '0x0000000000000000000000000000000000000000'),
 				$6,$7::numeric,$8::numeric,$9::numeric,
 				COALESCE((SELECT rate FROM chainview.exchange_redeem_fact WHERE redeem_id=$2 LIMIT 1), GREATEST(1, trunc(($7::numeric * 1000000) / $9::numeric))),
-				0,'redeemed_11155111',$10,$11,$10,$12,$13)
+				0,'redeemed_11155111',$10,$11,$10,$12,$13::bigint,CASE WHEN $3::bigint = 11155111::bigint THEN $13::bigint ELSE NULL::bigint END)
 			ON CONFLICT (generation_id, redeem_id) DO UPDATE SET
 				state = CASE WHEN chainview.exchange_redeem_fact.state = 'completed_8283' THEN 'completed_8283' ELSE 'redeemed_11155111' END,
 				tx_hash_11155111 = EXCLUDED.tx_hash_11155111,
 				source_block_hash = EXCLUDED.source_block_hash,
 				origin_deposit_id = COALESCE(EXCLUDED.origin_deposit_id, chainview.exchange_redeem_fact.origin_deposit_id),
+				block_height_11155111 = COALESCE(EXCLUDED.block_height_11155111, chainview.exchange_redeem_fact.block_height_11155111),
 				updated_at = statement_timestamp()`,
 			generationID, ev.RedeemID, int64(ev.ChainID), ev.Contract, ev.OriginDepositID,
 			ev.Beneficiary, ev.WonAmount, assetAmount, ev.UsdcAmount, ev.TxHash, ev.LogIndex, ev.SourceBlockHash, ev.BlockHeight)
 		return err
 
 	case ingest.KindRedeemCompleted:
-		_, err = tx.Exec(ctx, `UPDATE chainview.exchange_redeem_fact
+		res, err := tx.Exec(ctx, `UPDATE chainview.exchange_redeem_fact
 			SET state = 'completed_8283',
 			    asset_amount = $3::numeric,
+			    block_height_8283 = CASE WHEN $4::bigint = 8283::bigint THEN GREATEST(COALESCE(block_height_8283, 0::bigint), $5::bigint) ELSE block_height_8283 END,
 			    updated_at = statement_timestamp()
 			WHERE generation_id = $1 AND redeem_id = $2`,
-			generationID, ev.RedeemID, ev.AssetAmount)
+			generationID, ev.RedeemID, ev.AssetAmount, int64(ev.ChainID), ev.BlockHeight)
+		if err != nil || res.RowsAffected() > 0 {
+			return err
+		}
+		_, err = tx.Exec(ctx, `UPDATE chainview.exchange_redeem_fact r
+			SET state = 'completed_8283',
+			    asset_amount = $2::numeric,
+			    block_height_8283 = CASE WHEN $3::bigint = 8283::bigint THEN GREATEST(COALESCE(r.block_height_8283, 0::bigint), $4::bigint) ELSE r.block_height_8283 END,
+			    updated_at = statement_timestamp()
+			WHERE r.redeem_id = $1
+			  AND EXISTS (SELECT 1 FROM chainview.read_target t WHERE t.generation_id = r.generation_id)`,
+			ev.RedeemID, ev.AssetAmount, int64(ev.ChainID), ev.BlockHeight)
 		return err
 
 	case ingest.KindRedeemRefunded:
-		_, err = tx.Exec(ctx, `UPDATE chainview.exchange_redeem_fact
+		res, err := tx.Exec(ctx, `UPDATE chainview.exchange_redeem_fact
 			SET state = 'refunded_8283',
 			    asset_amount = $3::numeric,
+			    block_height_8283 = CASE WHEN $4::bigint = 8283::bigint THEN GREATEST(COALESCE(block_height_8283, 0::bigint), $5::bigint) ELSE block_height_8283 END,
 			    updated_at = statement_timestamp()
 			WHERE generation_id = $1 AND redeem_id = $2`,
-			generationID, ev.RedeemID, ev.AssetAmount)
+			generationID, ev.RedeemID, ev.AssetAmount, int64(ev.ChainID), ev.BlockHeight)
+		if err != nil || res.RowsAffected() > 0 {
+			return err
+		}
+		_, err = tx.Exec(ctx, `UPDATE chainview.exchange_redeem_fact r
+			SET state = 'refunded_8283',
+			    asset_amount = $2::numeric,
+			    block_height_8283 = CASE WHEN $3::bigint = 8283::bigint THEN GREATEST(COALESCE(r.block_height_8283, 0::bigint), $4::bigint) ELSE r.block_height_8283 END,
+			    updated_at = statement_timestamp()
+			WHERE r.redeem_id = $1
+			  AND EXISTS (SELECT 1 FROM chainview.read_target t WHERE t.generation_id = r.generation_id)`,
+			ev.RedeemID, ev.AssetAmount, int64(ev.ChainID), ev.BlockHeight)
 		return err
 
 	default:
@@ -263,13 +489,22 @@ func scaleWonAmount(wonAmount string, unitScale *big.Int) (string, error) {
 	return new(big.Int).Mul(v, unitScale).String(), nil
 }
 
+type pendingWonPaidInfo struct {
+	txHash      string
+	blockHeight int64
+}
+
 // ExchangeProjector is a deterministic in-memory projection implementing ExchangeQueryStore,
-// mirroring the exact state-machine semantics of chainview.exchange_deposit_fact and exchange_redeem_fact.
+// mirroring the exact dual-chain state-machine and per-chain watermark finality semantics of
+// chainview.exchange_deposit_fact, exchange_redeem_fact, and chainview.chain_watermark.
 type ExchangeProjector struct {
-	unitScale *big.Int
-	seen      map[string]bool
-	deposits  map[string]*ExchangeDepositFact
-	redeems   map[string]*ExchangeRedeemFact
+	mu             sync.RWMutex
+	unitScale      *big.Int
+	seen           map[string]bool
+	deposits       map[string]*ExchangeDepositFact
+	redeems        map[string]*ExchangeRedeemFact
+	pendingWonPaid map[string]pendingWonPaidInfo
+	watermarks     map[uint64]int64
 }
 
 func NewExchangeProjector(unitScale *big.Int) *ExchangeProjector {
@@ -277,16 +512,41 @@ func NewExchangeProjector(unitScale *big.Int) *ExchangeProjector {
 		unitScale = big.NewInt(1)
 	}
 	return &ExchangeProjector{
-		unitScale: new(big.Int).Set(unitScale),
-		seen:      make(map[string]bool),
-		deposits:  make(map[string]*ExchangeDepositFact),
-		redeems:   make(map[string]*ExchangeRedeemFact),
+		unitScale:      new(big.Int).Set(unitScale),
+		seen:           make(map[string]bool),
+		deposits:       make(map[string]*ExchangeDepositFact),
+		redeems:        make(map[string]*ExchangeRedeemFact),
+		pendingWonPaid: make(map[string]pendingWonPaidInfo),
+		watermarks:     make(map[uint64]int64),
 	}
+}
+
+// SetWatermark sets the finalized height watermark for a chain (monotonic non-decreasing).
+// When watermarks are configured, QueryExchange surfaces facts only when finalized on their chain(s).
+func (p *ExchangeProjector) SetWatermark(chainID uint64, finalizedHeight int64) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if prev, ok := p.watermarks[chainID]; ok && finalizedHeight < prev {
+		return
+	}
+	p.watermarks[chainID] = finalizedHeight
+}
+
+func int64Ptr(v int64) *int64 { return &v }
+
+func maxHeightPtr(cur *int64, next int64) *int64 {
+	if cur != nil && *cur > next {
+		return int64Ptr(*cur)
+	}
+	return int64Ptr(next)
 }
 
 // Apply ingests one decoded event idempotently by (chainId, contract, txHash, logIndex).
 // Returns true if the event was newly applied, false if it was a duplicate.
 func (p *ExchangeProjector) Apply(ev ingest.ChargeExchangeEvent) (bool, error) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+
 	key := fmt.Sprintf("%d|%s|%s|%d", ev.ChainID, ev.Contract, ev.TxHash, ev.LogIndex)
 	if p.seen[key] {
 		return false, nil
@@ -297,7 +557,7 @@ func (p *ExchangeProjector) Apply(ev ingest.ChargeExchangeEvent) (bool, error) {
 	switch ev.Kind {
 	case ingest.KindChargeDeposited:
 		if _, exists := p.deposits[ev.DepositID]; !exists {
-			p.deposits[ev.DepositID] = &ExchangeDepositFact{
+			fact := &ExchangeDepositFact{
 				ChainRef:      chainRef,
 				ChainID:       int64(ev.ChainID),
 				Contract:      ev.Contract,
@@ -313,12 +573,30 @@ func (p *ExchangeProjector) Apply(ev ingest.ChargeExchangeEvent) (bool, error) {
 				LogIndex:      ev.LogIndex,
 				BlockHeight:   ev.BlockHeight,
 			}
+			if ev.ChainID == ChainIDSepolia {
+				fact.BlockHeight11155111 = int64Ptr(ev.BlockHeight)
+			} else if ev.ChainID == ChainIDStableNet {
+				fact.BlockHeight8283 = int64Ptr(ev.BlockHeight)
+			}
+			if pending, ok := p.pendingWonPaid[ev.DepositID]; ok {
+				fact.WonPaid = true
+				txh := pending.txHash
+				fact.WonPaidTxHash = &txh
+				fact.BlockHeight8283 = int64Ptr(pending.blockHeight)
+				delete(p.pendingWonPaid, ev.DepositID)
+			}
+			p.deposits[ev.DepositID] = fact
 		}
 	case ingest.KindWonPaid:
 		if d, ok := p.deposits[ev.DepositID]; ok {
 			d.WonPaid = true
 			txh := ev.TxHash
 			d.WonPaidTxHash = &txh
+			if ev.ChainID == ChainIDStableNet {
+				d.BlockHeight8283 = maxHeightPtr(d.BlockHeight8283, ev.BlockHeight)
+			}
+		} else {
+			p.pendingWonPaid[ev.DepositID] = pendingWonPaidInfo{txHash: ev.TxHash, blockHeight: ev.BlockHeight}
 		}
 	case ingest.KindChargeCompleted:
 		if d, ok := p.deposits[ev.DepositID]; ok {
@@ -329,11 +607,17 @@ func (p *ExchangeProjector) Apply(ev ingest.ChargeExchangeEvent) (bool, error) {
 				wbh := ev.WonBlockHash
 				d.WonBlockHash = &wbh
 			}
+			if ev.ChainID == ChainIDSepolia {
+				d.BlockHeight11155111 = maxHeightPtr(d.BlockHeight11155111, ev.BlockHeight)
+			}
 		}
 	case ingest.KindChargeContested:
 		if d, ok := p.deposits[ev.DepositID]; ok {
 			d.State = "contested"
 			d.ContestUntil = ev.AnswerBy
+			if ev.ChainID == ChainIDSepolia {
+				d.BlockHeight11155111 = maxHeightPtr(d.BlockHeight11155111, ev.BlockHeight)
+			}
 		}
 	case ingest.KindChargeRefunded:
 		if d, ok := p.deposits[ev.DepositID]; ok {
@@ -342,6 +626,9 @@ func (p *ExchangeProjector) Apply(ev ingest.ChargeExchangeEvent) (bool, error) {
 			if ev.WonBlockHash != "" {
 				wbh := ev.WonBlockHash
 				d.WonBlockHash = &wbh
+			}
+			if ev.ChainID == ChainIDSepolia {
+				d.BlockHeight11155111 = maxHeightPtr(d.BlockHeight11155111, ev.BlockHeight)
 			}
 		}
 	case ingest.KindChargeSpent:
@@ -355,6 +642,9 @@ func (p *ExchangeProjector) Apply(ev ingest.ChargeExchangeEvent) (bool, error) {
 					d.State = "spent"
 				}
 				d.RemainingUsdc = rem.String()
+			}
+			if ev.ChainID == ChainIDSepolia {
+				d.BlockHeight11155111 = maxHeightPtr(d.BlockHeight11155111, ev.BlockHeight)
 			}
 		}
 	case ingest.KindRedeemInitiated:
@@ -377,8 +667,11 @@ func (p *ExchangeProjector) Apply(ev ingest.ChargeExchangeEvent) (bool, error) {
 			if existing.OriginDepositID == nil && origin != nil {
 				existing.OriginDepositID = origin
 			}
+			if ev.ChainID == ChainIDStableNet {
+				existing.BlockHeight8283 = maxHeightPtr(existing.BlockHeight8283, ev.BlockHeight)
+			}
 		} else {
-			p.redeems[ev.RedeemID] = &ExchangeRedeemFact{
+			fact := &ExchangeRedeemFact{
 				ChainRef:        chainRef,
 				ChainID:         int64(ev.ChainID),
 				Contract:        ev.Contract,
@@ -396,6 +689,10 @@ func (p *ExchangeProjector) Apply(ev ingest.ChargeExchangeEvent) (bool, error) {
 				LogIndex:        ev.LogIndex,
 				BlockHeight:     ev.BlockHeight,
 			}
+			if ev.ChainID == ChainIDStableNet {
+				fact.BlockHeight8283 = int64Ptr(ev.BlockHeight)
+			}
+			p.redeems[ev.RedeemID] = fact
 		}
 	case ingest.KindUsdcRedeemed:
 		txh := ev.TxHash
@@ -414,12 +711,15 @@ func (p *ExchangeProjector) Apply(ev ingest.ChargeExchangeEvent) (bool, error) {
 			if r.OriginDepositID == nil && origin != nil {
 				r.OriginDepositID = origin
 			}
+			if ev.ChainID == ChainIDSepolia {
+				r.BlockHeight11155111 = maxHeightPtr(r.BlockHeight11155111, ev.BlockHeight)
+			}
 		} else {
 			assetAmt, err := scaleWonAmount(ev.WonAmount, p.unitScale)
 			if err != nil {
 				return false, err
 			}
-			p.redeems[ev.RedeemID] = &ExchangeRedeemFact{
+			fact := &ExchangeRedeemFact{
 				ChainRef:        chainRef,
 				ChainID:         int64(ev.ChainID),
 				Contract:        ev.Contract,
@@ -435,16 +735,26 @@ func (p *ExchangeProjector) Apply(ev ingest.ChargeExchangeEvent) (bool, error) {
 				LogIndex:        ev.LogIndex,
 				BlockHeight:     ev.BlockHeight,
 			}
+			if ev.ChainID == ChainIDSepolia {
+				fact.BlockHeight11155111 = int64Ptr(ev.BlockHeight)
+			}
+			p.redeems[ev.RedeemID] = fact
 		}
 	case ingest.KindRedeemCompleted:
 		if r, ok := p.redeems[ev.RedeemID]; ok {
 			r.State = "completed_8283"
 			r.AssetAmount = ev.AssetAmount
+			if ev.ChainID == ChainIDStableNet {
+				r.BlockHeight8283 = maxHeightPtr(r.BlockHeight8283, ev.BlockHeight)
+			}
 		}
 	case ingest.KindRedeemRefunded:
 		if r, ok := p.redeems[ev.RedeemID]; ok {
 			r.State = "refunded_8283"
 			r.AssetAmount = ev.AssetAmount
+			if ev.ChainID == ChainIDStableNet {
+				r.BlockHeight8283 = maxHeightPtr(r.BlockHeight8283, ev.BlockHeight)
+			}
 		}
 	default:
 		return false, fmt.Errorf("unsupported exchange event kind: %s", ev.Kind)
@@ -452,24 +762,77 @@ func (p *ExchangeProjector) Apply(ev ingest.ChargeExchangeEvent) (bool, error) {
 	return true, nil
 }
 
+func (p *ExchangeProjector) depositFinalized(d *ExchangeDepositFact) (ExchangeDepositFact, bool) {
+	cp := *d
+	if len(p.watermarks) == 0 {
+		return cp, true
+	}
+	wm, hasPrimary := p.watermarks[uint64(d.ChainID)]
+	if !hasPrimary || d.BlockHeight > wm {
+		return ExchangeDepositFact{}, false
+	}
+	if d.BlockHeight11155111 != nil {
+		if wSep, ok := p.watermarks[ChainIDSepolia]; ok && *d.BlockHeight11155111 > wSep {
+			return ExchangeDepositFact{}, false
+		}
+	}
+	if d.BlockHeight8283 != nil {
+		if wStb, ok := p.watermarks[ChainIDStableNet]; !ok || *d.BlockHeight8283 > wStb {
+			cp.WonPaid = false
+			cp.WonPaidTxHash = nil
+		}
+	}
+	return cp, true
+}
+
+func (p *ExchangeProjector) redeemFinalized(r *ExchangeRedeemFact) bool {
+	if len(p.watermarks) == 0 {
+		return true
+	}
+	wm, hasPrimary := p.watermarks[uint64(r.ChainID)]
+	if !hasPrimary || r.BlockHeight > wm {
+		return false
+	}
+	if r.BlockHeight8283 != nil {
+		wStb, ok := p.watermarks[ChainIDStableNet]
+		if !ok || *r.BlockHeight8283 > wStb {
+			return false
+		}
+	}
+	if r.BlockHeight11155111 != nil {
+		wSep, ok := p.watermarks[ChainIDSepolia]
+		if !ok || *r.BlockHeight11155111 > wSep {
+			return false
+		}
+	}
+	return true
+}
+
 // QueryExchange filters projected deposits and redeems matching ExchangeFilter.
 func (p *ExchangeProjector) QueryExchange(_ context.Context, f ExchangeFilter) (ExchangeResponse, error) {
+	p.mu.RLock()
+	defer p.mu.RUnlock()
+
 	deposits := make([]ExchangeDepositFact, 0)
-	if f.RedeemID == "" {
+	if f.RedeemID == "" && (f.Beneficiary == "" || f.Payer != "") {
 		for _, d := range p.deposits {
-			if f.Board != "" && !strings.EqualFold(d.Board, f.Board) {
+			fact, visible := p.depositFinalized(d)
+			if !visible {
 				continue
 			}
-			if f.Payer != "" && !strings.EqualFold(d.Payer, f.Payer) {
+			if f.Board != "" && !strings.EqualFold(fact.Board, f.Board) {
 				continue
 			}
-			if f.DepositID != "" && !strings.EqualFold(d.DepositID, f.DepositID) {
+			if f.Payer != "" && !strings.EqualFold(fact.Payer, f.Payer) {
 				continue
 			}
-			if f.State != "" && d.State != f.State {
+			if f.DepositID != "" && !strings.EqualFold(fact.DepositID, f.DepositID) {
 				continue
 			}
-			deposits = append(deposits, *d)
+			if f.State != "" && fact.State != f.State {
+				continue
+			}
+			deposits = append(deposits, fact)
 		}
 	}
 	slices.SortFunc(deposits, func(a, b ExchangeDepositFact) int {
@@ -483,23 +846,28 @@ func (p *ExchangeProjector) QueryExchange(_ context.Context, f ExchangeFilter) (
 	})
 
 	redeems := make([]ExchangeRedeemFact, 0)
-	for _, r := range p.redeems {
-		if f.Board != "" && !strings.EqualFold(r.Board, f.Board) {
-			continue
+	if f.Payer == "" || f.Beneficiary != "" || f.RedeemID != "" {
+		for _, r := range p.redeems {
+			if !p.redeemFinalized(r) {
+				continue
+			}
+			if f.Board != "" && !strings.EqualFold(r.Board, f.Board) {
+				continue
+			}
+			if f.Beneficiary != "" && !strings.EqualFold(r.Beneficiary, f.Beneficiary) {
+				continue
+			}
+			if f.DepositID != "" && (r.OriginDepositID == nil || !strings.EqualFold(*r.OriginDepositID, f.DepositID)) {
+				continue
+			}
+			if f.RedeemID != "" && !strings.EqualFold(r.RedeemID, f.RedeemID) {
+				continue
+			}
+			if f.State != "" && r.State != f.State {
+				continue
+			}
+			redeems = append(redeems, *r)
 		}
-		if f.Payer != "" && !strings.EqualFold(r.Beneficiary, f.Payer) {
-			continue
-		}
-		if f.DepositID != "" && (r.OriginDepositID == nil || !strings.EqualFold(*r.OriginDepositID, f.DepositID)) {
-			continue
-		}
-		if f.RedeemID != "" && !strings.EqualFold(r.RedeemID, f.RedeemID) {
-			continue
-		}
-		if f.State != "" && r.State != f.State {
-			continue
-		}
-		redeems = append(redeems, *r)
 	}
 	slices.SortFunc(redeems, func(a, b ExchangeRedeemFact) int {
 		if a.BlockHeight != b.BlockHeight {

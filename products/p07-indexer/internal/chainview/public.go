@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
+	"os"
 	"strconv"
 	"strings"
 	"time"
@@ -16,6 +17,7 @@ import (
 type PublicStore struct {
 	db              *pgxpool.Pool
 	LegacyLedgerURL string
+	CORSOrigin      string
 }
 
 func OpenPublic(ctx context.Context, url string) (*PublicStore, error) {
@@ -38,7 +40,7 @@ func OpenPublic(ctx context.Context, url string) (*PublicStore, error) {
 		db.Close()
 		return nil, errors.New("public endpoint requires a migrated database and projection-only login")
 	}
-	return &PublicStore{db: db}, nil
+	return &PublicStore{db: db, CORSOrigin: strings.TrimSpace(os.Getenv("P07_CORS_ORIGIN"))}, nil
 }
 
 func (s *PublicStore) Close() { s.db.Close() }
@@ -71,6 +73,7 @@ func (s *PublicStore) PublicHandler() http.Handler {
 	mux.HandleFunc("GET /v2/receipts", s.receipts)
 	mux.HandleFunc("GET /v2/explorer/deployments", s.deployments)
 	mux.HandleFunc("GET /v2/explorer/exchange", s.exchange)
+	mux.HandleFunc("OPTIONS /v2/explorer/exchange", s.exchange)
 	mux.HandleFunc("GET /{$}", explorerPage(false))
 	mux.HandleFunc("GET /web/explorer.js", explorerStatic)
 	mux.HandleFunc("GET /web/explorer.css", explorerStatic)
