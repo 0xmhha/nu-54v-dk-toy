@@ -1,0 +1,170 @@
+{
+  "description": "Shared cross-language vectors for NU54 Deployment Config (EIP-712 domain NU54 Deployment Config v1)",
+  "testKeySeed": "nu54 deployment config test key",
+  "operator": "0x6f07d9920edce03be181becd8c44cbf8f9c15091",
+  "now": 1800000000,
+  "valid": [
+    {
+      "name": "order-escrow-tusdc",
+      "payload": "{\"v\":1,\"issuedAt\":1799999000,\"expiresAt\":1802592000,\"sequence\":7,\"chainId\":8283,\"contract\":\"0x19470d31730d4e37026b83a699b668abec435acc\",\"asset\":\"0x31a89de62bcd75b32f8294c71afb657eb574c35d\",\"rpc\":\"https://api.test.stablenet.network/\",\"abiSha256\":\"59373002ebf06dcdaa3ab586f32b818d6025cd9d026871ec476824769b2f144b\"}",
+      "digest": "0x08bd7e001c9172f41f5e631a9ae9ad9c84d3e4a216d950ed33cd82e49ee339fc",
+      "signature": "0x30fa8d483b13df28763aca44083cea5aa7c5b4574f38f9d820e9b7bc46665a65066ca73959053331f6a10d64a7625aa6bbf8f089c58e83a299084e346893366b1c",
+      "now": 1800000000,
+      "lastSequence": 0
+    },
+    {
+      "name": "order-escrow-tusdc-same-sequence-reread",
+      "payload": "{\"v\":1,\"issuedAt\":1799999000,\"expiresAt\":1802592000,\"sequence\":7,\"chainId\":8283,\"contract\":\"0x19470d31730d4e37026b83a699b668abec435acc\",\"asset\":\"0x31a89de62bcd75b32f8294c71afb657eb574c35d\",\"rpc\":\"https://api.test.stablenet.network/\",\"abiSha256\":\"59373002ebf06dcdaa3ab586f32b818d6025cd9d026871ec476824769b2f144b\"}",
+      "digest": "0x08bd7e001c9172f41f5e631a9ae9ad9c84d3e4a216d950ed33cd82e49ee339fc",
+      "signature": "0x30fa8d483b13df28763aca44083cea5aa7c5b4574f38f9d820e9b7bc46665a65066ca73959053331f6a10d64a7625aa6bbf8f089c58e83a299084e346893366b1c",
+      "now": 1800000000,
+      "lastSequence": 7
+    },
+    {
+      "name": "order-escrow-tkrw-with-token",
+      "payload": "{\"v\":1,\"issuedAt\":1799999000,\"expiresAt\":1802592000,\"sequence\":8,\"chainId\":8283,\"contract\":\"0x7f331e90121513ec0246331509bdc58a15668997\",\"asset\":\"0x6cc9a40694b62d37708c498f4f767f13807765ea\",\"token\":{\"name\":\"NU54 Test KRW\",\"symbol\":\"tKRW\",\"label\":\"tKRW\",\"decimals\":2},\"rpc\":\"https://api.test.stablenet.network/\",\"abiSha256\":\"59373002ebf06dcdaa3ab586f32b818d6025cd9d026871ec476824769b2f144b\"}",
+      "digest": "0xa22737bbfd0dc78f4cd7cc67b9ffb80dab1e8c47109e59269bacdf53d588bc32",
+      "signature": "0xf224d666cd0f4d20db7b54a91fe452c8ecf6468e558f7b7d65645b38b4d855921afbb15388fc92cb33006b5170e88dfa0ae74b48f847f65a2f6f4724920b83581c",
+      "now": 1800000000,
+      "lastSequence": 7
+    },
+    {
+      "name": "named-token-without-optional-label-or-rpc",
+      "payload": "{\"v\":1,\"issuedAt\":1799999000,\"expiresAt\":1802592000,\"sequence\":9,\"chainId\":8283,\"contract\":\"0x7f331e90121513ec0246331509bdc58a15668997\",\"asset\":\"0x6cc9a40694b62d37708c498f4f767f13807765ea\",\"token\":{\"name\":\"NU54 Test KRW\",\"symbol\":\"tKRW\",\"decimals\":2},\"abiSha256\":\"a6addef8f5f881578f0f6f18646e393c4ccae7bc1db9f9ecb7ad505a731951d6\"}",
+      "digest": "0xce5f045a43222bd47e2a4eac646ef7d3ce74d8b49e8d7b55ae27a9e5ad948fc8",
+      "signature": "0x320d481e0731d58f95deb2cd9a5838d9e9b72e0ffbf3842026ffdfbc55b680103cbd784e58d6cbf3cfb9cc9aa9774630e9aef4e0b17a6fc7823d5e536b274c4c1b",
+      "now": 1800000000,
+      "lastSequence": 8
+    },
+    {
+      "name": "settlement-v2-minimal",
+      "payload": "{\"v\":1,\"issuedAt\":1799999000,\"expiresAt\":1802592000,\"sequence\":1,\"chainId\":8283,\"contract\":\"0xdcd7f913463070d5fc468f29b19c514cfc0f16d1\",\"asset\":\"0x31a89de62bcd75b32f8294c71afb657eb574c35d\",\"abiSha256\":\"c1d469235afb4c231347d070e3c501b5d9cd5a5193477cf69d623a2f0dbe4dca\"}",
+      "digest": "0x725fd8ef2a5688c7ab6eb9cc28b1520ab6cd95f257914f5f770fa8e8bc9e539a",
+      "signature": "0x8c1bc387bafdcb33794663c6d71da23561ed0674535ee898f61357f06364777e4c757582a18a6e1a7be899cc7a445309434dc578feef647b0ad65d2c69e491c31b",
+      "now": 1799998700,
+      "lastSequence": 0
+    }
+  ],
+  "invalid": [
+    {
+      "name": "wrong-signer",
+      "raw": "{\"payload\":\"{\\\"v\\\":1,\\\"issuedAt\\\":1799999000,\\\"expiresAt\\\":1802592000,\\\"sequence\\\":7,\\\"chainId\\\":8283,\\\"contract\\\":\\\"0x19470d31730d4e37026b83a699b668abec435acc\\\",\\\"asset\\\":\\\"0x31a89de62bcd75b32f8294c71afb657eb574c35d\\\",\\\"rpc\\\":\\\"https://api.test.stablenet.network/\\\",\\\"abiSha256\\\":\\\"59373002ebf06dcdaa3ab586f32b818d6025cd9d026871ec476824769b2f144b\\\"}\",\"signature\":\"0x30fa8d483b13df28763aca44083cea5aa7c5b4574f38f9d820e9b7bc46665a65066ca73959053331f6a10d64a7625aa6bbf8f089c58e83a299084e346893366b1c\"}",
+      "operator": "0x0000000000000000000000000000000000000001",
+      "now": 1800000000,
+      "lastSequence": 0,
+      "expectedError": "SIGNATURE"
+    },
+    {
+      "name": "tampered-payload",
+      "raw": "{\"payload\":\"{\\\"v\\\":1,\\\"issuedAt\\\":1799999000,\\\"expiresAt\\\":1802592000,\\\"sequence\\\":7,\\\"chainId\\\":8283,\\\"contract\\\":\\\"0x19470d31730d4e37026b83a699b668abec435acc\\\",\\\"asset\\\":\\\"0x31a89de62bcd75b32f8294c71afb657eb574c35d\\\",\\\"rpc\\\":\\\"https://evil.test.stablenet.network/\\\",\\\"abiSha256\\\":\\\"59373002ebf06dcdaa3ab586f32b818d6025cd9d026871ec476824769b2f144b\\\"}\",\"signature\":\"0x30fa8d483b13df28763aca44083cea5aa7c5b4574f38f9d820e9b7bc46665a65066ca73959053331f6a10d64a7625aa6bbf8f089c58e83a299084e346893366b1c\"}",
+      "operator": "0x6f07d9920edce03be181becd8c44cbf8f9c15091",
+      "now": 1800000000,
+      "lastSequence": 0,
+      "expectedError": "SIGNATURE"
+    },
+    {
+      "name": "expired-at-exact-boundary",
+      "raw": "{\"payload\":\"{\\\"v\\\":1,\\\"issuedAt\\\":1799999000,\\\"expiresAt\\\":1802592000,\\\"sequence\\\":7,\\\"chainId\\\":8283,\\\"contract\\\":\\\"0x19470d31730d4e37026b83a699b668abec435acc\\\",\\\"asset\\\":\\\"0x31a89de62bcd75b32f8294c71afb657eb574c35d\\\",\\\"rpc\\\":\\\"https://api.test.stablenet.network/\\\",\\\"abiSha256\\\":\\\"59373002ebf06dcdaa3ab586f32b818d6025cd9d026871ec476824769b2f144b\\\"}\",\"signature\":\"0x30fa8d483b13df28763aca44083cea5aa7c5b4574f38f9d820e9b7bc46665a65066ca73959053331f6a10d64a7625aa6bbf8f089c58e83a299084e346893366b1c\"}",
+      "operator": "0x6f07d9920edce03be181becd8c44cbf8f9c15091",
+      "now": 1802592000,
+      "lastSequence": 0,
+      "expectedError": "TIME"
+    },
+    {
+      "name": "not-yet-issued-beyond-clock-allowance",
+      "raw": "{\"payload\":\"{\\\"v\\\":1,\\\"issuedAt\\\":1799999000,\\\"expiresAt\\\":1802592000,\\\"sequence\\\":7,\\\"chainId\\\":8283,\\\"contract\\\":\\\"0x19470d31730d4e37026b83a699b668abec435acc\\\",\\\"asset\\\":\\\"0x31a89de62bcd75b32f8294c71afb657eb574c35d\\\",\\\"rpc\\\":\\\"https://api.test.stablenet.network/\\\",\\\"abiSha256\\\":\\\"59373002ebf06dcdaa3ab586f32b818d6025cd9d026871ec476824769b2f144b\\\"}\",\"signature\":\"0x30fa8d483b13df28763aca44083cea5aa7c5b4574f38f9d820e9b7bc46665a65066ca73959053331f6a10d64a7625aa6bbf8f089c58e83a299084e346893366b1c\"}",
+      "operator": "0x6f07d9920edce03be181becd8c44cbf8f9c15091",
+      "now": 1799998699,
+      "lastSequence": 0,
+      "expectedError": "TIME"
+    },
+    {
+      "name": "validity-window-exceeds-400-days",
+      "raw": "{\"payload\":\"{\\\"v\\\":1,\\\"issuedAt\\\":1799999000,\\\"expiresAt\\\":2802592000,\\\"sequence\\\":7,\\\"chainId\\\":8283,\\\"contract\\\":\\\"0x19470d31730d4e37026b83a699b668abec435acc\\\",\\\"asset\\\":\\\"0x31a89de62bcd75b32f8294c71afb657eb574c35d\\\",\\\"rpc\\\":\\\"https://api.test.stablenet.network/\\\",\\\"abiSha256\\\":\\\"59373002ebf06dcdaa3ab586f32b818d6025cd9d026871ec476824769b2f144b\\\"}\",\"signature\":\"0x61c0c59626cc0177a531f82a16e9864d8aa1a082e44a6857b682c37236b971a3629e6d28e8c18375ef8b96011fa2a2cf34ee376b7ef2eecff4b4a62b547f59e81c\"}",
+      "operator": "0x6f07d9920edce03be181becd8c44cbf8f9c15091",
+      "now": 1800000000,
+      "lastSequence": 0,
+      "expectedError": "TIME"
+    },
+    {
+      "name": "sequence-rollback",
+      "raw": "{\"payload\":\"{\\\"v\\\":1,\\\"issuedAt\\\":1799999000,\\\"expiresAt\\\":1802592000,\\\"sequence\\\":7,\\\"chainId\\\":8283,\\\"contract\\\":\\\"0x19470d31730d4e37026b83a699b668abec435acc\\\",\\\"asset\\\":\\\"0x31a89de62bcd75b32f8294c71afb657eb574c35d\\\",\\\"rpc\\\":\\\"https://api.test.stablenet.network/\\\",\\\"abiSha256\\\":\\\"59373002ebf06dcdaa3ab586f32b818d6025cd9d026871ec476824769b2f144b\\\"}\",\"signature\":\"0x30fa8d483b13df28763aca44083cea5aa7c5b4574f38f9d820e9b7bc46665a65066ca73959053331f6a10d64a7625aa6bbf8f089c58e83a299084e346893366b1c\"}",
+      "operator": "0x6f07d9920edce03be181becd8c44cbf8f9c15091",
+      "now": 1800000000,
+      "lastSequence": 8,
+      "expectedError": "ROLLBACK"
+    },
+    {
+      "name": "unknown-field-in-payload",
+      "raw": "{\"payload\":\"{\\\"v\\\":1,\\\"genesis\\\":\\\"0x00\\\",\\\"issuedAt\\\":1799999000,\\\"expiresAt\\\":1802592000,\\\"sequence\\\":7,\\\"chainId\\\":8283,\\\"contract\\\":\\\"0x19470d31730d4e37026b83a699b668abec435acc\\\",\\\"asset\\\":\\\"0x31a89de62bcd75b32f8294c71afb657eb574c35d\\\",\\\"rpc\\\":\\\"https://api.test.stablenet.network/\\\",\\\"abiSha256\\\":\\\"59373002ebf06dcdaa3ab586f32b818d6025cd9d026871ec476824769b2f144b\\\"}\",\"signature\":\"0xa4597dd0c564b904940fc0c8d6014d2ad7d529b0e3bf357ca216e31afa63b79a71576042ae05cc36e73aada6f6dd96443a6d57793989bfe84b88b026893f340f1b\"}",
+      "operator": "0x6f07d9920edce03be181becd8c44cbf8f9c15091",
+      "now": 1800000000,
+      "lastSequence": 0,
+      "expectedError": "SHAPE"
+    },
+    {
+      "name": "unknown-field-in-envelope",
+      "raw": "{\"payload\":\"{\\\"v\\\":1,\\\"issuedAt\\\":1799999000,\\\"expiresAt\\\":1802592000,\\\"sequence\\\":7,\\\"chainId\\\":8283,\\\"contract\\\":\\\"0x19470d31730d4e37026b83a699b668abec435acc\\\",\\\"asset\\\":\\\"0x31a89de62bcd75b32f8294c71afb657eb574c35d\\\",\\\"rpc\\\":\\\"https://api.test.stablenet.network/\\\",\\\"abiSha256\\\":\\\"59373002ebf06dcdaa3ab586f32b818d6025cd9d026871ec476824769b2f144b\\\"}\",\"signature\":\"0x30fa8d483b13df28763aca44083cea5aa7c5b4574f38f9d820e9b7bc46665a65066ca73959053331f6a10d64a7625aa6bbf8f089c58e83a299084e346893366b1c\",\"extra\":1}",
+      "operator": "0x6f07d9920edce03be181becd8c44cbf8f9c15091",
+      "now": 1800000000,
+      "lastSequence": 0,
+      "expectedError": "SHAPE"
+    },
+    {
+      "name": "unknown-abi-sha256",
+      "raw": "{\"payload\":\"{\\\"v\\\":1,\\\"issuedAt\\\":1799999000,\\\"expiresAt\\\":1802592000,\\\"sequence\\\":7,\\\"chainId\\\":8283,\\\"contract\\\":\\\"0x19470d31730d4e37026b83a699b668abec435acc\\\",\\\"asset\\\":\\\"0x31a89de62bcd75b32f8294c71afb657eb574c35d\\\",\\\"rpc\\\":\\\"https://api.test.stablenet.network/\\\",\\\"abiSha256\\\":\\\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\\\"}\",\"signature\":\"0x8c19ced523ec8c2592877cb811bfa6de78159e370ece2365f51339e800052001624b4905dfddc6b9fe4ecb81976a667de3e637c775f64218103dc79728041a9a1b\"}",
+      "operator": "0x6f07d9920edce03be181becd8c44cbf8f9c15091",
+      "now": 1800000000,
+      "lastSequence": 0,
+      "expectedError": "ABI"
+    },
+    {
+      "name": "plain-http-rpc",
+      "raw": "{\"payload\":\"{\\\"v\\\":1,\\\"issuedAt\\\":1799999000,\\\"expiresAt\\\":1802592000,\\\"sequence\\\":7,\\\"chainId\\\":8283,\\\"contract\\\":\\\"0x19470d31730d4e37026b83a699b668abec435acc\\\",\\\"asset\\\":\\\"0x31a89de62bcd75b32f8294c71afb657eb574c35d\\\",\\\"rpc\\\":\\\"http://api.test.stablenet.network/\\\",\\\"abiSha256\\\":\\\"59373002ebf06dcdaa3ab586f32b818d6025cd9d026871ec476824769b2f144b\\\"}\",\"signature\":\"0x26d74aa7916f904ce64ac1b13dca03ddd5e151df4640c6b0c7123ffc5cca263a2f2d37a7f9d9d255d2591897149a86efc4226b5a5d1594619fdbcf0010db07a71c\"}",
+      "operator": "0x6f07d9920edce03be181becd8c44cbf8f9c15091",
+      "now": 1800000000,
+      "lastSequence": 0,
+      "expectedError": "SHAPE"
+    },
+    {
+      "name": "contract-equals-asset",
+      "raw": "{\"payload\":\"{\\\"v\\\":1,\\\"issuedAt\\\":1799999000,\\\"expiresAt\\\":1802592000,\\\"sequence\\\":7,\\\"chainId\\\":8283,\\\"contract\\\":\\\"0x19470d31730d4e37026b83a699b668abec435acc\\\",\\\"asset\\\":\\\"0x19470d31730d4e37026b83a699b668abec435acc\\\",\\\"rpc\\\":\\\"https://api.test.stablenet.network/\\\",\\\"abiSha256\\\":\\\"59373002ebf06dcdaa3ab586f32b818d6025cd9d026871ec476824769b2f144b\\\"}\",\"signature\":\"0xd463568b84ec752b256b2e4d69058109c1662e98d305e2a66286231b133f6a206c64b3bb369ac14a93f503c84648bc53120bbab69a4c627b79d42504dbd70e6c1c\"}",
+      "operator": "0x6f07d9920edce03be181becd8c44cbf8f9c15091",
+      "now": 1800000000,
+      "lastSequence": 0,
+      "expectedError": "SHAPE"
+    },
+    {
+      "name": "non-canonical-whitespace",
+      "raw": "{\"payload\":\"{\\\"v\\\": 1,\\\"issuedAt\\\":1799999000,\\\"expiresAt\\\":1802592000,\\\"sequence\\\":7,\\\"chainId\\\":8283,\\\"contract\\\":\\\"0x19470d31730d4e37026b83a699b668abec435acc\\\",\\\"asset\\\":\\\"0x31a89de62bcd75b32f8294c71afb657eb574c35d\\\",\\\"rpc\\\":\\\"https://api.test.stablenet.network/\\\",\\\"abiSha256\\\":\\\"59373002ebf06dcdaa3ab586f32b818d6025cd9d026871ec476824769b2f144b\\\"}\",\"signature\":\"0xb4788556e315f5f5f62f40c947f034bea1b7ff649bf0c92eb13ac60db462ce4d2a3948c1106d49b267d5ee6752752f201a472e4064e3ecfac3e3ebe650354df71b\"}",
+      "operator": "0x6f07d9920edce03be181becd8c44cbf8f9c15091",
+      "now": 1800000000,
+      "lastSequence": 0,
+      "expectedError": "SHAPE"
+    },
+    {
+      "name": "duplicate-key-in-payload",
+      "raw": "{\"payload\":\"{\\\"v\\\":1,\\\"v\\\":1,\\\"issuedAt\\\":1799999000,\\\"expiresAt\\\":1802592000,\\\"sequence\\\":7,\\\"chainId\\\":8283,\\\"contract\\\":\\\"0x19470d31730d4e37026b83a699b668abec435acc\\\",\\\"asset\\\":\\\"0x31a89de62bcd75b32f8294c71afb657eb574c35d\\\",\\\"rpc\\\":\\\"https://api.test.stablenet.network/\\\",\\\"abiSha256\\\":\\\"59373002ebf06dcdaa3ab586f32b818d6025cd9d026871ec476824769b2f144b\\\"}\",\"signature\":\"0x86118eb799cfbefda5345bc2b998a0b5627b4fc0b4cc70db6a852521a0e27387151b76102994a46440d8f2d3a63d22e280a6af670a8503c6772a6982684550741b\"}",
+      "operator": "0x6f07d9920edce03be181becd8c44cbf8f9c15091",
+      "now": 1800000000,
+      "lastSequence": 0,
+      "expectedError": "SHAPE"
+    },
+    {
+      "name": "uppercase-contract-address",
+      "raw": "{\"payload\":\"{\\\"v\\\":1,\\\"issuedAt\\\":1799999000,\\\"expiresAt\\\":1802592000,\\\"sequence\\\":7,\\\"chainId\\\":8283,\\\"contract\\\":\\\"0x19470d31730d4e37026b83a699b668abEC435ACC\\\",\\\"asset\\\":\\\"0x31a89de62bcd75b32f8294c71afb657eb574c35d\\\",\\\"rpc\\\":\\\"https://api.test.stablenet.network/\\\",\\\"abiSha256\\\":\\\"59373002ebf06dcdaa3ab586f32b818d6025cd9d026871ec476824769b2f144b\\\"}\",\"signature\":\"0x37e0e10605c8a63b97c275a94ae7e471ef0e10fb0802bbeedc67cf03b6d8539a13388f4fbbe59b083d316a746f1ed672d32b1a19409557625fec76422ad527c61c\"}",
+      "operator": "0x6f07d9920edce03be181becd8c44cbf8f9c15091",
+      "now": 1800000000,
+      "lastSequence": 0,
+      "expectedError": "SHAPE"
+    },
+    {
+      "name": "zero-sequence",
+      "raw": "{\"payload\":\"{\\\"v\\\":1,\\\"issuedAt\\\":1799999000,\\\"expiresAt\\\":1802592000,\\\"sequence\\\":0,\\\"chainId\\\":8283,\\\"contract\\\":\\\"0x19470d31730d4e37026b83a699b668abec435acc\\\",\\\"asset\\\":\\\"0x31a89de62bcd75b32f8294c71afb657eb574c35d\\\",\\\"rpc\\\":\\\"https://api.test.stablenet.network/\\\",\\\"abiSha256\\\":\\\"59373002ebf06dcdaa3ab586f32b818d6025cd9d026871ec476824769b2f144b\\\"}\",\"signature\":\"0xee426744ae26efa8096ea2166a85076962a2ca34cfbec6ecf947480a9ac9ec054641ff9c20362c8d4800562a39cb26ba69c37060cd99b657629489acb13fa6a71b\"}",
+      "operator": "0x6f07d9920edce03be181becd8c44cbf8f9c15091",
+      "now": 1800000000,
+      "lastSequence": 0,
+      "expectedError": "SHAPE"
+    }
+  ]
+}
