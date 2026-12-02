@@ -3,11 +3,16 @@ package main
 import (
 	"bytes"
 	"context"
+	"crypto/ed25519"
+	"encoding/base64"
+	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"strconv"
+	"strings"
 	"testing"
 	"time"
 
@@ -135,5 +140,261 @@ func TestProductionMuxRouteCoexistence(t *testing.T) {
 	mux.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/v2/operations/exchange/overview", nil))
 	if rec.Code != http.StatusNotFound {
 		t.Fatalf("expected 404 without mTLS cert, got %d", rec.Code)
+	}
+}
+
+func TestDevModeStartupGuardFailsClosedOnNonLoopbackAndProdDSNs(t *testing.T) {
+	// Ensure clean env for all forbidden vars.
+	for _, envVar := range devForbiddenProdEnvVars {
+		t.Setenv(envVar, "")
+	}
+
+	// 1. Disabled without P05_DEV_MODE=1.
+	t.Setenv("P05_DEV_MODE", "")
+	if err := validateDevModeStartup("127.0.0.1:8090"); !errors.Is(err, errDevModeDisabled) {
+		t.Fatalf("expected errDevModeDisabled, got %v", err)
+	}
+
+	// 2. Non-loopback addresses MUST fail closed.
+	t.Setenv("P05_DEV_MODE", "1")
+	for _, badAddr := range []string{":8090", "0.0.0.0:8090", "[::]:8090", "192.168.1.10:8090", "ops.nu54.prod:8090", "invalid-no-port"} {
+		if err := validateDevModeStartup(badAddr); !errors.Is(err, errDevModeUnsafeHost) {
+			t.Fatalf("addr %q: expected errDevModeUnsafeHost, got %v", badAddr, err)
+		}
+	}
+
+	// 3. Loopback addresses pass when no prod DSN env vars are set.
+	for _, goodAddr := range []string{"127.0.0.1:8090", "localhost:8090", "[::1]:8090"} {
+		if err := validateDevModeStartup(goodAddr); err != nil {
+			t.Fatalf("loopback addr %q failed unexpectedly: %v", goodAddr, err)
+		}
+	}
+
+	// 4. ANY production DSN env var MUST fail closed.
+	for _, envVar := range devForbiddenProdEnvVars {
+		t.Run("prod-env-"+envVar, func(t *testing.T) {
+			t.Setenv("P05_DEV_MODE", "1")
+			t.Setenv(envVar, "postgres://prod:secret@db.internal:5432/nu54")
+			if err := validateDevModeStartup("127.0.0.1:8090"); !errors.Is(err, errDevModeProdEnvActive) {
+				t.Fatalf("env %s: expected errDevModeProdEnvActive, got %v", envVar, err)
+			}
+		})
+	}
+}
+
+func TestDevServerParityRoutesZero404sAndStateMutations(t *testing.T) {
+	ds, err := NewDevServer(context.Background(), "http://localhost:5173")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Verify RentalRedeemOrchestrator has zero nil collaborators and deterministic Ed25519 key.
+	if ds.RentalRedeem == nil || ds.RentalRedeem.Store == nil || ds.RentalRedeem.OpenOrders == nil ||
+		ds.RentalRedeem.Balances == nil || ds.RentalRedeem.Swapper == nil || ds.RentalRedeem.DeviceKeys == nil || ds.RentalRedeem.Now == nil {
+		t.Fatalf("dev RentalRedeemOrchestrator has nil fields: %+v", ds.RentalRedeem)
+	}
+	pub := ds.RentalRedeem.DeviceKeys(devBranchID, devDeviceID)
+	if len(pub) != ed25519.PublicKeySize || !bytes.Equal(pub, ds.DevDevicePubKey) {
+		t.Fatalf("unexpected dev Ed25519 DeviceKeys lookup: len=%d", len(pub))
+	}
+
+	reqJSON := func(method, path string, body any, want int) []byte {
+		t.Helper()
+		var rdr *bytes.Reader
+		if body != nil {
+			raw, _ := json.Marshal(body)
+			rdr = bytes.NewReader(raw)
+		} else {
+			rdr = bytes.NewReader(nil)
+		}
+		req := httptest.NewRequest(method, path, rdr)
+		if body != nil {
+			req.Header.Set("Content-Type", "application/json")
+		}
+		rec := httptest.NewRecorder()
+		ds.Handler.ServeHTTP(rec, req)
+		if rec.Code != want {
+			t.Fatalf("%s %s got %d want %d: %s", method, path, rec.Code, want, rec.Body.String())
+		}
+		return rec.Body.Bytes()
+	}
+
+	// 1. Mode persistence: busyMinutes and resumeAt survive GET /v2/operations/state/{branch}.
+	reqJSON(http.MethodPost, "/v2/operations/state/"+devBranchID+"/mode", map[string]any{"mode": "busy", "busyMinutes": 25}, http.StatusOK)
+	var st devBranchState
+	_ = json.Unmarshal(reqJSON(http.MethodGet, "/v2/operations/state/"+devBranchID, nil, http.StatusOK), &st)
+	if st.Mode != "busy" || st.BusyMinutes == nil || *st.BusyMinutes != 25 || st.ResumeAt != nil {
+		t.Fatalf("busyMinutes did not persist: %+v", st)
+	}
+	reqJSON(http.MethodPost, "/v2/operations/state/"+devBranchID+"/mode", map[string]any{"mode": "paused", "resumeAt": "14:30"}, http.StatusOK)
+	_ = json.Unmarshal(reqJSON(http.MethodGet, "/v2/operations/state/"+devBranchID, nil, http.StatusOK), &st)
+	if st.Mode != "paused" || st.ResumeAt == nil || *st.ResumeAt != "14:30" || st.BusyMinutes != nil {
+		t.Fatalf("resumeAt did not persist: %+v", st)
+	}
+
+	// 2. Closed-day and sold-out persistence.
+	reqJSON(http.MethodPost, "/v2/operations/state/"+devBranchID+"/closed-day", map[string]any{"day": "2026-12-25", "closed": true}, http.StatusOK)
+	reqJSON(http.MethodPost, "/v2/operations/state/"+devBranchID+"/sold-out", map[string]any{"products": []string{"americano"}, "soldOut": true}, http.StatusOK)
+	_ = json.Unmarshal(reqJSON(http.MethodGet, "/v2/operations/state/"+devBranchID, nil, http.StatusOK), &st)
+	if len(st.ClosedDays) != 1 || st.ClosedDays[0].Day != "2026-12-25" || len(st.SoldOut) != 1 || st.SoldOut[0].SKU != "americano" {
+		t.Fatalf("closed-day/sold-out did not persist: %+v", st)
+	}
+
+	// 3. Order lookup, pickup-scan, and cancel.
+	reqJSON(http.MethodGet, "/v2/operations/state/"+devBranchID+"/order?number=101", nil, http.StatusOK)
+	scanBody := reqJSON(http.MethodPost, "/v2/operations/pickup-scan/"+devBranchID+"/"+devOrderReadyID, map[string]any{"token": "dev-qr-token-101"}, http.StatusOK)
+	if !strings.Contains(string(scanBody), devOrderReadyID) {
+		t.Fatalf("unexpected pickup-scan reply: %s", string(scanBody))
+	}
+	reqJSON(http.MethodPost, "/v2/operations/state/"+devBranchID+"/cancel", map[string]any{
+		"sale": devOrderMakingID, "revision": 1, "key": "11111111-1111-4111-8111-111111111111",
+	}, http.StatusOK)
+	var cancelled devOrder
+	_ = json.Unmarshal(reqJSON(http.MethodGet, "/v2/operations/state/"+devBranchID+"/order?number=102", nil, http.StatusOK), &cancelled)
+	if cancelled.Stage != "unfulfillable" || cancelled.Refund != "final" {
+		t.Fatalf("order cancel did not transition stage: %+v", cancelled)
+	}
+
+	// 4. Every P05 Web tab GET route returns 200 OK (ZERO 404s!).
+	getRoutes := []string{
+		"/healthz",
+		"/v2/operations/scopes",
+		"/v2/finance/scopes",
+		"/v2/operations/dev/info",
+		"/v2/operations/catalog/" + devBranchID,
+		"/v2/operations/access/" + devBranchID,
+		"/v2/operations/access/" + devBranchID + "/handoffs",
+		"/v2/operations/audit/" + devBranchID,
+		"/v2/operations/store-page/" + devBranchID,
+		"/v2/operations/payout/" + devBranchID,
+		"/v2/operations/experience/" + devBranchID,
+		"/v2/operations/legacy/" + devBranchID,
+		"/v2/operations/rental/" + devBranchID + "/" + devDeviceID,
+		"/v2/operations/rental/redeem-wipes",
+		"/v2/operations/fota/" + devBranchID + "/" + devDeviceID,
+		"/v2/operations/escrow/" + devBranchID,
+		"/v2/operations/claims/" + devBranchID,
+		"/v2/operations/disputes/" + devBranchID,
+		"/v2/finance/overview",
+		"/v2/operations/exchange/overview",
+		"/v2/operations/support/tickets",
+		"/v2/customer/stores",
+		"/v2/customer/stores/" + devBranchID,
+		"/v2/customer/stores/" + devBranchID + "/menu/0",
+	}
+	for _, route := range getRoutes {
+		reqJSON(http.MethodGet, route, nil, http.StatusOK)
+	}
+
+	// 5. POST /v2/operations/access/{branch}/name, POST store-page, POST /v2/finance/*.
+	reqJSON(http.MethodPost, "/v2/operations/access/"+devBranchID+"/name", map[string]any{"name": "NU54 Myeongdong Cafe"}, http.StatusOK)
+	reqJSON(http.MethodPost, "/v2/operations/store-page/"+devBranchID, map[string]any{
+		"published": true, "listed": true, "kind": "카페", "intro": "즉시 면세 카페",
+	}, http.StatusOK)
+	for _, finOp := range []string{"escrow-orders", "escrow-batches", "report", "reconciliation", "refund-queue", "deployment-profile", "payment-evidence"} {
+		reqJSON(http.MethodPost, "/v2/finance/"+finOp, map[string]any{"branchId": devBranchID}, http.StatusOK)
+	}
+
+	// 6. POST /v2/customer/commerce reserve with touristTaxRefund returns exact taxBreakdown.
+	reserveRaw := reqJSON(http.MethodPost, "/v2/customer/commerce", map[string]any{
+		"operation": "reserve",
+		"branch":    devBranchID,
+		"cart": map[string]any{
+			"origin":      "menu",
+			"originRef":   "22222222-2222-4222-8222-222222222222",
+			"menuVersion": 1,
+			"items":       []map[string]any{{"sku": "beans", "option_key": "standard", "quantity": 1}},
+		},
+		"touristTaxRefund": map[string]any{
+			"eligible":       true,
+			"countryCode":    "JP",
+			"passportDigest": "0x" + strings.Repeat("d", 64),
+		},
+	}, http.StatusOK)
+	var reserveResp struct {
+		ResultRef    string                     `json:"resultRef"`
+		TaxBreakdown *commerce.TaxBreakdownJSON `json:"taxBreakdown"`
+	}
+	if err := json.Unmarshal(reserveRaw, &reserveResp); err != nil || reserveResp.ResultRef == "" || reserveResp.TaxBreakdown == nil ||
+		!reserveResp.TaxBreakdown.InstantRefundApplied || reserveResp.TaxBreakdown.NetPayable != "2000000" || reserveResp.TaxBreakdown.TaxRefundDeduction != "200000" {
+		t.Fatalf("unexpected customer commerce reserve response: %s (%v)", string(reserveRaw), err)
+	}
+
+	// 7. GET /v2/internal/support/tickets/{id}/messages enforces HMAC even in dev mode and returns operator replies!
+	var listResp struct {
+		Tickets []commerce.SupportTicket `json:"tickets"`
+	}
+	_ = json.Unmarshal(reqJSON(http.MethodGet, "/v2/operations/support/tickets", nil, http.StatusOK), &listResp)
+	ticketID := listResp.Tickets[0].ID
+	reqJSON(http.MethodPost, "/v2/operations/support/tickets/"+ticketID+"/action", map[string]any{
+		"action": "reply", "body": "Instant tax-free discount confirmed on your receipt!",
+	}, http.StatusOK)
+
+	// Without HMAC -> 401.
+	noSigRec := httptest.NewRecorder()
+	ds.Handler.ServeHTTP(noSigRec, httptest.NewRequest(http.MethodGet, "/v2/internal/support/tickets/"+ticketID+"/messages", nil))
+	if noSigRec.Code != http.StatusUnauthorized {
+		t.Fatalf("internal messages without HMAC expected 401, got %d", noSigRec.Code)
+	}
+
+	// With valid "<ts>." HMAC -> 200 with operator reply.
+	ts := time.Now().Unix()
+	msgReq := httptest.NewRequest(http.MethodGet, "/v2/internal/support/tickets/"+ticketID+"/messages", nil)
+	msgReq.Header.Set("X-NU54-Timestamp", strconv.FormatInt(ts, 10))
+	msgReq.Header.Set("X-NU54-Signature", "sha256="+commerce.SignSupportRequest(ds.SupportSecret, ts, nil))
+	msgRec := httptest.NewRecorder()
+	ds.Handler.ServeHTTP(msgRec, msgReq)
+	if msgRec.Code != http.StatusOK {
+		t.Fatalf("internal messages expected 200, got %d: %s", msgRec.Code, msgRec.Body.String())
+	}
+	var pulled struct {
+		TicketID string                    `json:"ticketId"`
+		Status   string                    `json:"status"`
+		Messages []commerce.SupportMessage `json:"messages"`
+	}
+	if err := json.Unmarshal(msgRec.Body.Bytes(), &pulled); err != nil || pulled.TicketID != ticketID || len(pulled.Messages) != 2 || pulled.Messages[1].SenderRole != "operator" {
+		t.Fatalf("unexpected pulled internal messages: %+v (%v)", pulled, err)
+	}
+}
+
+func TestProductionSupportOpsAndOrchestratorWiring(t *testing.T) {
+	// 1. P05_INTERNAL_HMAC_KEY alias with base64: prefix is loaded cleanly.
+	rawSecret := []byte("0123456789abcdef0123456789abcdef")
+	t.Setenv("P05_SUPPORT_HMAC_SECRET", "")
+	t.Setenv("P05_SUPPORT_HMAC_SECRET_FILE", "")
+	t.Setenv("P05_INTERNAL_HMAC_KEY", "base64:"+base64.StdEncoding.EncodeToString(rawSecret))
+	t.Setenv("P05_SUPPORT_DATABASE_URL", "")
+
+	sup, closeSup, err := loadSupportOps(context.Background(), "")
+	if err != nil {
+		t.Fatalf("loadSupportOps with P05_INTERNAL_HMAC_KEY failed: %v", err)
+	}
+	defer closeSup()
+	if sup == nil || !bytes.Equal(sup.HMACSecret, rawSecret) {
+		t.Fatalf("expected decoded base64 secret, got %+v", sup)
+	}
+
+	// 2. DeviceKeys, OpenOrders, Balances, Store, Now are never nil in buildRentalRedeemOrchestrator.
+	pub, _ := devDeterministicEd25519("prod-device-01")
+	keysJSON, _ := json.Marshal(map[string]string{
+		devBranchID + "/dev-01": "0x" + hex.EncodeToString(pub),
+	})
+	t.Setenv("P05_RENTAL_DEVICE_KEYS_JSON", string(keysJSON))
+	t.Setenv("P05_RENTAL_REDEEM_DATABASE_URL", "")
+
+	orch, closeOrch, err := buildRentalRedeemOrchestrator(context.Background(), "", nil, nil)
+	if err != nil {
+		t.Fatalf("buildRentalRedeemOrchestrator failed: %v", err)
+	}
+	defer closeOrch()
+	if orch.Store == nil || orch.OpenOrders == nil || orch.Balances == nil || orch.DeviceKeys == nil || orch.Now == nil {
+		t.Fatalf("orchestrator had nil field(s): %+v", orch)
+	}
+	gotPub := orch.DeviceKeys(devBranchID, "dev-01")
+	if !bytes.Equal(gotPub, pub) {
+		t.Fatalf("DeviceKeys lookup mismatch: got %x want %x", gotPub, pub)
+	}
+	if unknown := orch.DeviceKeys(devBranchID, "unknown-dev"); unknown != nil {
+		t.Fatalf("expected nil key for unprovisioned device, got %x", unknown)
 	}
 }

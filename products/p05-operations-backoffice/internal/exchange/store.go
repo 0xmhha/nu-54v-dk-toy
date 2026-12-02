@@ -40,23 +40,24 @@ type ChargeSwapOrder struct {
 
 // RedeemSwapOrder tracks a reverse trip-end swap (StableNet KRWC -> Sepolia USDC).
 type RedeemSwapOrder struct {
-	RedeemID         string          `json:"redeemId"`
-	OriginDepositID  string          `json:"originDepositId,omitempty"`
-	BoardAddr        string          `json:"boardAddr"`
-	BeneficiaryAddr  string          `json:"beneficiaryAddr"`
-	WonAmount        string          `json:"wonAmount"`
-	USDCAmount       string          `json:"usdcAmount"`
-	Rate             string          `json:"rate"`
-	QuoteExpiry      time.Time       `json:"quoteExpiry"`
-	QuoterSig        string          `json:"quoterSig"`
-	QuotePayload     json.RawMessage `json:"quotePayload,omitempty"`
-	TxHash8283       string          `json:"txHash8283,omitempty"`
-	TxHash11155111   string          `json:"txHash11155111,omitempty"`
-	WitnessBlockHash string          `json:"witnessBlockHash,omitempty"`
-	State            string          `json:"state"`
-	ErrorReason      string          `json:"errorReason,omitempty"`
-	CreatedAt        time.Time       `json:"createdAt"`
-	UpdatedAt        time.Time       `json:"updatedAt"`
+	RedeemID           string          `json:"redeemId"`
+	OriginDepositID    string          `json:"originDepositId,omitempty"`
+	BoardAddr          string          `json:"boardAddr"`
+	BeneficiaryAddr    string          `json:"beneficiaryAddr"`
+	WonAmount          string          `json:"wonAmount"`
+	USDCAmount         string          `json:"usdcAmount"`
+	Rate               string          `json:"rate"`
+	QuoteExpiry        time.Time       `json:"quoteExpiry"`
+	QuoterSig          string          `json:"quoterSig"`
+	QuotePayload       json.RawMessage `json:"quotePayload,omitempty"`
+	TxHash8283         string          `json:"txHash8283,omitempty"`
+	CompleteTxHash8283 string          `json:"completeTxHash8283,omitempty"`
+	TxHash11155111     string          `json:"txHash11155111,omitempty"`
+	WitnessBlockHash   string          `json:"witnessBlockHash,omitempty"`
+	State              string          `json:"state"`
+	ErrorReason        string          `json:"errorReason,omitempty"`
+	CreatedAt          time.Time       `json:"createdAt"`
+	UpdatedAt          time.Time       `json:"updatedAt"`
 }
 
 // DailyUsage reports rolling 24h won usage in 0.01 won units.

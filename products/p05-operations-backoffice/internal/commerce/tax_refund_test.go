@@ -352,23 +352,81 @@ func TestPostgresMigration131InstantTaxAndSupport(t *testing.T) {
 		t.Fatalf("legacy ledger.sale.amount = %q (err=%v), want 2200000", saleAmt, err)
 	}
 
-	// 6. Verify PostgresSupportStore against live migration 131 SQL functions.
-	pgPool, err := pgxpool.New(ctx, config.ConnString()+" user="+role)
+	// 6. Verify migration 132 RBAC tightening: nu54_p05_commerce MUST NOT execute privileged
+	// support/exchange/rental-return functions; dedicated nu54_p05_support login MUST succeed.
+	if _, err := store.db.Exec(ctx, "SELECT ledger.list_support_tickets(NULL, NULL, 10)"); err == nil {
+		t.Fatal("nu54_p05_commerce was unexpectedly allowed to execute ledger.list_support_tickets")
+	}
+	if _, err := store.db.Exec(ctx, "SELECT ledger.list_charge_swap_orders(10)"); err == nil {
+		t.Fatal("nu54_p05_commerce was unexpectedly allowed to execute ledger.list_charge_swap_orders")
+	}
+	if _, err := store.db.Exec(ctx, "SELECT ledger.list_rental_return_settlements(NULL, 10)"); err == nil {
+		t.Fatal("nu54_p05_commerce was unexpectedly allowed to execute ledger.list_rental_return_settlements")
+	}
+
+	supRole := "nu54_sup_" + strings.TrimPrefix(config.Database, "nu54_commerce_")
+	execSQL("CREATE ROLE " + pgx.Identifier{supRole}.Sanitize() + " LOGIN IN ROLE nu54_p05_support")
+	defer admin.Exec(context.Background(), "DROP ROLE "+pgx.Identifier{supRole}.Sanitize())
+
+	pgPool, err := pgxpool.New(ctx, config.ConnString()+" user="+supRole)
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer pgPool.Close()
 	pgSup := &PostgresSupportStore{DB: pgPool}
 	escRef := fresh()
-	ticket, _, err := pgSup.Escalate(ctx, EscalateSupportRequest{
+	ticket, created1, err := pgSup.Escalate(ctx, EscalateSupportRequest{
 		EscalationRef: escRef, SourceProduct: "p09", BranchID: branch, SaleID: sale1,
 		SubjectAlias: "traveler-pg-01", Category: "tax_refund", Severity: "medium", Message: "Verify instant tax deduction",
 	})
-	if err != nil || ticket.ID == "" || ticket.Status != "open" || len(ticket.Messages) != 1 {
-		t.Fatalf("PostgresSupportStore.Escalate failed: %+v (%v)", ticket, err)
+	if err != nil || !created1 || ticket.ID == "" || ticket.Status != "open" || len(ticket.Messages) != 1 {
+		t.Fatalf("PostgresSupportStore.Escalate initial failed: created=%v %+v (%v)", created1, ticket, err)
+	}
+	dupTicket, created2, err := pgSup.Escalate(ctx, EscalateSupportRequest{
+		EscalationRef: escRef, SourceProduct: "p09", BranchID: branch, SaleID: sale1,
+		SubjectAlias: "traveler-pg-01", Category: "tax_refund", Severity: "medium", Message: "Verify instant tax deduction",
+	})
+	if err != nil || created2 || dupTicket.ID != ticket.ID {
+		t.Fatalf("PostgresSupportStore.Escalate duplicate expected created=false same ID, got created=%v %+v (%v)", created2, dupTicket, err)
 	}
 	replied, err := pgSup.Act(ctx, ticket.ID, operator, SupportTicketActionRequest{Action: "resolve", Playbook: "tax_verified", Body: "Confirmed net payable 20,000 KRW"})
 	if err != nil || replied.Status != "resolved" || len(replied.Messages) != 2 {
 		t.Fatalf("PostgresSupportStore.Act failed: %+v (%v)", replied, err)
+	}
+}
+
+type stubPayerFunds struct {
+	asset   common.Address
+	balance *big.Int
+}
+
+func (s stubPayerFunds) PayerBalance(_ context.Context, _ string, _ common.Address) (common.Address, *big.Int, error) {
+	return s.asset, s.balance, nil
+}
+
+func TestTaxAwareCheckFundsUsesNetPayable(t *testing.T) {
+	tkrw := Token{Name: "NU54 Test KRW", Symbol: "tKRW", Label: "tKRW", Decimals: 2}
+	asset := common.HexToAddress("0x6cc9a40694b62D37708C498F4f767F13807765eA")
+	payer := common.HexToAddress("0x1111111111111111111111111111111111111111")
+	policy := &InstantTaxRefundPolicy{Enabled: true, MinWon: "15000", MaxWon: "1000000", FeeBps: 0}
+	tourist := &TouristTaxDeclaration{
+		Eligible:       true,
+		CountryCode:    "US",
+		PassportDigest: "0x" + strings.Repeat("a", 64),
+	}
+	bd, err := CalculateInstantTaxBreakdown([]TaxLineInput{
+		{SKU: "souvenir", UnitPrice: big.NewInt(2200000), Quantity: 1, Tax: "vat10", TakeAway: true, TaxRefund: true},
+	}, tkrw, "123-45-67890", policy, tourist)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Tourist has exactly 20,000 KRW (2,000,000 in 0.01 won) = netPayable, less than 22,000 KRW gross.
+	funds := stubPayerFunds{asset: asset, balance: big.NewInt(2000000)}
+	if err := checkFunds(context.Background(), funds, "branch-1", payer, strings.ToLower(asset.Hex()), bd.NetPayable); err != nil {
+		t.Fatalf("expected checkFunds to pass for exact netPayable balance, got %v", err)
+	}
+	// Comparing against gross would refuse with balance_short, confirming why tax-aware hold check matters.
+	if err := checkFunds(context.Background(), funds, "branch-1", payer, strings.ToLower(asset.Hex()), bd.GrossTotal); err == nil {
+		t.Fatal("expected checkFunds against gross total to fail when balance only covers netPayable")
 	}
 }

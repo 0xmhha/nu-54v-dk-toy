@@ -15,16 +15,26 @@ import (
 )
 
 func main() {
-	addr := os.Getenv("P05_HTTP_ADDR")
-	if addr == "" {
-		addr = ":8090"
-	}
+	devFlag := false
 	for _, arg := range os.Args[1:] {
 		if arg == "--dev" || arg == "-dev" {
+			devFlag = true
 			_ = os.Setenv("P05_DEV_MODE", "1")
 		}
 	}
-	if os.Getenv("P05_DEV_MODE") == "1" && os.Getenv("P05_COMMERCE_DATABASE_URL") == "" {
+	devRequested := devFlag || os.Getenv("P05_DEV_MODE") == "1"
+
+	addr := os.Getenv("P05_HTTP_ADDR")
+	if addr == "" {
+		if devRequested {
+			// Dev mode binds strictly to loopback by default and refuses non-loopback addresses.
+			addr = "127.0.0.1:8090"
+		} else {
+			addr = ":8090"
+		}
+	}
+	if devRequested {
+		// Fail closed inside serveDevMode if ANY production DSN env var or non-loopback host is configured.
 		ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 		defer stop()
 		if err := serveDevMode(ctx, addr); err != nil {

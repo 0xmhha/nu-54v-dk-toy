@@ -1,7 +1,6 @@
 package settlement
 
 import (
-	"bytes"
 	"context"
 	"crypto/ed25519"
 	"crypto/sha256"
@@ -21,14 +20,20 @@ import (
 	"github.com/0xmhha/nu-54v-dk-toy/packages/protocol/go/service"
 	"github.com/0xmhha/nu-54v-dk-toy/products/p05-operations-backoffice/internal/exchange"
 	"github.com/ethereum/go-ethereum/common"
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 )
 
 const (
-	opcodeModeLifecycle  byte = 0x8d
-	subOpZeroizeReset    byte = 0x04
-	deviceModeFactory    byte = 0x00
-	wipeAttestationBytes      = 128
+	opcodeModeLifecycle    byte = 0x8d
+	subOpZeroizeReset      byte = 0x04
+	deviceModeFactory      byte = 0x00
+	wipeAttestationBytes        = 128
+	modeAttestDomainSize        = 24
+	modeAttestNonceSize         = 32
+	modeAttestBodySize          = 64
+	modeAttestPreimageSize      = modeAttestDomainSize + modeAttestNonceSize + modeAttestBodySize // 120
+	modeAttestDomain            = "NU54 mode attest v2"
 )
 
 var (
@@ -54,8 +59,60 @@ type ParsedWipeAttestation struct {
 	Digest         [32]byte
 }
 
-// VerifyWipeAttestation validates a 128-byte 0x8d ZEROIZE_FACTORY_RESET proof and optional Ed25519 device key signature.
+func isAllZero(b []byte) bool {
+	var acc byte
+	for _, v := range b {
+		acc |= v
+	}
+	return acc == 0
+}
+
+func parseWipeNonce(hexNonce string) ([]byte, error) {
+	clean := strings.TrimPrefix(strings.ToLower(strings.TrimSpace(hexNonce)), "0x")
+	if len(clean) != modeAttestNonceSize*2 {
+		return nil, fmt.Errorf("%w: wipeNonce must be 32 bytes hex", ErrInvalidWipeAttestation)
+	}
+	raw, err := hex.DecodeString(clean)
+	if err != nil || len(raw) != modeAttestNonceSize {
+		return nil, fmt.Errorf("%w: invalid wipeNonce hex", ErrInvalidWipeAttestation)
+	}
+	if isAllZero(raw) {
+		return nil, fmt.Errorf("%w: wipeNonce must be non-zero", ErrInvalidWipeAttestation)
+	}
+	return raw, nil
+}
+
+// ModeAttestationPreimageV2 constructs the canonical 120-byte Design v3.1 signing preimage:
+// domain[24] ("NU54 mode attest v2\0\0\0\0\0") || wipeNonce[32] || body[64].
+func ModeAttestationPreimageV2(body []byte, wipeNonce []byte) ([modeAttestPreimageSize]byte, error) {
+	var out [modeAttestPreimageSize]byte
+	if len(body) != modeAttestBodySize {
+		return out, fmt.Errorf("%w: attestation body must be 64 bytes", ErrInvalidWipeAttestation)
+	}
+	if len(wipeNonce) != modeAttestNonceSize || isAllZero(wipeNonce) {
+		return out, fmt.Errorf("%w: non-zero 32-byte wipeNonce required", ErrInvalidWipeAttestation)
+	}
+	copy(out[0:modeAttestDomainSize], modeAttestDomain)
+	copy(out[modeAttestDomainSize:modeAttestDomainSize+modeAttestNonceSize], wipeNonce)
+	copy(out[modeAttestDomainSize+modeAttestNonceSize:], body)
+	return out, nil
+}
+
+// VerifyWipeAttestation fails closed because Design v3.1 requires a replay-bound 32-byte wipeNonce
+// and a 32-byte Ed25519 device public key. Use VerifyWipeAttestationWithNonce.
 func VerifyWipeAttestation(hexProof string, expectedGen uint64, devicePubKey ed25519.PublicKey) (*ParsedWipeAttestation, error) {
+	return VerifyWipeAttestationWithNonce(hexProof, nil, expectedGen, devicePubKey)
+}
+
+// VerifyWipeAttestationWithNonce validates a 128-byte 0x8d ZEROIZE_FACTORY_RESET proof against
+// the replay-safe 120-byte Design v3.1 preimage and fails closed if devicePubKey or wipeNonce is missing.
+func VerifyWipeAttestationWithNonce(hexProof string, wipeNonce []byte, expectedGen uint64, devicePubKey ed25519.PublicKey) (*ParsedWipeAttestation, error) {
+	if len(devicePubKey) != ed25519.PublicKeySize {
+		return nil, fmt.Errorf("%w: Ed25519 device public key required (%d bytes)", ErrInvalidWipeAttestation, ed25519.PublicKeySize)
+	}
+	if len(wipeNonce) != modeAttestNonceSize || isAllZero(wipeNonce) {
+		return nil, fmt.Errorf("%w: non-zero 32-byte wipeNonce required", ErrInvalidWipeAttestation)
+	}
 	clean := strings.TrimPrefix(strings.ToLower(strings.TrimSpace(hexProof)), "0x")
 	raw, err := hex.DecodeString(clean)
 	if err != nil || len(raw) != wipeAttestationBytes {
@@ -80,16 +137,18 @@ func VerifyWipeAttestation(hexProof string, expectedGen uint64, devicePubKey ed2
 	if parsed.DeviceMode != deviceModeFactory || parsed.ZeroizedFlag != 1 {
 		return nil, fmt.Errorf("%w: device not in zeroized factory mode", ErrInvalidWipeAttestation)
 	}
-	if bytes.Equal(parsed.PrevSeedDigest[:], make([]byte, 32)) {
+	if isAllZero(parsed.PrevSeedDigest[:]) {
 		return nil, fmt.Errorf("%w: empty prevSeedDigest", ErrInvalidWipeAttestation)
 	}
 	if expectedGen > 0 && parsed.RentalGen != expectedGen {
 		return nil, fmt.Errorf("%w: rental generation mismatch (got %d want %d)", ErrInvalidWipeAttestation, parsed.RentalGen, expectedGen)
 	}
-	if len(devicePubKey) == ed25519.PublicKeySize {
-		if !ed25519.Verify(devicePubKey, raw[:64], parsed.Signature[:]) {
-			return nil, fmt.Errorf("%w: Ed25519 device signature invalid", ErrInvalidWipeAttestation)
-		}
+	preimage, err := ModeAttestationPreimageV2(raw[:modeAttestBodySize], wipeNonce)
+	if err != nil {
+		return nil, err
+	}
+	if !ed25519.Verify(devicePubKey, preimage[:], parsed.Signature[:]) {
+		return nil, fmt.Errorf("%w: Ed25519 device signature invalid", ErrInvalidWipeAttestation)
 	}
 	return parsed, nil
 }
@@ -157,9 +216,58 @@ func NewMemoryRentalRedeemStore(clock func() time.Time) *MemoryRentalRedeemStore
 	}
 }
 
+func mergeRentalRedeemRecord(prev, next RentalRedeemRecord) RentalRedeemRecord {
+	out := next
+	if prev.AssignmentID != "" {
+		out.AssignmentID = prev.AssignmentID
+	}
+	if out.BoardAddr == "" {
+		out.BoardAddr = prev.BoardAddr
+	}
+	if out.ReturnEvmAddr == "" {
+		out.ReturnEvmAddr = prev.ReturnEvmAddr
+	}
+	if out.RedeemID == "" {
+		out.RedeemID = prev.RedeemID
+	}
+	if out.TxHash8283 == "" {
+		out.TxHash8283 = prev.TxHash8283
+	}
+	if out.TxHash11155111 == "" {
+		out.TxHash11155111 = prev.TxHash11155111
+	}
+	if out.WipeAttestationHex == "" {
+		out.WipeAttestationHex = prev.WipeAttestationHex
+	}
+	if out.WipeProofDigest == "" {
+		out.WipeProofDigest = prev.WipeProofDigest
+	}
+	if prev.WipeVerified {
+		out.WipeVerified = true
+	}
+	if out.RemainingKRWC == "" {
+		out.RemainingKRWC = prev.RemainingKRWC
+	}
+	if out.USDCRedeemed == "" || (out.USDCRedeemed == "0" && prev.USDCRedeemed != "" && prev.USDCRedeemed != "0") {
+		out.USDCRedeemed = prev.USDCRedeemed
+	}
+	return out
+}
+
 func (m *MemoryRentalRedeemStore) Upsert(_ context.Context, rec RentalRedeemRecord) (RentalRedeemRecord, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	if existing, ok := m.records[rec.AssignmentID]; ok {
+		rec = mergeRentalRedeemRecord(existing, rec)
+	} else {
+		for key, existing := range m.records {
+			if existing.BranchID == rec.BranchID && existing.DeviceID == rec.DeviceID && existing.Generation == rec.Generation {
+				rec = mergeRentalRedeemRecord(existing, rec)
+				rec.AssignmentID = key
+				break
+			}
+		}
+	}
 	rec.UpdatedAt = m.clock().UTC()
 	m.records[rec.AssignmentID] = rec
 	return rec, nil
@@ -203,7 +311,7 @@ func (m *MemoryRentalRedeemStore) List(_ context.Context, branch string, limit i
 	return out, nil
 }
 
-// PostgresRentalRedeemStore persists records via migration 131 SECURITY DEFINER functions.
+// PostgresRentalRedeemStore persists records via migration 131/132 SECURITY DEFINER functions.
 type PostgresRentalRedeemStore struct {
 	DB *pgxpool.Pool
 }
@@ -218,6 +326,9 @@ type pgRentalReturnRow struct {
 	RemainingKRWC      json.Number `json:"remaining_krwc"`
 	USDCRedeemed       json.Number `json:"usdc_redeemed"`
 	RedeemID           string      `json:"redeem_id"`
+	TxHash8283         string      `json:"tx_hash_8283"`
+	TxHash11155111     string      `json:"tx_hash_11155111"`
+	OpenOrders         int         `json:"open_orders"`
 	WipeAttestationHex string      `json:"wipe_attestation_hex"`
 	WipeProofDigest    string      `json:"wipe_proof_digest"`
 	State              string      `json:"state"`
@@ -225,6 +336,14 @@ type pgRentalReturnRow struct {
 }
 
 func (r pgRentalReturnRow) toRecord() RentalRedeemRecord {
+	rem := r.RemainingKRWC.String()
+	if rem == "" {
+		rem = "0"
+	}
+	usdc := r.USDCRedeemed.String()
+	if usdc == "" {
+		usdc = "0"
+	}
 	return RentalRedeemRecord{
 		AssignmentID:       r.AssignmentID,
 		BranchID:           r.BranchID,
@@ -232,9 +351,12 @@ func (r pgRentalReturnRow) toRecord() RentalRedeemRecord {
 		Generation:         r.Generation,
 		BoardAddr:          r.BoardAddr,
 		ReturnEvmAddr:      r.ReturnEvmAddr,
-		RemainingKRWC:      r.RemainingKRWC.String(),
-		USDCRedeemed:       r.USDCRedeemed.String(),
+		RemainingKRWC:      rem,
+		USDCRedeemed:       usdc,
 		RedeemID:           r.RedeemID,
+		TxHash8283:         r.TxHash8283,
+		TxHash11155111:     r.TxHash11155111,
+		OpenOrders:         r.OpenOrders,
 		WipeAttestationHex: r.WipeAttestationHex,
 		WipeProofDigest:    r.WipeProofDigest,
 		WipeVerified:       r.WipeProofDigest != "",
@@ -250,16 +372,54 @@ func nullableStr(s string) *string {
 	return &s
 }
 
-func (p *PostgresRentalRedeemStore) Upsert(ctx context.Context, rec RentalRedeemRecord) (RentalRedeemRecord, error) {
+func isPgErrorCode(err error, code string) bool {
+	var pgErr *pgconn.PgError
+	return errors.As(err, &pgErr) && pgErr.Code == code
+}
+
+func (p *PostgresRentalRedeemStore) upsertRaw(ctx context.Context, rec RentalRedeemRecord) ([]byte, error) {
 	var raw []byte
 	err := p.DB.QueryRow(ctx,
-		`SELECT ledger.upsert_rental_return_settlement($1,$2,$3,$4,$5,$6,$7::text::numeric,$8::text::numeric,$9,$10,$11,$12)`,
+		`SELECT ledger.upsert_rental_return_settlement($1,$2,$3,$4,$5,$6,$7::text::numeric,$8::text::numeric,$9,$10,$11,$12,$13,$14,$15)`,
 		rec.AssignmentID, rec.BranchID, rec.DeviceID, rec.Generation,
 		nullableStr(rec.BoardAddr), nullableStr(rec.ReturnEvmAddr),
 		rec.RemainingKRWC, rec.USDCRedeemed,
 		nullableStr(rec.RedeemID), nullableStr(rec.WipeAttestationHex),
 		nullableStr(rec.WipeProofDigest), rec.State,
+		nullableStr(rec.TxHash8283), nullableStr(rec.TxHash11155111), rec.OpenOrders,
 	).Scan(&raw)
+	if isPgErrorCode(err, "42883") {
+		// Backward-compatible fallback for databases at migration 131 before 132 adds the 3 trailing args.
+		err = p.DB.QueryRow(ctx,
+			`SELECT ledger.upsert_rental_return_settlement($1,$2,$3,$4,$5,$6,$7::text::numeric,$8::text::numeric,$9,$10,$11,$12)`,
+			rec.AssignmentID, rec.BranchID, rec.DeviceID, rec.Generation,
+			nullableStr(rec.BoardAddr), nullableStr(rec.ReturnEvmAddr),
+			rec.RemainingKRWC, rec.USDCRedeemed,
+			nullableStr(rec.RedeemID), nullableStr(rec.WipeAttestationHex),
+			nullableStr(rec.WipeProofDigest), rec.State,
+		).Scan(&raw)
+	}
+	return raw, err
+}
+
+func (p *PostgresRentalRedeemStore) Upsert(ctx context.Context, rec RentalRedeemRecord) (RentalRedeemRecord, error) {
+	if rec.RemainingKRWC == "" {
+		rec.RemainingKRWC = "0"
+	}
+	if rec.USDCRedeemed == "" {
+		rec.USDCRedeemed = "0"
+	}
+	if prev, err := p.Get(ctx, rec.BranchID, rec.DeviceID, rec.Generation); err == nil && prev.AssignmentID != "" {
+		rec = mergeRentalRedeemRecord(prev, rec)
+	}
+	raw, err := p.upsertRaw(ctx, rec)
+	if isPgErrorCode(err, "23505") {
+		// Handle concurrent insert or retry with a fresh assignmentId for the same (branch_id, device_id, generation).
+		if prev, gErr := p.Get(ctx, rec.BranchID, rec.DeviceID, rec.Generation); gErr == nil && prev.AssignmentID != "" {
+			rec = mergeRentalRedeemRecord(prev, rec)
+			raw, err = p.upsertRaw(ctx, rec)
+		}
+	}
 	if err != nil {
 		return RentalRedeemRecord{}, err
 	}
@@ -270,9 +430,15 @@ func (p *PostgresRentalRedeemStore) Upsert(ctx context.Context, rec RentalRedeem
 		return RentalRedeemRecord{}, err
 	}
 	out := row.toRecord()
-	out.TxHash8283 = rec.TxHash8283
-	out.TxHash11155111 = rec.TxHash11155111
-	out.OpenOrders = rec.OpenOrders
+	if out.TxHash8283 == "" {
+		out.TxHash8283 = rec.TxHash8283
+	}
+	if out.TxHash11155111 == "" {
+		out.TxHash11155111 = rec.TxHash11155111
+	}
+	if out.OpenOrders == 0 {
+		out.OpenOrders = rec.OpenOrders
+	}
 	return out, nil
 }
 
@@ -327,6 +493,7 @@ type RentalRedeemWipeRequest struct {
 	ValidBefore        uint64 `json:"validBefore,omitempty"`
 	AuthNonce          string `json:"authNonce,omitempty"`
 	EIP3009AuthSig     string `json:"eip3009AuthSig,omitempty"`
+	WipeNonce          string `json:"wipeNonce,omitempty"`
 	WipeAttestationHex string `json:"wipeAttestationHex,omitempty"`
 }
 
@@ -407,11 +574,41 @@ func (o *RentalRedeemOrchestrator) Execute(ctx context.Context, branch, device s
 		State:         "pending_sweep",
 	}
 
-	// Load existing progress if this is step 2 (e.g. wipe attestation uploaded after reverse swap completed).
-	if prev, err := o.Store.Get(ctx, branch, device, req.Generation); err == nil && prev.AssignmentID == req.AssignmentID {
+	// Load existing progress for (branch, device, generation) even if a retry sends a fresh assignmentId.
+	if prev, err := o.Store.Get(ctx, branch, device, req.Generation); err == nil {
+		if prev.BoardAddr != "" && !strings.EqualFold(prev.BoardAddr, board.Hex()) {
+			return RentalRedeemRecord{}, fmt.Errorf("%w: boardAddr mismatch for existing settlement", ErrInvalidRedeemWipeInput)
+		}
 		rec = prev
+		rec.BoardAddr = strings.ToLower(board.Hex())
+		rec.OpenOrders = 0
 		if req.ReturnEvmAddr != "" {
 			rec.ReturnEvmAddr = strings.ToLower(req.ReturnEvmAddr)
+		}
+		if (rec.RemainingKRWC == "" || rec.RemainingKRWC == "0") && residual.Sign() > 0 {
+			rec.RemainingKRWC = residual.String()
+		}
+	}
+
+	// Pre-validate 0x8d wipe attestation & replay-bound wipeNonce fail-closed BEFORE any on-chain swap.
+	var parsedWipe *ParsedWipeAttestation
+	if strings.TrimSpace(req.WipeAttestationHex) != "" {
+		if o.DeviceKeys == nil {
+			return rec, fmt.Errorf("%w: device key lookup not configured", ErrInvalidWipeAttestation)
+		}
+		wipeNonce, err := parseWipeNonce(req.WipeNonce)
+		if err != nil {
+			return rec, err
+		}
+		pubKey := o.DeviceKeys(branch, device)
+		parsed, err := VerifyWipeAttestationWithNonce(req.WipeAttestationHex, wipeNonce, uint64(req.Generation), pubKey)
+		if err != nil {
+			return rec, err
+		}
+		parsedWipe = parsed
+	} else if strings.TrimSpace(req.WipeNonce) != "" {
+		if _, err := parseWipeNonce(req.WipeNonce); err != nil {
+			return rec, err
 		}
 	}
 
@@ -429,12 +626,20 @@ func (o *RentalRedeemOrchestrator) Execute(ctx context.Context, branch, device s
 		if err != nil {
 			return rec, err
 		}
-		rec.RedeemID = swapOrder.RedeemID
-		rec.USDCRedeemed = swapOrder.USDCAmount
-		rec.TxHash8283 = swapOrder.TxHash8283
-		rec.TxHash11155111 = swapOrder.TxHash11155111
+		if swapOrder.RedeemID != "" {
+			rec.RedeemID = swapOrder.RedeemID
+		}
+		if swapOrder.USDCAmount != "" {
+			rec.USDCRedeemed = swapOrder.USDCAmount
+		}
+		if swapOrder.TxHash8283 != "" {
+			rec.TxHash8283 = swapOrder.TxHash8283
+		}
+		if swapOrder.TxHash11155111 != "" {
+			rec.TxHash11155111 = swapOrder.TxHash11155111
+		}
 		switch swapOrder.State {
-		case "usdc_redeemed_11155111":
+		case "usdc_redeemed_11155111", "completed", "completed_8283":
 			rec.State = "redeemed_11155111"
 		case "won_locked_8283", "witnessed":
 			rec.State = "swept_8283"
@@ -443,20 +648,12 @@ func (o *RentalRedeemOrchestrator) Execute(ctx context.Context, branch, device s
 		}
 	}
 
-	// Step 4: Verify 0x8d wipe attestation proof if provided.
-	if strings.TrimSpace(req.WipeAttestationHex) != "" {
-		var pubKey ed25519.PublicKey
-		if o.DeviceKeys != nil {
-			pubKey = o.DeviceKeys(branch, device)
-		}
-		parsed, err := VerifyWipeAttestation(req.WipeAttestationHex, uint64(req.Generation), pubKey)
-		if err != nil {
-			return rec, err
-		}
+	// Step 4: Record verified 0x8d wipe attestation proof if provided.
+	if parsedWipe != nil {
 		rec.WipeAttestationHex = "0x" + strings.TrimPrefix(strings.ToLower(strings.TrimSpace(req.WipeAttestationHex)), "0x")
-		rec.WipeProofDigest = "0x" + hex.EncodeToString(parsed.Digest[:])
+		rec.WipeProofDigest = "0x" + hex.EncodeToString(parsedWipe.Digest[:])
 		rec.WipeVerified = true
-		if residual.Sign() == 0 || rec.State == "redeemed_11155111" {
+		if residual.Sign() == 0 || rec.State == "redeemed_11155111" || rec.State == "closed" {
 			rec.State = "closed"
 		} else {
 			rec.State = "wiped_factory"
@@ -541,6 +738,12 @@ func (o *RentalRedeemOrchestrator) HandleRedeemWipe(w http.ResponseWriter, r *ht
 		case errors.Is(err, exchange.ErrCircuitBreakerTripped):
 			status = http.StatusServiceUnavailable
 			code = "CIRCUIT_BREAKER_TRIPPED"
+		case errors.Is(err, exchange.ErrInsufficientLiquidity):
+			status = http.StatusConflict
+			code = "INSUFFICIENT_LIQUIDITY"
+		case errors.Is(err, exchange.ErrReceiptNotFinal):
+			status = http.StatusAccepted
+			code = "AWAITING_FINALITY"
 		}
 		writeSettlementJSON(w, status, map[string]any{"status": "error", "error": code, "detail": err.Error(), "settlement": rec})
 		return

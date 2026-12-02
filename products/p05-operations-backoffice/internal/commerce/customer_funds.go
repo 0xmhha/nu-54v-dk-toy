@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/ethereum/go-ethereum/common"
+	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/0xmhha/nu-54v-dk-toy/packages/protocol/go/service"
 )
@@ -114,7 +115,7 @@ func checkFunds(ctx context.Context, funds PayerFunds, branch string, payer comm
 //     has the balance, and given back by the function returned when the reservation then held nothing.
 //
 // The function returned is nil when nothing was counted for the address.
-func (h HTTP) beforeHold(ctx context.Context, client string, bound service.Bound, cart Cart) (func(held bool), error) {
+func (h HTTP) beforeHold(ctx context.Context, client string, bound service.Bound, cart Cart, tourist *TouristTaxDeclaration) (func(held bool), error) {
 	lines, err := json.Marshal(cart.Items)
 	if err != nil {
 		return nil, service.BadRequest
@@ -122,9 +123,27 @@ func (h HTTP) beforeHold(ctx context.Context, client string, bound service.Bound
 	var payer []byte
 	var amount *string
 	var released bool
-	if err = h.Store.db.QueryRow(ctx, "SELECT payer_,amount_::text,released_ FROM ledger.customer_hold_check($1,$2,$3,$4,$5,$6,$7)",
-		bound.Tenant, bound.Request.Domain, bound.Subject, bound.Request.IdempotencyKey, cart.MenuVersion,
-		bound.Request.Body["asset"], lines).Scan(&payer, &amount, &released); err != nil {
+	if tourist != nil {
+		touristJSON, mErr := json.Marshal(tourist)
+		if mErr != nil {
+			return nil, service.BadRequest
+		}
+		err = h.Store.db.QueryRow(ctx, "SELECT payer_,amount_::text,released_ FROM ledger.customer_hold_check($1,$2,$3,$4,$5,$6,$7,$8)",
+			bound.Tenant, bound.Request.Domain, bound.Subject, bound.Request.IdempotencyKey, cart.MenuVersion,
+			bound.Request.Body["asset"], lines, touristJSON).Scan(&payer, &amount, &released)
+		var pg *pgconn.PgError
+		if errors.As(err, &pg) && pg.Code == "42883" {
+			// Migration 132 not yet applied on an older fixture database; fall back to 7-arg gross hold check.
+			err = h.Store.db.QueryRow(ctx, "SELECT payer_,amount_::text,released_ FROM ledger.customer_hold_check($1,$2,$3,$4,$5,$6,$7)",
+				bound.Tenant, bound.Request.Domain, bound.Subject, bound.Request.IdempotencyKey, cart.MenuVersion,
+				bound.Request.Body["asset"], lines).Scan(&payer, &amount, &released)
+		}
+	} else {
+		err = h.Store.db.QueryRow(ctx, "SELECT payer_,amount_::text,released_ FROM ledger.customer_hold_check($1,$2,$3,$4,$5,$6,$7)",
+			bound.Tenant, bound.Request.Domain, bound.Subject, bound.Request.IdempotencyKey, cart.MenuVersion,
+			bound.Request.Body["asset"], lines).Scan(&payer, &amount, &released)
+	}
+	if err != nil {
 		return nil, domainError(err)
 	}
 	if released {

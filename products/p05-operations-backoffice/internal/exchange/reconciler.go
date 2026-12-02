@@ -10,6 +10,8 @@ import (
 	"time"
 )
 
+const exchangeReconcilerAdvisoryLockID int64 = 0x4e553534_45584348 // "NU54EXCH"
+
 // Discrepancy describes a mismatch or completion lag detected by the Reconciler.
 type Discrepancy struct {
 	OrderID    string    `json:"orderId"`
@@ -26,6 +28,7 @@ type ReconcileReport struct {
 	ForwardRetried     int           `json:"forwardRetried"`
 	ReverseRetried     int           `json:"reverseRetried"`
 	CircuitBreakerTrip bool          `json:"circuitBreakerTripped"`
+	Skipped            bool          `json:"skipped,omitempty"`
 	Discrepancies      []Discrepancy `json:"discrepancies"`
 }
 
@@ -40,6 +43,7 @@ type Reconciler struct {
 	httpClient       *http.Client
 	clock            func() time.Time
 
+	runMu      sync.Mutex // non-overlapping single-runner guard
 	mu         sync.RWMutex
 	lastReport ReconcileReport
 }
@@ -81,7 +85,39 @@ func (rec *Reconciler) LastReport() ReconcileReport {
 
 // ReconcileOnce scans open orders, re-drives stuck in-flight payouts, and trips the circuit breaker
 // if any open deposit or locked redeem exceeds MaxCompletionLag (6 hours).
+// Overlapping invocations skip immediately so concurrent ticks cannot double-submit.
 func (rec *Reconciler) ReconcileOnce(ctx context.Context) (ReconcileReport, error) {
+	if !rec.runMu.TryLock() {
+		skipped := rec.LastReport()
+		skipped.Skipped = true
+		return skipped, nil
+	}
+	defer rec.runMu.Unlock()
+
+	if pgStore, ok := rec.store.(*PostgresStore); ok && pgStore != nil && pgStore.DB != nil {
+		conn, err := pgStore.DB.Acquire(ctx)
+		if err != nil {
+			return rec.LastReport(), err
+		}
+		var acquired bool
+		if err := conn.QueryRow(ctx, `SELECT pg_try_advisory_lock($1)`, exchangeReconcilerAdvisoryLockID).Scan(&acquired); err != nil {
+			conn.Release()
+			return rec.LastReport(), err
+		}
+		if !acquired {
+			conn.Release()
+			skipped := rec.LastReport()
+			skipped.Skipped = true
+			return skipped, nil
+		}
+		defer func() {
+			unlockCtx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+			defer cancel()
+			_, _ = conn.Exec(unlockCtx, `SELECT pg_advisory_unlock($1)`, exchangeReconcilerAdvisoryLockID)
+			conn.Release()
+		}()
+	}
+
 	now := rec.clock().UTC()
 	report := ReconcileReport{
 		CheckedAt:     now,
@@ -111,15 +147,8 @@ func (rec *Reconciler) ReconcileOnce(ctx context.Context) (ReconcileReport, erro
 			}
 			// Even if the breaker tripped, continue settling in-flight deposits!
 			if rec.relayer != nil {
-				var wire ForwardQuoteWire
-				if json.Unmarshal(o.QuotePayload, &wire) == nil {
-					if cq, qErr := wireToForwardQuote(wire); qErr == nil {
-						if qSig, sErr := decodeHexBytes(o.QuoterSig); sErr == nil && len(qSig) == 65 {
-							if updated, sErr := rec.relayer.settleInFlightForward(ctx, o, cq, qSig, false); sErr == nil && updated.State != o.State {
-								report.ForwardRetried++
-							}
-						}
-					}
+				if updated, sErr := rec.relayer.ReconcileForward(ctx, o.DepositID); sErr == nil && updated.State != o.State {
+					report.ForwardRetried++
 				}
 			}
 		}
@@ -147,15 +176,8 @@ func (rec *Reconciler) ReconcileOnce(ctx context.Context) (ReconcileReport, erro
 				})
 			}
 			if rec.relayer != nil {
-				var wire ReverseQuoteWire
-				if json.Unmarshal(o.QuotePayload, &wire) == nil {
-					if rq, qErr := wireToReverseQuote(wire); qErr == nil {
-						if qSig, sErr := decodeHexBytes(o.QuoterSig); sErr == nil && len(qSig) == 65 {
-							if updated, sErr := rec.relayer.settleInFlightReverse(ctx, o, rq, qSig); sErr == nil && updated.State != o.State {
-								report.ReverseRetried++
-							}
-						}
-					}
+				if updated, sErr := rec.relayer.ReconcileReverse(ctx, o.RedeemID); sErr == nil && (updated.State != o.State || updated.TxHash11155111 != o.TxHash11155111) {
+					report.ReverseRetried++
 				}
 			}
 		}

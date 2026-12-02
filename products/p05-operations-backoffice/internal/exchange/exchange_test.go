@@ -12,13 +12,18 @@ import (
 	"net/http/httptest"
 	"os"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/0xmhha/nu-54v-dk-toy/packages/protocol/go/charge"
 	"github.com/0xmhha/nu-54v-dk-toy/packages/protocol/go/service"
 	"github.com/ethereum/go-ethereum/common"
+	"github.com/ethereum/go-ethereum/core/types"
 	"github.com/ethereum/go-ethereum/crypto"
+	"github.com/ethereum/go-ethereum/ethclient"
+	"github.com/ethereum/go-ethereum/rpc"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 )
@@ -417,4 +422,632 @@ func TestPostgresExchangeStoreMigration131(t *testing.T) {
 	if err != nil || loaded == nil || !loaded.Tripped {
 		t.Fatalf("LoadCircuitBreaker failed: %+v (%v)", loaded, err)
 	}
+}
+
+func TestReverseSwapCallsSubmitCompleteRedeemAndSweepsWonPool(t *testing.T) {
+	f := newTestFixture(t, false)
+	ctx := context.Background()
+	payerAddr := crypto.PubkeyToAddress(f.payerKey.PublicKey)
+	boardAddr := crypto.PubkeyToAddress(f.boardKey.PublicKey)
+
+	poolBefore, _ := f.sim.WonPoolAvailableWon(ctx)
+
+	// Forward swap 20 USDC -> 28,000 KRW (2,800,000 in 0.01 won).
+	fq, err := f.engine.Quoter.QuoteForward(ctx, ForwardQuoteRequest{
+		Board: boardAddr.Hex(), Payer: payerAddr.Hex(), USDCAmount: "20000000",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	depID := common.HexToHash(fq.DepositID)
+	fwdDigest, err := charge.ReceiveWithAuthorizationDigest(
+		f.sim.SepoliaUSDName, "1", big.NewInt(int64(f.engine.Deployment.SourceChainID)),
+		f.engine.Deployment.SepoliaUSDCAddr, payerAddr, f.engine.Deployment.ChargeDepositAddr,
+		big.NewInt(20_000_000), big.NewInt(0), new(big.Int).SetUint64(fq.ExpiresAt), depID,
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	fwdSig, err := charge.SignDigest(f.payerKey, fwdDigest)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.engine.Relayer.SubmitForward(ctx, fq.DepositID, "0x"+hex.EncodeToString(fwdSig), false); err != nil {
+		t.Fatal(err)
+	}
+
+	poolAfterFwd, _ := f.sim.WonPoolAvailableWon(ctx)
+	if new(big.Int).Sub(poolBefore, poolAfterFwd).Cmp(big.NewInt(2_800_000)) != 0 {
+		t.Fatalf("expected WonPool reduced by 2,800,000; before=%s after=%s", poolBefore, poolAfterFwd)
+	}
+
+	// Reverse swap 14,000 KRW (1,400,000) -> 10 USDC, then verify WonReturnVault.completeRedeem ran!
+	rq, err := f.engine.Quoter.QuoteReverse(ctx, ReverseQuoteRequest{
+		OriginDepositID: fq.DepositID,
+		Board:           boardAddr.Hex(),
+		Beneficiary:     payerAddr.Hex(),
+		WonAmount:       "1400000",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	nonce := crypto.Keccak256Hash([]byte("complete-redeem-nonce"))
+	validBefore := uint64(f.now.Add(15 * time.Minute).Unix())
+	revDigest, err := charge.TransferWithAuthorizationDigest(
+		f.sim.WonTokenName, "1", big.NewInt(int64(f.engine.Deployment.WonChainID)),
+		f.engine.Deployment.WonAssetAddr, boardAddr, f.engine.Deployment.ReturnVaultAddr,
+		big.NewInt(1_400_000), big.NewInt(0), new(big.Int).SetUint64(validBefore), nonce,
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	revSig, err := charge.SignDigest(f.boardKey, revDigest)
+	if err != nil {
+		t.Fatal(err)
+	}
+	revOrder, err := f.engine.Relayer.SubmitReverse(ctx, ReverseSubmitInput{
+		RedeemID:    rq.RedeemID,
+		ValidAfter:  0,
+		ValidBefore: validBefore,
+		AuthNonce:   nonce.Hex(),
+		AuthSig:     "0x" + hex.EncodeToString(revSig),
+	})
+	if err != nil {
+		t.Fatalf("SubmitReverse failed: %v", err)
+	}
+	redeemID := common.HexToHash(rq.RedeemID)
+	if revOrder.State != "usdc_redeemed_11155111" || revOrder.CompleteTxHash8283 == "" {
+		t.Fatalf("expected completed reverse with CompleteTxHash8283, got %+v", revOrder)
+	}
+	if !f.sim.IsRedeemCompleted(redeemID) {
+		t.Fatal("expected WonReturnVault.completeRedeem to be recorded on chain 8283")
+	}
+	if f.sim.VaultLockedWon().Sign() != 0 {
+		t.Fatalf("expected WonReturnVault locked KRWC to sweep to 0, got %s", f.sim.VaultLockedWon())
+	}
+	poolAfterRev, _ := f.sim.WonPoolAvailableWon(ctx)
+	if new(big.Int).Sub(poolAfterRev, poolAfterFwd).Cmp(big.NewInt(1_400_000)) != 0 {
+		t.Fatalf("expected WonPool reclaimed 1,400,000; afterFwd=%s afterRev=%s", poolAfterFwd, poolAfterRev)
+	}
+
+	// Direct AttestReverseComplete produces a valid EIP-712 RedeemCompleteDigest signature.
+	sepBlock := crypto.Keccak256Hash([]byte("sepolia-finalized-block"))
+	validUntil := big.NewInt(f.now.Add(30 * time.Minute).Unix())
+	compSig, err := f.engine.Witness.AttestReverseComplete(ctx, redeemID, sepBlock, validUntil)
+	if err != nil {
+		t.Fatalf("AttestReverseComplete failed: %v", err)
+	}
+	vaultDomain, err := charge.RedeemDomain(big.NewInt(int64(f.engine.Deployment.WonChainID)), f.engine.Deployment.ReturnVaultAddr)
+	if err != nil {
+		t.Fatal(err)
+	}
+	compDigest, err := charge.RedeemCompleteDigest(vaultDomain, redeemID, sepBlock, big.NewInt(0), validUntil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !charge.VerifySignature(compDigest, compSig, f.engine.Witness.Address()) {
+		t.Fatal("AttestReverseComplete signature did not recover witness address")
+	}
+}
+
+type handlerRoundTripper struct {
+	handler http.Handler
+}
+
+func (rt handlerRoundTripper) RoundTrip(req *http.Request) (*http.Response, error) {
+	rec := httptest.NewRecorder()
+	rt.handler.ServeHTTP(rec, req)
+	return rec.Result(), nil
+}
+
+func newInProcEthClient(t *testing.T, handler http.HandlerFunc) *ethclient.Client {
+	t.Helper()
+	rc, err := rpc.DialOptions(context.Background(), "http://inproc.rpc", rpc.WithHTTPClient(&http.Client{
+		Transport: handlerRoundTripper{handler: handler},
+	}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	client := ethclient.NewClient(rc)
+	t.Cleanup(client.Close)
+	return client
+}
+
+type pendingVerifierWrapper struct {
+	ChainVerifier
+	depositNotFinal bool
+}
+
+func (p *pendingVerifierWrapper) VerifyDepositReceipt(ctx context.Context, depositID, txHash common.Hash, payer, board common.Address, usdcAmt *big.Int, allowSafe bool) (FinalizedEvidence, error) {
+	if p.depositNotFinal {
+		return FinalizedEvidence{}, ErrReceiptNotFinal
+	}
+	return p.ChainVerifier.VerifyDepositReceipt(ctx, depositID, txHash, payer, board, usdcAmt, allowSafe)
+}
+
+func TestReceiptNotFinalReturnsHTTP202AndDistinguishesMismatch(t *testing.T) {
+	ctx := context.Background()
+	deploy := DefaultDeploymentConfig()
+	depositID := crypto.Keccak256Hash([]byte("rpc-dep-1"))
+	txHash := crypto.Keccak256Hash([]byte("rpc-tx-1"))
+	payer := common.HexToAddress("0x1111111111111111111111111111111111111111")
+	board := common.HexToAddress("0x2222222222222222222222222222222222222222")
+	beneficiary := common.HexToAddress("0x3333333333333333333333333333333333333333")
+
+	// Construct canonical header for block 10 so canonHeader.Hash() == receipt.BlockHash.
+	blockHeader := &types.Header{
+		Number:      big.NewInt(10),
+		Difficulty:  big.NewInt(0),
+		GasLimit:    30_000_000,
+		Time:        1700000000,
+		ParentHash:  common.HexToHash("0x01"),
+		Root:        types.EmptyRootHash,
+		TxHash:      types.EmptyTxsHash,
+		ReceiptHash: types.EmptyReceiptsHash,
+		UncleHash:   types.EmptyUncleHash,
+	}
+	blockHash := blockHeader.Hash()
+
+	var rpcMode atomic.Value
+	rpcMode.Store("not_found")
+
+	depData, err := witnessEventsABI.Events["Deposited"].Inputs.NonIndexed().Pack(
+		big.NewInt(20_000_000), big.NewInt(2_800_000), big.NewInt(140_000), uint8(1), uint64(1700000600), uint64(1700007800), depositID,
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	wrongDepData, err := witnessEventsABI.Events["Deposited"].Inputs.NonIndexed().Pack(
+		big.NewInt(99_000_000), big.NewInt(2_800_000), big.NewInt(140_000), uint8(1), uint64(1700000600), uint64(1700007800), depositID,
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	paidData, err := witnessEventsABI.Events["Paid"].Inputs.NonIndexed().Pack(
+		big.NewInt(2_800_000), big.NewInt(2_800_000), big.NewInt(140_000), true, big.NewInt(int64(deploy.SourceChainID)), deploy.ChargeDepositAddr, blockHash,
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	redeemInData, err := witnessEventsABI.Events["RedeemInitiated"].Inputs.NonIndexed().Pack(
+		beneficiary, big.NewInt(1_400_000), big.NewInt(10_000_000), big.NewInt(140_000), uint64(1700003600),
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	redeemedData, err := witnessEventsABI.Events["Redeemed"].Inputs.NonIndexed().Pack(
+		big.NewInt(1_400_000), big.NewInt(10_000_000), blockHash,
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	makeLog := func(addr common.Address, topics []common.Hash, data []byte) map[string]any {
+		tHex := make([]string, len(topics))
+		for i, tp := range topics {
+			tHex[i] = tp.Hex()
+		}
+		return map[string]any{
+			"address":          addr.Hex(),
+			"topics":           tHex,
+			"data":             "0x" + hex.EncodeToString(data),
+			"blockNumber":      "0xa",
+			"transactionHash":  txHash.Hex(),
+			"transactionIndex": "0x0",
+			"blockHash":        blockHash.Hex(),
+			"logIndex":         "0x0",
+			"removed":          false,
+		}
+	}
+
+	client := newInProcEthClient(t, func(w http.ResponseWriter, r *http.Request) {
+		var req struct {
+			ID     any               `json:"id"`
+			Method string            `json:"method"`
+			Params []json.RawMessage `json:"params"`
+		}
+		_ = json.NewDecoder(r.Body).Decode(&req)
+		mode := rpcMode.Load().(string)
+		var res any
+		switch req.Method {
+		case "eth_getTransactionReceipt":
+			switch mode {
+			case "not_found":
+				res = nil
+			case "reverted":
+				res = map[string]any{
+					"transactionHash": txHash.Hex(), "blockNumber": "0xa", "blockHash": blockHash.Hex(),
+					"status": "0x0", "cumulativeGasUsed": "0x5208", "gasUsed": "0x5208",
+					"logs": []any{}, "logsBloom": "0x" + strings.Repeat("00", 256),
+				}
+			case "wrong_amount":
+				res = map[string]any{
+					"transactionHash": txHash.Hex(), "blockNumber": "0xa", "blockHash": blockHash.Hex(),
+					"status": "0x1", "cumulativeGasUsed": "0x5208", "gasUsed": "0x5208",
+					"logs":      []any{makeLog(deploy.ChargeDepositAddr, []common.Hash{topicDeposited, depositID, common.BytesToHash(payer.Bytes()), common.BytesToHash(board.Bytes())}, wrongDepData)},
+					"logsBloom": "0x" + strings.Repeat("00", 256),
+				}
+			case "valid_all":
+				res = map[string]any{
+					"transactionHash": txHash.Hex(), "blockNumber": "0xa", "blockHash": blockHash.Hex(),
+					"status": "0x1", "cumulativeGasUsed": "0x5208", "gasUsed": "0x5208",
+					"logs": []any{
+						makeLog(deploy.ChargeDepositAddr, []common.Hash{topicDeposited, depositID, common.BytesToHash(payer.Bytes()), common.BytesToHash(board.Bytes())}, depData),
+						makeLog(deploy.WonPoolAddr, []common.Hash{topicPaid, depositID, common.BytesToHash(board.Bytes()), common.BytesToHash(payer.Bytes())}, paidData),
+						makeLog(deploy.ReturnVaultAddr, []common.Hash{topicRedeemIn, depositID, depositID, common.BytesToHash(board.Bytes())}, redeemInData),
+						makeLog(deploy.WonRedeemAddr, []common.Hash{topicRedeemed, depositID, depositID, common.BytesToHash(beneficiary.Bytes())}, redeemedData),
+					},
+					"logsBloom": "0x" + strings.Repeat("00", 256),
+				}
+			}
+		case "eth_getBlockByNumber":
+			res = blockHeader
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]any{"jsonrpc": "2.0", "id": req.ID, "result": res})
+	})
+
+	v := &RPCChainVerifier{Sepolia: client, StableNet: client, Deployment: deploy}
+
+	// 1. Missing receipt -> ErrReceiptNotFinal (NOT ErrReceiptMismatch).
+	if _, err := v.VerifyDepositReceipt(ctx, depositID, txHash, payer, board, big.NewInt(20_000_000), false); !errors.Is(err, ErrReceiptNotFinal) {
+		t.Fatalf("expected ErrReceiptNotFinal for nil receipt, got %v", err)
+	}
+
+	// 2. Reverted receipt -> ErrReceiptMismatch.
+	rpcMode.Store("reverted")
+	if _, err := v.VerifyDepositReceipt(ctx, depositID, txHash, payer, board, big.NewInt(20_000_000), false); !errors.Is(err, ErrReceiptMismatch) {
+		t.Fatalf("expected ErrReceiptMismatch for reverted tx, got %v", err)
+	}
+
+	// 3. Mismatched event amount -> ErrReceiptMismatch.
+	rpcMode.Store("wrong_amount")
+	if _, err := v.VerifyDepositReceipt(ctx, depositID, txHash, payer, board, big.NewInt(20_000_000), false); !errors.Is(err, ErrReceiptMismatch) {
+		t.Fatalf("expected ErrReceiptMismatch for wrong event amount, got %v", err)
+	}
+
+	// 4. Valid event data decoded cleanly across all 4 verifiers (including fast flag & beneficiary).
+	rpcMode.Store("valid_all")
+	if _, err := v.VerifyDepositReceipt(ctx, depositID, txHash, payer, board, big.NewInt(20_000_000), false); err != nil {
+		t.Fatalf("VerifyDepositReceipt valid failed: %v", err)
+	}
+	paidEv, err := v.VerifyWonPaidReceipt(ctx, depositID, txHash, board, big.NewInt(2_800_000))
+	if err != nil || !paidEv.Fast {
+		t.Fatalf("VerifyWonPaidReceipt failed or fast not decoded: %+v (%v)", paidEv, err)
+	}
+	if _, err := v.VerifyRedeemInitiatedReceipt(ctx, depositID, txHash, board, beneficiary, big.NewInt(1_400_000), big.NewInt(10_000_000)); err != nil {
+		t.Fatalf("VerifyRedeemInitiatedReceipt valid failed: %v", err)
+	}
+	if _, err := v.VerifyRedeemInitiatedReceipt(ctx, depositID, txHash, board, payer, big.NewInt(1_400_000), big.NewInt(10_000_000)); !errors.Is(err, ErrReceiptMismatch) {
+		t.Fatalf("expected ErrReceiptMismatch on beneficiary mismatch, got %v", err)
+	}
+	if _, err := v.VerifyWonRedeemedReceipt(ctx, depositID, txHash, beneficiary, big.NewInt(1_400_000), big.NewInt(10_000_000)); err != nil {
+		t.Fatalf("VerifyWonRedeemedReceipt valid failed: %v", err)
+	}
+
+	// 5. HTTP layer maps ErrReceiptNotFinal -> 202 Accepted (AWAITING_FINALITY).
+	f := newTestFixture(t, false)
+	wrapped := &pendingVerifierWrapper{ChainVerifier: f.sim, depositNotFinal: true}
+	f.engine.Witness.verifier = wrapped
+	f.sim.VerifyAuthSig = false
+	fq, err := f.engine.Quoter.QuoteForward(ctx, ForwardQuoteRequest{Board: board.Hex(), Payer: payer.Hex(), USDCAmount: "10000000"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	body, _ := json.Marshal(map[string]any{"depositId": fq.DepositID, "authorization": "0x" + strings.Repeat("11", 64) + "1b"})
+	rec := httptest.NewRecorder()
+	f.mux.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/v2/exchange/forward/submit", bytes.NewReader(body)))
+	if rec.Code != http.StatusAccepted {
+		t.Fatalf("expected HTTP 202 Accepted on ErrReceiptNotFinal, got %d: %s", rec.Code, rec.Body.String())
+	}
+	if !strings.Contains(rec.Body.String(), "AWAITING_FINALITY") {
+		t.Fatalf("expected AWAITING_FINALITY body, got %s", rec.Body.String())
+	}
+}
+
+func TestRPCLiquidityReaderAndTokenVersion(t *testing.T) {
+	ctx := context.Background()
+	deploy := DefaultDeploymentConfig()
+	deploy.WonAssetDecimals = 18
+
+	balSel := hex.EncodeToString(erc20LiquidityABI.Methods["balanceOf"].ID)
+	scaleSel := hex.EncodeToString(wonPoolReadABI.Methods["unitScale"].ID)
+	heldSel := hex.EncodeToString(chargeDepositReadABI.Methods["totalHeld"].ID)
+	verSel := hex.EncodeToString(erc20LiquidityABI.Methods["version"].ID)
+
+	packU256 := func(v *big.Int) string {
+		b := make([]byte, 32)
+		v.FillBytes(b)
+		return "0x" + hex.EncodeToString(b)
+	}
+	ten16 := new(big.Int).Exp(big.NewInt(10), big.NewInt(16), nil) // 10^(18-2)
+	// WonPool holds 1,234,500 * 10^16 wei = 12,345.00 KRW (1,234,500 in 0.01 won).
+	wonWei := new(big.Int).Mul(big.NewInt(1_234_500), ten16)
+
+	var versionSupported atomic.Bool
+	versionSupported.Store(true)
+
+	client := newInProcEthClient(t, func(w http.ResponseWriter, r *http.Request) {
+		var req struct {
+			ID     any               `json:"id"`
+			Method string            `json:"method"`
+			Params []json.RawMessage `json:"params"`
+		}
+		_ = json.NewDecoder(r.Body).Decode(&req)
+		var call struct {
+			To    string `json:"to"`
+			Data  string `json:"data"`
+			Input string `json:"input"`
+		}
+		if len(req.Params) > 0 {
+			_ = json.Unmarshal(req.Params[0], &call)
+		}
+		in := strings.TrimPrefix(strings.ToLower(call.Data), "0x")
+		if in == "" {
+			in = strings.TrimPrefix(strings.ToLower(call.Input), "0x")
+		}
+		to := common.HexToAddress(call.To)
+		w.Header().Set("Content-Type", "application/json")
+		switch {
+		case strings.HasPrefix(in, balSel) && to == deploy.WonAssetAddr:
+			_ = json.NewEncoder(w).Encode(map[string]any{"jsonrpc": "2.0", "id": req.ID, "result": packU256(wonWei)})
+		case strings.HasPrefix(in, scaleSel) && to == deploy.WonPoolAddr:
+			_ = json.NewEncoder(w).Encode(map[string]any{"jsonrpc": "2.0", "id": req.ID, "result": packU256(ten16)})
+		case strings.HasPrefix(in, heldSel) && to == deploy.ChargeDepositAddr:
+			_ = json.NewEncoder(w).Encode(map[string]any{"jsonrpc": "2.0", "id": req.ID, "result": packU256(big.NewInt(25_000_000))})
+		case strings.HasPrefix(in, balSel) && to == deploy.SepoliaUSDCAddr:
+			// Contract balance is higher than totalHeld (e.g. includes credited refunds); reader must pick min = totalHeld.
+			_ = json.NewEncoder(w).Encode(map[string]any{"jsonrpc": "2.0", "id": req.ID, "result": packU256(big.NewInt(40_000_000))})
+		case strings.HasPrefix(in, verSel):
+			if !versionSupported.Load() {
+				_ = json.NewEncoder(w).Encode(map[string]any{"jsonrpc": "2.0", "id": req.ID, "error": map[string]any{"code": -32000, "message": "execution reverted"}})
+				return
+			}
+			encoded, _ := erc20LiquidityABI.Methods["version"].Outputs.Pack("2")
+			_ = json.NewEncoder(w).Encode(map[string]any{"jsonrpc": "2.0", "id": req.ID, "result": "0x" + hex.EncodeToString(encoded)})
+		default:
+			_ = json.NewEncoder(w).Encode(map[string]any{"jsonrpc": "2.0", "id": req.ID, "error": map[string]any{"code": -32000, "message": "unhandled call"}})
+		}
+	})
+
+	reader := &RPCLiquidityReader{Sepolia: client, StableNet: client, Deployment: deploy}
+	wonAvail, err := reader.WonPoolAvailableWon(ctx)
+	if err != nil || wonAvail.Cmp(big.NewInt(1_234_500)) != 0 {
+		t.Fatalf("WonPoolAvailableWon = %v (err=%v), want 1234500", wonAvail, err)
+	}
+	usdcAvail, err := reader.ChargeDepositAvailableUSDC(ctx)
+	if err != nil || usdcAvail.Cmp(big.NewInt(25_000_000)) != 0 {
+		t.Fatalf("ChargeDepositAvailableUSDC = %v (err=%v), want 25000000", usdcAvail, err)
+	}
+
+	if ver := ReadTokenVersion(ctx, client, deploy.SepoliaUSDCAddr, "1"); ver != "2" {
+		t.Fatalf("ReadTokenVersion = %q, want 2", ver)
+	}
+	versionSupported.Store(false)
+	if ver := ReadTokenVersion(ctx, client, deploy.SepoliaUSDCAddr, "1"); ver != "1" {
+		t.Fatalf("ReadTokenVersion fallback = %q, want 1", ver)
+	}
+}
+
+func TestDynamicChargeDepositRoundInForwardCompletion(t *testing.T) {
+	f := newTestFixture(t, false)
+	f.sim.VerifyAuthSig = false
+	ctx := context.Background()
+	payerAddr := crypto.PubkeyToAddress(f.payerKey.PublicKey)
+	boardAddr := crypto.PubkeyToAddress(f.boardKey.PublicKey)
+
+	fq, err := f.engine.Quoter.QuoteForward(ctx, ForwardQuoteRequest{
+		Board: boardAddr.Hex(), Payer: payerAddr.Hex(), USDCAmount: "10000000",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	depID := common.HexToHash(fq.DepositID)
+	// Simulate an on-chain deposit whose round advanced to 3 (e.g., after contest/reject).
+	f.sim.SetDepositRound(depID, 3)
+
+	order, err := f.engine.Relayer.SubmitForward(ctx, fq.DepositID, "0x"+strings.Repeat("11", 64)+"1b", false)
+	if err != nil {
+		t.Fatalf("SubmitForward failed on dynamic round=3: %v", err)
+	}
+	if order.State != "completed" {
+		t.Fatalf("expected completed state, got %+v", order)
+	}
+	// After ChargeDeposit.complete, simulated round should advance from 3 to 4.
+	if round, _ := f.sim.ReadDepositRound(ctx, depID); round != 4 {
+		t.Fatalf("expected post-complete round=4, got %d", round)
+	}
+}
+
+func TestMultiDepositRedeemZeroOriginAndSplit(t *testing.T) {
+	f := newTestFixture(t, false)
+	f.sim.VerifyAuthSig = false
+	ctx := context.Background()
+	payerAddr := crypto.PubkeyToAddress(f.payerKey.PublicKey)
+	boardAddr := crypto.PubkeyToAddress(f.boardKey.PublicKey)
+
+	// Create 2 completed forward deposits of 10 USDC each (20 USDC total).
+	var depIDs []string
+	for i := 0; i < 2; i++ {
+		fq, err := f.engine.Quoter.QuoteForward(ctx, ForwardQuoteRequest{
+			Board: boardAddr.Hex(), Payer: payerAddr.Hex(), USDCAmount: "10000000",
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := f.engine.Relayer.SubmitForward(ctx, fq.DepositID, "0x"+strings.Repeat("11", 64)+"1b", false); err != nil {
+			t.Fatal(err)
+		}
+		depIDs = append(depIDs, fq.DepositID)
+	}
+
+	// 1. Reverse swap with zero originDepositId for 15 USDC (21,000 KRW = 2,100,000) -> auto-splits across depIDs[0] & depIDs[1].
+	rq, err := f.engine.Quoter.QuoteReverse(ctx, ReverseQuoteRequest{
+		OriginDepositID: "",
+		Board:           boardAddr.Hex(),
+		Beneficiary:     payerAddr.Hex(),
+		WonAmount:       "2100000",
+	})
+	if err != nil {
+		t.Fatalf("QuoteReverse zero origin failed: %v", err)
+	}
+	rev1, err := f.engine.Relayer.SubmitReverse(ctx, ReverseSubmitInput{
+		RedeemID:    rq.RedeemID,
+		ValidAfter:  0,
+		ValidBefore: uint64(f.now.Add(15 * time.Minute).Unix()),
+		AuthNonce:   crypto.Keccak256Hash([]byte("multi-nonce-1")).Hex(),
+		AuthSig:     "0x" + strings.Repeat("22", 64) + "1b",
+	})
+	if err != nil {
+		t.Fatalf("SubmitReverse zero origin failed: %v", err)
+	}
+	if rev1.State != "usdc_redeemed_11155111" || rev1.CompleteTxHash8283 == "" {
+		t.Fatalf("unexpected multi-deposit reverse result: %+v", rev1)
+	}
+	if f.sim.MultiRedeemCalls != 1 {
+		t.Fatalf("expected MultiRedeemCalls=1, got %d", f.sim.MultiRedeemCalls)
+	}
+
+	// 2. Reverse swap with explicit SplitDeposits across both deposits (remaining 5 USDC -> 2 + 3).
+	f.sim.SetDepositLeft(common.HexToHash(depIDs[0]), big.NewInt(2_000_000))
+	f.sim.SetDepositLeft(common.HexToHash(depIDs[1]), big.NewInt(3_000_000))
+	rq2, err := f.engine.Quoter.QuoteReverse(ctx, ReverseQuoteRequest{
+		OriginDepositID: depIDs[0],
+		Board:           boardAddr.Hex(),
+		Beneficiary:     payerAddr.Hex(),
+		WonAmount:       "700000", // 7,000 KRW -> 5 USDC
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	rev2, err := f.engine.Relayer.SubmitReverse(ctx, ReverseSubmitInput{
+		RedeemID:    rq2.RedeemID,
+		ValidAfter:  0,
+		ValidBefore: uint64(f.now.Add(15 * time.Minute).Unix()),
+		AuthNonce:   crypto.Keccak256Hash([]byte("multi-nonce-2")).Hex(),
+		AuthSig:     "0x" + strings.Repeat("33", 64) + "1b",
+		SplitDeposits: []DepositSplitWire{
+			{DepositID: depIDs[0], Amount: "2000000"},
+			{DepositID: depIDs[1], Amount: "3000000"},
+		},
+	})
+	if err != nil {
+		t.Fatalf("SubmitReverse explicit split failed: %v", err)
+	}
+	if rev2.State != "usdc_redeemed_11155111" || f.sim.MultiRedeemCalls != 2 {
+		t.Fatalf("expected MultiRedeemCalls=2 and completed state, got %+v calls=%d", rev2, f.sim.MultiRedeemCalls)
+	}
+}
+
+func TestEVMChainSubmitterDynamicGasAndReceiptTimeout(t *testing.T) {
+	ctx := context.Background()
+	relKey := mustKey(t)
+	deploy := DefaultDeploymentConfig()
+
+	var estimateCalls atomic.Int32
+	var receiptPolls atomic.Int32
+	var mineOnPoll atomic.Int32
+	mineOnPoll.Store(999) // never mine during first test
+
+	client := newInProcEthClient(t, func(w http.ResponseWriter, r *http.Request) {
+		var req struct {
+			ID     any               `json:"id"`
+			Method string            `json:"method"`
+			Params []json.RawMessage `json:"params"`
+		}
+		_ = json.NewDecoder(r.Body).Decode(&req)
+		w.Header().Set("Content-Type", "application/json")
+		var res any
+		switch req.Method {
+		case "eth_getTransactionCount":
+			res = "0x1"
+		case "eth_gasPrice":
+			res = "0x3b9aca00"
+		case "eth_estimateGas":
+			estimateCalls.Add(1)
+			res = "0x30d40" // 200,000 -> padded +20% = 240,000
+		case "eth_sendRawTransaction":
+			res = crypto.Keccak256Hash([]byte("sent-tx")).Hex()
+		case "eth_getTransactionReceipt":
+			n := receiptPolls.Add(1)
+			if n >= mineOnPoll.Load() {
+				res = map[string]any{
+					"transactionHash": crypto.Keccak256Hash([]byte("sent-tx")).Hex(),
+					"blockNumber":     "0x5", "blockHash": crypto.Keccak256Hash([]byte("blk5")).Hex(),
+					"status": "0x1", "cumulativeGasUsed": "0x30d40", "gasUsed": "0x30d40",
+					"logs": []any{}, "logsBloom": "0x" + strings.Repeat("00", 256),
+				}
+			} else {
+				res = nil
+			}
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{"jsonrpc": "2.0", "id": req.ID, "result": res})
+	})
+
+	sub := &EVMChainSubmitter{
+		Sepolia:        client,
+		StableNet:      client,
+		RelayerKey:     relKey,
+		Deployment:     deploy,
+		ReceiptTimeout: 60 * time.Millisecond,
+		PollInterval:   15 * time.Millisecond,
+	}
+
+	// 1. Unmined tx returns ErrReceiptNotFinal after bounded timeout (and called eth_estimateGas).
+	txHash, err := sub.SubmitCompleteRedeem(ctx, crypto.Keccak256Hash([]byte("r1")), crypto.Keccak256Hash([]byte("b1")), big.NewInt(1800000000), make([]byte, 65))
+	if !errors.Is(err, ErrReceiptNotFinal) || txHash == (common.Hash{}) {
+		t.Fatalf("expected (txHash, ErrReceiptNotFinal), got (%s, %v)", txHash.Hex(), err)
+	}
+	if estimateCalls.Load() != 1 {
+		t.Fatalf("expected dynamic eth_estimateGas call, got %d", estimateCalls.Load())
+	}
+
+	// 2. Tx that mines on poll #2 succeeds.
+	receiptPolls.Store(0)
+	mineOnPoll.Store(2)
+	txHash2, err := sub.SubmitCompleteRedeem(ctx, crypto.Keccak256Hash([]byte("r2")), crypto.Keccak256Hash([]byte("b2")), big.NewInt(1800000000), make([]byte, 65))
+	if err != nil || txHash2 == (common.Hash{}) {
+		t.Fatalf("expected mined receipt success, got (%s, %v)", txHash2.Hex(), err)
+	}
+}
+
+type blockingStore struct {
+	Store
+	entered chan struct{}
+	release chan struct{}
+}
+
+func (b *blockingStore) ListForwardOrders(ctx context.Context, limit int) ([]ChargeSwapOrder, error) {
+	select {
+	case b.entered <- struct{}{}:
+	default:
+	}
+	<-b.release
+	return b.Store.ListForwardOrders(ctx, limit)
+}
+
+func TestReconcilerNonOverlappingGuard(t *testing.T) {
+	f := newTestFixture(t, false)
+	bs := &blockingStore{
+		Store:   f.engine.Store,
+		entered: make(chan struct{}, 1),
+		release: make(chan struct{}),
+	}
+	rec := NewReconciler(bs, f.engine.Relayer, f.engine.Breaker, DefaultMaxCompletionLag, "", func() time.Time { return f.now })
+
+	var wg sync.WaitGroup
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		_, _ = rec.ReconcileOnce(context.Background())
+	}()
+
+	<-bs.entered
+	// Concurrent second tick MUST skip immediately instead of double-submitting.
+	second, err := rec.ReconcileOnce(context.Background())
+	if err != nil || !second.Skipped {
+		t.Fatalf("expected overlapping ReconcileOnce to skip cleanly, got %+v (err=%v)", second, err)
+	}
+	close(bs.release)
+	wg.Wait()
 }
