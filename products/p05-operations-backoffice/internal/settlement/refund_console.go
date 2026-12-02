@@ -9,6 +9,7 @@ import (
 	"time"
 
 	v2 "github.com/0xmhha/nu-54v-dk-toy/packages/contracts-abi/go/settlementv2"
+	"github.com/0xmhha/nu-54v-dk-toy/packages/protocol/go/headerhash"
 	"github.com/0xmhha/nu-54v-dk-toy/packages/protocol/go/service"
 	"github.com/ethereum/go-ethereum/accounts/abi/bind"
 	"github.com/ethereum/go-ethereum/common"
@@ -79,7 +80,7 @@ func (c LiveChain) RefundWithdrawal(ctx context.Context, target Target, payer co
 	if err != nil {
 		return common.Address{}, err
 	}
-	code, err := c.CodeAtHash(ctx, target.Contract, header.Hash())
+	code, err := c.CodeAtHash(ctx, target.Contract, headerhash.Hash(header))
 	if err != nil || len(code) == 0 || crypto.Keccak256Hash(code) != target.CodeHash {
 		return common.Address{}, service.Forbidden
 	}
@@ -89,7 +90,7 @@ func (c LiveChain) RefundWithdrawal(ctx context.Context, target Target, payer co
 	}
 	// This mapping is immutable for an existing authority generation. The
 	// settlement contract refunds that generation even after payer rotation.
-	return caller.EscrowWithdrawalAddress(&bind.CallOpts{Context: ctx, BlockHash: header.Hash()}, payer, generation)
+	return caller.EscrowWithdrawalAddress(&bind.CallOpts{Context: ctx, BlockHash: headerhash.Hash(header)}, payer, generation)
 }
 
 func (h FinanceHTTP) refundBlocked(ctx context.Context, w http.ResponseWriter, code string) {

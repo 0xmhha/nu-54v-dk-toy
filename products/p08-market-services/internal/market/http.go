@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"time"
 
+	"github.com/0xmhha/nu-54v-dk-toy/packages/protocol/go/headerhash"
 	"github.com/0xmhha/nu-54v-dk-toy/packages/protocol/go/marketlab"
 	"github.com/ethereum/go-ethereum"
 	"github.com/ethereum/go-ethereum/common"
@@ -66,13 +67,13 @@ func (h Handler) profile(w http.ResponseWriter, r *http.Request) {
 		fail(w, 503, "market profile unavailable")
 		return
 	}
-	paused, err := h.Chain.Venue(ctx, head.Hash(), "paused")
+	paused, err := h.Chain.Venue(ctx, headerhash.Hash(head), "paused")
 	if err != nil {
 		fail(w, 503, "market profile unavailable")
 		return
 	}
 	response := map[string]any{"profile": h.Chain.Profile, "time": head.Time, "state": "ready"}
-	price, err := h.Chain.Venue(ctx, head.Hash(), "validPrice")
+	price, err := h.Chain.Venue(ctx, headerhash.Hash(head), "validPrice")
 	if err != nil {
 		response["state"] = "price-unavailable"
 	} else {
@@ -88,7 +89,7 @@ func (h Handler) profile(w http.ResponseWriter, r *http.Request) {
 	}
 	observations := make([]map[string]string, 0, 2)
 	for i := int64(0); i < 2; i++ {
-		item, err := h.Chain.Venue(ctx, head.Hash(), "observations", big.NewInt(i))
+		item, err := h.Chain.Venue(ctx, headerhash.Hash(head), "observations", big.NewInt(i))
 		if err != nil {
 			fail(w, 503, "market observations unavailable")
 			return
@@ -110,14 +111,14 @@ func (h Handler) position(w http.ResponseWriter, r *http.Request) {
 		fail(w, 503, "position unavailable")
 		return
 	}
-	pos, err := h.Chain.Position(r.Context(), head.Hash(), id)
+	pos, err := h.Chain.Position(r.Context(), headerhash.Hash(head), id)
 	if err != nil || pos.Owner == (common.Address{}) {
 		fail(w, 404, "position unavailable")
 		return
 	}
 	response := map[string]any{"position": pos}
 	if !pos.Closed {
-		equity, err := h.Chain.Venue(r.Context(), head.Hash(), "equity", id)
+		equity, err := h.Chain.Venue(r.Context(), headerhash.Hash(head), "equity", id)
 		if err == nil {
 			response["equity"] = equity[0].(*big.Int).String()
 			response["maintenance"] = equity[1].(*big.Int).String()
@@ -165,7 +166,7 @@ func (c *Chain) Wallet(ctx context.Context, user common.Address) (WalletState, e
 		return WalletState{}, err
 	}
 	out.GasPrice = price.String()
-	balance, err := c.RPC.BalanceAtHash(ctx, user, head.Hash())
+	balance, err := c.RPC.BalanceAtHash(ctx, user, headerhash.Hash(head))
 	if err != nil {
 		return WalletState{}, err
 	}
@@ -177,18 +178,18 @@ func (c *Chain) Wallet(ctx context.Context, user common.Address) (WalletState, e
 		{c.Profile.Base.Address, &out.BaseBalance, &out.BaseAllowance},
 		{c.Profile.Quote.Address, &out.QuoteBalance, &out.QuoteAllowance},
 	} {
-		values, err := c.call(ctx, head.Hash(), token.address, tokenABI, "balanceOf", user)
+		values, err := c.call(ctx, headerhash.Hash(head), token.address, tokenABI, "balanceOf", user)
 		if err != nil {
 			return WalletState{}, err
 		}
 		*token.balance = values[0].(*big.Int).String()
-		values, err = c.call(ctx, head.Hash(), token.address, tokenABI, "allowance", user, c.Profile.Venue.Address)
+		values, err = c.call(ctx, headerhash.Hash(head), token.address, tokenABI, "allowance", user, c.Profile.Venue.Address)
 		if err != nil {
 			return WalletState{}, err
 		}
 		*token.allowance = values[0].(*big.Int).String()
 	}
-	values, err := c.Venue(ctx, head.Hash(), "shares", user)
+	values, err := c.Venue(ctx, headerhash.Hash(head), "shares", user)
 	if err != nil {
 		return WalletState{}, err
 	}
@@ -247,7 +248,7 @@ func (c *Chain) authorizeRelay(ctx context.Context, tx *types.Transaction, offer
 		return false, err
 	}
 	for _, role := range []string{"admin", "quoteSigner", "publisherA", "publisherB", "keeper"} {
-		values, err := c.Venue(ctx, head.Hash(), role)
+		values, err := c.Venue(ctx, headerhash.Hash(head), role)
 		if err != nil || values[0].(common.Address) == from {
 			return false, errors.New("operator keys cannot use the student relay")
 		}
@@ -286,18 +287,18 @@ func (c *Chain) authorizeRelay(ctx context.Context, tx *types.Transaction, offer
 		return false, errors.New("invalid quoted tuple")
 	}
 	if terms.Allowance != "" || order.Action == 6 || order.Action == 7 {
-		used, err := c.Venue(ctx, head.Hash(), "used", order.User, order.Nonce)
+		used, err := c.Venue(ctx, headerhash.Hash(head), "used", order.User, order.Nonce)
 		if err != nil || used[0].(bool) {
 			return false, errors.New("quoted order already consumed")
 		}
 	}
-	if _, err := c.Venue(ctx, head.Hash(), "preview", order); err != nil {
+	if _, err := c.Venue(ctx, headerhash.Hash(head), "preview", order); err != nil {
 		return false, errors.New("current isolated market will not accept this quote")
 	}
 	// Recheck the observed canonical head immediately before dispatch. Once
 	// sent, the original transaction remains independently reconcilable.
 	latest, err := c.Head(ctx)
-	if err != nil || latest.Hash() != head.Hash() || c.headClock(head.Time) != "current" ||
+	if err != nil || headerhash.Hash(latest) != headerhash.Hash(head) || c.headClock(head.Time) != "current" ||
 		c.wallTime().Unix() >= int64(terms.Deadline) {
 		return false, errors.New("isolated chain head moved before dispatch")
 	}

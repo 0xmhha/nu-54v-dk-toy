@@ -9,6 +9,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/0xmhha/nu-54v-dk-toy/packages/protocol/go/headerhash"
 	"github.com/ethereum/go-ethereum"
 	"github.com/ethereum/go-ethereum/accounts/abi"
 	"github.com/ethereum/go-ethereum/common"
@@ -84,18 +85,18 @@ func Dial(ctx context.Context, endpoint string, p Profile) (*Chain, error) {
 
 func (c *Chain) checkDeployment(ctx context.Context) error {
 	genesis, err := c.RPC.HeaderByNumber(ctx, big.NewInt(0))
-	if err != nil || genesis.Hash() != c.Profile.Genesis || genesis.Number.Sign() != 0 {
+	if err != nil || headerhash.Hash(genesis) != c.Profile.Genesis || genesis.Number.Sign() != 0 {
 		return errors.New("RPC genesis does not match market deployment")
 	}
 	deployment, err := c.RPC.HeaderByNumber(ctx, new(big.Int).SetUint64(c.Profile.Height))
-	if err != nil || deployment.Hash() != c.Profile.BlockHash || !deployment.Number.IsUint64() ||
+	if err != nil || headerhash.Hash(deployment) != c.Profile.BlockHash || !deployment.Number.IsUint64() ||
 		deployment.Number.Uint64() != c.Profile.Height {
 		return errors.New("RPC deployment block does not match market deployment")
 	}
-	if err := c.checkCode(ctx, deployment.Hash()); err != nil {
+	if err := c.checkCode(ctx, headerhash.Hash(deployment)); err != nil {
 		return err
 	}
-	roles, err := c.Venue(ctx, deployment.Hash(), "quoteSigner")
+	roles, err := c.Venue(ctx, headerhash.Hash(deployment), "quoteSigner")
 	if err != nil || c.Profile.QuoteSigner == (common.Address{}) || roles[0].(common.Address) != c.Profile.QuoteSigner {
 		return errors.New("quote signer differs from the pinned deployment")
 	}
@@ -104,11 +105,11 @@ func (c *Chain) checkDeployment(ctx context.Context) error {
 		ref      *Contract
 		decimals uint8
 	}{{"base", &c.Profile.Base, 8}, {"quoteToken", &c.Profile.Quote, 6}} {
-		data, err := c.call(ctx, deployment.Hash(), c.Profile.Venue.Address, venueABI, token.method)
+		data, err := c.call(ctx, headerhash.Hash(deployment), c.Profile.Venue.Address, venueABI, token.method)
 		if err != nil || data[0].(common.Address) != token.ref.Address {
 			return errors.New("venue asset differs from pinned test token")
 		}
-		data, err = c.call(ctx, deployment.Hash(), token.ref.Address, tokenABI, "decimals")
+		data, err = c.call(ctx, headerhash.Hash(deployment), token.ref.Address, tokenABI, "decimals")
 		if err != nil || data[0].(uint8) != token.decimals {
 			return errors.New("unexpected test token decimals")
 		}
@@ -139,7 +140,7 @@ func (c *Chain) Head(ctx context.Context) (*types.Header, error) {
 	if err := c.checkDeployment(ctx); err != nil {
 		return nil, err
 	}
-	if err := c.checkCode(ctx, head.Hash()); err != nil {
+	if err := c.checkCode(ctx, headerhash.Hash(head)); err != nil {
 		return nil, err
 	}
 	return head, nil

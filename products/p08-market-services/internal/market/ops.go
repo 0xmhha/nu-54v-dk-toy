@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"time"
 
+	"github.com/0xmhha/nu-54v-dk-toy/packages/protocol/go/headerhash"
 	"github.com/jackc/pgx/v5/pgxpool"
 )
 
@@ -48,7 +49,7 @@ func buildOperatorView(ctx context.Context, chain *Chain, db *pgxpool.Pool) oper
 	out.ChainClock = tipClock(head.Time, time.Now())
 	out.State = "price-unavailable"
 	for i := int64(0); i < 2; i++ {
-		fields, err := chain.Venue(chainCtx, head.Hash(), "observations", big.NewInt(i))
+		fields, err := chain.Venue(chainCtx, headerhash.Hash(head), "observations", big.NewInt(i))
 		if err != nil {
 			out.State = "chain-unavailable"
 			return out
@@ -66,7 +67,7 @@ func buildOperatorView(ctx context.Context, chain *Chain, db *pgxpool.Pool) oper
 		}
 		out.Prices = append(out.Prices, source)
 	}
-	if _, err := chain.Venue(chainCtx, head.Hash(), "validPrice"); err == nil {
+	if _, err := chain.Venue(chainCtx, headerhash.Hash(head), "validPrice"); err == nil {
 		out.State = "ready"
 		if out.ChainClock != "current" {
 			out.State = "head-clock-" + out.ChainClock
@@ -74,7 +75,7 @@ func buildOperatorView(ctx context.Context, chain *Chain, db *pgxpool.Pool) oper
 	} else if out.Prices[0].State == "fresh" && out.Prices[1].State == "fresh" {
 		out.State = "price-disagreement"
 	}
-	if flags, err := chain.Venue(chainCtx, head.Hash(), "paused"); err != nil {
+	if flags, err := chain.Venue(chainCtx, headerhash.Hash(head), "paused"); err != nil {
 		out.State = "chain-unavailable"
 	} else if flags[0].(bool) {
 		out.State = "paused"
@@ -88,7 +89,7 @@ func buildOperatorView(ctx context.Context, chain *Chain, db *pgxpool.Pool) oper
 		if err != nil {
 			continue
 		}
-		position, err := chain.Position(chainCtx, head.Hash(), id)
+		position, err := chain.Position(chainCtx, headerhash.Hash(head), id)
 		if err == nil && position.Revision != "0" {
 			out.Current[job.Position] = position.Revision
 			if position.Closed {

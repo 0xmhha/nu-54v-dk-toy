@@ -7,6 +7,7 @@ import (
 	"time"
 
 	v2 "github.com/0xmhha/nu-54v-dk-toy/packages/contracts-abi/go/settlementv2"
+	"github.com/0xmhha/nu-54v-dk-toy/packages/protocol/go/headerhash"
 	"github.com/ethereum/go-ethereum/accounts/abi/bind"
 	"github.com/ethereum/go-ethereum/common"
 	"github.com/ethereum/go-ethereum/crypto"
@@ -41,7 +42,7 @@ func (e RentalEscrow) Check(ctx context.Context, branch string, payer common.Add
 		return nil, time.Time{}, false
 	}
 	review := e.Reviews[branch]
-	hash := head.Hash()
+	hash := headerhash.Hash(head)
 	if relation := head.Number.Cmp(big.NewInt(review.StartHeight)); relation < 0 ||
 		(relation == 0 && hash.Hex() != review.StartHash) {
 		return nil, time.Time{}, false
@@ -68,7 +69,7 @@ func (e RentalEscrow) Check(ctx context.Context, branch string, payer common.Add
 		return nil, time.Time{}, false
 	}
 	canonical, err := e.Client.HeaderByNumber(ctx, head.Number)
-	if err != nil || canonical == nil || canonical.Hash() != hash {
+	if err != nil || canonical == nil || headerhash.Hash(canonical) != hash {
 		return nil, time.Time{}, false
 	}
 	return manifest, time.Now().Add(RentalEscrowProofLifetime), true

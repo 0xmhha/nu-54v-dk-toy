@@ -10,6 +10,7 @@ import (
 	"time"
 
 	v2 "github.com/0xmhha/nu-54v-dk-toy/packages/contracts-abi/go/settlementv2"
+	"github.com/0xmhha/nu-54v-dk-toy/packages/protocol/go/headerhash"
 	"github.com/ethereum/go-ethereum"
 	"github.com/ethereum/go-ethereum/accounts/abi/bind"
 	"github.com/ethereum/go-ethereum/common"
@@ -240,7 +241,7 @@ func (w *PayoutWorker) followReserves(ctx context.Context, contractAddress commo
 		if err != nil && !errors.Is(err, ethereum.NotFound) {
 			return err
 		}
-		view.Canonical = header != nil && bytes.Equal(header.Hash().Bytes(), request.block)
+		view.Canonical = header != nil && bytes.Equal(headerhash.Hash(header).Bytes(), request.block)
 		if view.Canonical {
 			held, err := contract.ReserveWithdrawals(opts, [32]byte(request.merchant))
 			if err != nil {

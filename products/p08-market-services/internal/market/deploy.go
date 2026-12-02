@@ -12,6 +12,7 @@ import (
 	"os"
 	"time"
 
+	"github.com/0xmhha/nu-54v-dk-toy/packages/protocol/go/headerhash"
 	"github.com/ethereum/go-ethereum"
 	"github.com/ethereum/go-ethereum/common"
 	"github.com/ethereum/go-ethereum/common/hexutil"
@@ -119,7 +120,7 @@ func Deploy(ctx context.Context, endpoint, artifactPath string, key *ecdsa.Priva
 		return Profile{}, errors.New("deployment receipt lacks a contract or height")
 	}
 	profile := Profile{
-		Environment: "p08-isolated-8283-v1", Chain: ChainID, Genesis: genesis.Hash(), Height: receipt.BlockNumber.Uint64(),
+		Environment: "p08-isolated-8283-v1", Chain: ChainID, Genesis: headerhash.Hash(genesis), Height: receipt.BlockNumber.Uint64(),
 		BlockHash: receipt.BlockHash, QuoteSigner: roles[0], Venue: Contract{Address: receipt.ContractAddress},
 	}
 	chain := Chain{Profile: profile, RPC: client}

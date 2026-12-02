@@ -8,6 +8,7 @@ import (
 	"math/big"
 
 	"github.com/0xmhha/nu-54v-dk-toy/packages/contracts-abi/go/settlementext"
+	"github.com/0xmhha/nu-54v-dk-toy/packages/protocol/go/headerhash"
 	"github.com/ethereum/go-ethereum"
 	"github.com/ethereum/go-ethereum/common"
 	"github.com/ethereum/go-ethereum/core/types"
@@ -88,7 +89,7 @@ func (c *Chain) InspectRentalClose(ctx context.Context, signer, device common.Ad
 	}
 	currentFinal := func() bool {
 		checked, err := c.client.HeaderByNumber(ctx, final.Number)
-		return err == nil && checked.Hash() == final.Hash()
+		return err == nil && headerhash.Hash(checked) == headerhash.Hash(final)
 	}
 	if receipt != nil {
 		if receipt.TxHash != candidate.Hash || receipt.BlockNumber == nil || receipt.BlockHash == (common.Hash{}) {
@@ -98,7 +99,7 @@ func (c *Chain) InspectRentalClose(ctx context.Context, signer, device common.Ad
 		if err != nil && !errors.Is(err, ethereum.NotFound) {
 			return RentalCloseNotObserved, err
 		}
-		if mined != nil && mined.Hash() == receipt.BlockHash {
+		if mined != nil && headerhash.Hash(mined) == receipt.BlockHash {
 			if receipt.BlockNumber.Cmp(final.Number) > 0 {
 				return RentalCloseSubmitted, nil
 			}
@@ -167,9 +168,9 @@ func (c *Chain) InspectRentalClose(ctx context.Context, signer, device common.Ad
 // position in the block. RPC-provided receipt metadata is only a lookup hint.
 func (c *Chain) finalizedRentalCloseReceipt(ctx context.Context, header *types.Header, candidate RentalCloseTransaction) (*types.Receipt, error) {
 	invalid := errors.New("invalid finalized protected close receipt commitments")
-	hash := header.Hash()
+	hash := headerhash.Hash(header)
 	body, err := c.client.BlockByHash(ctx, hash)
-	if err != nil || body.Hash() != hash || types.DeriveSha(body.Transactions(), trie.NewStackTrie(nil)) != header.TxHash {
+	if err != nil || headerhash.Hash(body.Header()) != hash || types.DeriveSha(body.Transactions(), trie.NewStackTrie(nil)) != header.TxHash {
 		return nil, invalid
 	}
 	receipts, err := c.client.BlockReceipts(ctx, rpc.BlockNumberOrHashWithHash(hash, true))
@@ -185,7 +186,7 @@ func (c *Chain) finalizedRentalCloseReceipt(ctx context.Context, header *types.H
 		return nil, invalid
 	}
 	current, err := c.client.HeaderByNumber(ctx, header.Number)
-	if err != nil || current.Hash() != hash {
+	if err != nil || headerhash.Hash(current) != hash {
 		return nil, invalid
 	}
 	for index, tx := range body.Transactions() {

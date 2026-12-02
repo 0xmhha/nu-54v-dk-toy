@@ -8,6 +8,7 @@ import (
 	"math/big"
 	"regexp"
 
+	"github.com/0xmhha/nu-54v-dk-toy/packages/protocol/go/headerhash"
 	"github.com/ethereum/go-ethereum/accounts/abi"
 	"github.com/ethereum/go-ethereum/common"
 	"github.com/ethereum/go-ethereum/common/hexutil"
@@ -108,7 +109,7 @@ func (c *Chain) Quote(ctx context.Context, signer *ecdsa.PrivateKey, request Quo
 	if c.headClock(head.Time) != "current" {
 		return Approval{}, errors.New("isolated chain head is not current")
 	}
-	at := head.Hash()
+	at := headerhash.Hash(head)
 	expected, err := c.Venue(ctx, at, "quoteSigner")
 	if err != nil || expected[0].(common.Address) != crypto.PubkeyToAddress(signer.PublicKey) {
 		return Approval{}, errors.New("quote signer differs from market role")
