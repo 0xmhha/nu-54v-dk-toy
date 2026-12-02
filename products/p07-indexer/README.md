@@ -61,7 +61,7 @@ make -C products/p07-indexer test-chainview-testnet    # 읽기 전용 확인, m
 
 두 번째 방식의 대가는 다음과 같다. 배포 블록의 코드를 직접 읽지 않고, 생성 뒤 코드가 바뀌지 않는다는 데 기댄다. StableNet은 EIP-6780을 적용하므로(go-stablenet v1.1.0 `core/vm/jump_table.go` `newAnzeonInstructionSet`) 같은 주소에 다른 코드를 다시 만들 수 없다. decimals처럼 나중에 바뀔 수 있는 값은 배포 시점이 아니라 지금 값으로 확인한다. 공장 계약(factory)이 만든 계약은 생성 거래로 증명하지 못해 시작하지 않는다. 노드가 상태를 거짓으로 답하는 위험은 전과 같다. 배포 블록에서 읽든 최종 블록에서 읽든 상태 증명 없이 노드의 답을 믿는다. 배포 블록에서 그대로 확인하려면 그 상태를 가진 archive 노드(`--gcmode archive`로 띄운 gstable)를 `P07_RPC`로 쓴다. 그러면 위 대체 확인은 쓰이지 않는다.
 
-`make test-chainview-testnet`의 고정 시작 확인은 `Dial` 앞에서 go-ethereum 해시와 배포 블록 상태를 따로 진단하므로, 지금은 `Dial`과 decimals 확인이 통과해도 그 두 진단 때문에 실패로 끝난다. 나머지만 보려면 `SKIP_PINNED=1`을 쓴다.
+`make test-chainview-testnet`의 고정 시작 확인은 `Dial` 앞에서 노드 해시가 체인 규칙으로 계산한 해시와 같은지 확인하고, 배포 블록 상태가 없으면 그 사실을 기록한다. 2026-12-02 실행에서 세 프로필 모두 통과했다. 고정 시작을 빼고 돌리려면 `SKIP_PINNED=1`을 쓴다.
 
 ## 데이터베이스 배포
 

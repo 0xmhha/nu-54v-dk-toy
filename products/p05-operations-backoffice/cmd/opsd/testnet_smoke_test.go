@@ -22,8 +22,9 @@ import (
 //	  P05_SMOKE_COMMERCE_PROFILES=<commerce-profiles.json> P05_SMOKE_RELAY=<relay account> \
 //	  go test ./cmd/opsd -run TestTestnetSettlementTargetsSmoke -v -count=1
 //
-// Deployment approvals are left out (unsigned mode): with them opsd also reads the deployment block, which the
-// public StableNet node no longer keeps and whose hash go-ethereum computes differently (products/p07-indexer/README.md).
+// Deployment approvals are left out (unsigned mode): they need the signed profiles and the approval key. With them
+// opsd also checks the deployment block by StableNet's hash rule and, on a node that no longer keeps that block's
+// state, reads the deployment state at the finalized block (products/p07-indexer/README.md).
 func TestTestnetSettlementTargetsSmoke(t *testing.T) {
 	if os.Getenv("NU54_TESTNET_SMOKE") != "1" {
 		t.Skip("set NU54_TESTNET_SMOKE=1 and the P05_SMOKE_* settings to read the test network")
