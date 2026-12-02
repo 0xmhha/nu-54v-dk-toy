@@ -1842,6 +1842,34 @@ static void test_registration_on_a_board_that_is_behind(void)
 	}
 }
 
+/* The registration's time waits for SW1 and both PINs (owner decision of 2026-12-02): 100 s and 200 s
+ * after it arrived it is still a well-formed message that moves the clock, because its end moves with
+ * its time (nu54_install_told_carry). Without the carry the end lies behind the time. */
+static void test_a_registration_time_that_waited(void)
+{
+	static const int64_t waits[] = {100, 200};
+	for (size_t i = 0; i < sizeof(waits) / sizeof(waits[0]); ++i) {
+		const nu54_install_clock current = {.earliest = UINT64_C(1800000000), .offset = 4};
+		const nu54_install_clock_told arrived = {.time = current.earliest + 600, .expires = current.earliest + 690,
+			.session_seconds = 2, .received = 5000};
+		const int64_t now = arrived.received + waits[i] * 1000;
+		const uint64_t waited = (uint64_t)(now - arrived.received) / 1000u;
+		nu54_install_clock next;
+		nu54_install_clock_told carried = arrived;
+		nu54_install_told_carry(&carried, now);
+		assert(carried.time == arrived.time && carried.session_seconds == 2 && carried.received == arrived.received &&
+		       carried.expires == arrived.expires + waited);
+		/* As device_install_set_time builds the word, with the registration's button. */
+		nu54_install_clock_word word = {.time = carried.time + waited, .expires = carried.expires,
+			.session_seconds = carried.session_seconds, .button = true};
+		assert(nu54_install_clock_set(&current, current.earliest + 31 * DAY, &word, &build_limits, &next) == NU54_CLOCK_MOVED &&
+		       next.earliest == arrived.time + waited);
+		word.expires = arrived.expires; /* without the carry */
+		assert(nu54_install_clock_set(&current, current.earliest + 31 * DAY, &word, &build_limits, &next) == -1);
+	}
+	nu54_install_told_carry(NULL, 1); /* nothing to carry */
+}
+
 /* The audit's eighth finding named tests that were missing. Here: a write the storage refuses with
  * the power on. */
 #define ORDER_RECORD 0x5550 /* ORDER_RECORD_UID of device_order.c */
@@ -2258,6 +2286,7 @@ int main(int argc, char **argv)
 	test_a_session_from_before_the_owner();
 	test_a_stranger_asks_only_the_list();
 	test_registration_on_a_board_that_is_behind();
+	test_a_registration_time_that_waited();
 	test_a_write_that_fails();
 	test_orders_approved_after_the_clock_moved();
 	test_an_approval_that_cannot_be_saved();

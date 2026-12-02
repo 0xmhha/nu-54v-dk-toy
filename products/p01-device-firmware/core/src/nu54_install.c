@@ -161,6 +161,13 @@ uint64_t nu54_install_resume(const nu54_install_clock *saved, uint64_t floor_tim
 	return saved && saved->earliest > time ? saved->earliest : time;
 }
 
+void nu54_install_told_carry(nu54_install_clock_told *told, int64_t uptime)
+{
+	if (!told || uptime <= told->received) return;
+	const uint64_t waited = (uint64_t)(uptime - told->received) / 1000u;
+	told->expires = told->expires > UINT64_MAX - waited ? UINT64_MAX : told->expires + waited;
+}
+
 int64_t nu54_install_clock_wait_ms(uint64_t latest, uint64_t not_after, uint32_t interval_seconds)
 {
 	uint64_t seconds = interval_seconds ? interval_seconds : 1;

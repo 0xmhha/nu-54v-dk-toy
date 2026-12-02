@@ -266,8 +266,22 @@ static void owner_name(void)
 	check(NU54_ADV_OWNER_NAME_SIZE + 2 + 4 <= 31, "the scan response fits in 31 bytes");
 }
 
+/* The board's state in the scan response (owner decision of 2026-12-02): company 0xFFFF, 'N', '5',
+ * flags with bit 0 for SW4's window; it fits with the longest name and the appearance. */
+static void owner_state(void)
+{
+	uint8_t state[NU54_ADV_OWNER_STATE_SIZE];
+	static const uint8_t open[] = {0xff, 0xff, 'N', '5', 0x01}, closed[] = {0xff, 0xff, 'N', '5', 0x00};
+	nu54_adv_owner_state(true, state);
+	check(!memcmp(state, open, sizeof(open)), "an open window sets bit 0");
+	nu54_adv_owner_state(false, state);
+	check(!memcmp(state, closed, sizeof(closed)), "a closed window clears it, the rest stays");
+	check(14 + 2 + 4 + NU54_ADV_OWNER_STATE_SIZE + 2 <= 31, "name, appearance and state fit in 31 bytes");
+}
+
 int main(void)
 {
+	owner_state();
 	owner_name();
 	engaged_centrals();
 	phases();

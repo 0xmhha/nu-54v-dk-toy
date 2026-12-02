@@ -291,6 +291,10 @@ static bool device_pilot_active(void) { return true; } /* a commercial board: it
 /* ---- the PIN, buttons and lamp ---- */
 static bool pin_is_right = true;
 int device_recovery_pin(bool virgin) { (void)virgin; return pin_is_right ? 0 : -1; }
+/* The PIN's progress observer (device_recovery_pin.c): this board's PIN is not entered press by
+ * press, so the observer is kept and never called. */
+static device_pin_progress pin_observer;
+void device_recovery_pin_progress(device_pin_progress observer) { pin_observer = observer; }
 int device_recovery_pin_guarded(bool virgin, device_pin_guard guard, void *context)
 {
 	return guard(context, false, 0) ? device_recovery_pin(virgin) : -1;
@@ -713,6 +717,10 @@ static void command(char *line)
 		assert(!device_spending_sign(digest, signature));
 		say_bytes("signature", signature, 64);
 		return;
+	}
+	else if (!strcmp(word, "later")) {
+		/* Seconds pass at once: the board's running time, and with it its clock, jump ahead. */
+		boot_at -= strtoll(arguments[0], NULL, 10) * 1000;
 	}
 	else if (!strcmp(word, "recover")) {
 		/* The open session becomes one of SW3's recovery window, as poll_tls binds it there: its requests

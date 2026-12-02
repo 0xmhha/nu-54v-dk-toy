@@ -18,6 +18,8 @@ bool device_pilot_owner_absent(void);
  * status carry it. It exists from the first start, before any grant, and stays through a factory
  * reset. 0, or -1 while the vault is not readable. */
 int device_pilot_device_id(uint8_t out[32]);
+/* Whether SW4's window (installation and registration) is open now, for the scan response. */
+bool device_pilot_window_open(void);
 /* This central is in an installation (ticket or TLS), a TLS session or a display confirmation. */
 struct bt_conn;
 bool device_pilot_engaged(const struct bt_conn *conn);

@@ -264,6 +264,20 @@ static struct {
 	nu54_install_clock_told told;
 	bool pending;
 } registration_clock;
+/* The registration's PIN progress (device_pilot.c): nobody here offered it, so it never runs. */
+static void registration_pin_progress(uint8_t entry, uint8_t kept)
+{
+	(void)entry; (void)kept;
+	assert(!"no progress offered here");
+}
+/* The PIN's progress observer: set and cleared around the PIN by device_pilot_button. */
+void device_recovery_pin_progress(device_pin_progress observer) { (void)observer; }
+/* The registration's time: none is told here. */
+void nu54_install_told_carry(nu54_install_clock_told *told, int64_t uptime)
+{
+	(void)told; (void)uptime;
+	assert(!"no registration here tells the time");
+}
 /* No phone here offered to hear the registration's progress (op 0x76). */
 int nu54_v2_approval_progress_body(uint8_t tag, uint64_t generation, uint8_t out[NU54_V2_APPROVAL_PROGRESS_SIZE])
 {

@@ -351,6 +351,25 @@ static bool owner_pin_live(void *context, bool local_input, uint32_t input_promp
 }
 
 /* Called with the mutex held, and returns with it held. */
+#if defined(CONFIG_NU54_SPENDING_PROFILE)
+/* The registering phone that offered progress (op 0x76) hears the PIN entry: the entry and the
+ * digits kept so far, never a digit (owner decision of 2026-12-02). The PIN entry runs on the button
+ * thread with the lock released (pilot_pin); this takes it for the send. */
+static void registration_pin_progress(uint8_t entry, uint8_t kept)
+{
+	k_mutex_lock(&pilot_lock, K_FOREVER);
+	uint8_t body[NU54_V2_PIN_PROGRESS_SIZE];
+	if (connection && link.approval_generation && enrollment.proven && link.pending_expiry &&
+	    !nu54_v2_pin_progress_body(entry, kept, link.approval_generation, body)) {
+		nu54_v2_request note = {.command = NU54_V2_APPROVAL_PROGRESS, .expires = link.pending_expiry,
+			.payload = body, .payload_length = sizeof(body)};
+		memcpy(note.id, link.pending_id, sizeof(note.id));
+		(void)nu54_v2_link_send(&link, &note, send_frame, NULL);
+	}
+	k_mutex_unlock(&pilot_lock);
+}
+#endif
+
 static int pilot_pin(bool virgin, uint32_t prompt)
 {
 	bool guarded = owner_idle.generation != 0;
@@ -2126,9 +2145,11 @@ void device_pilot_button(uint32_t prompt, bool approved)
 				if (!nu54_v2_approval_progress_body(1, link.approval_generation, progress))
 					(void)nu54_v2_link_send(&link, &note, send_frame, NULL);
 			}
+			if (virgin && link.approval_generation) device_recovery_pin_progress(registration_pin_progress);
 #endif
 			int pin = pilot_pin(virgin, prompt);
 #if defined(CONFIG_NU54_SPENDING_PROFILE)
+			device_recovery_pin_progress(NULL);
 			unowned_pin = virgin;
 			if (pin) status_led_event(NU54_EVENT_REFUSED);
 #endif
@@ -2160,6 +2181,7 @@ void device_pilot_button(uint32_t prompt, bool approved)
 			/* The registration completed: its SW1 and PIN stand for the button. What the clock rule
 			 * says (moved, not forward, past the grant's end, late) the owner's next session reads. */
 			uint8_t moved[NU54_CLOCK_SET_REPLY_SIZE];
+			nu54_install_told_carry(&registration_clock.told, k_uptime_get());
 			(void)clock_take(&registration_clock.told, true, moved);
 		}
 		memset(&registration_clock, 0, sizeof(registration_clock));
@@ -2279,6 +2301,18 @@ bool device_pilot_waiting(void)
 }
 
 bool device_pilot_active(void) { return device_install_required(); }
+
+bool device_pilot_window_open(void)
+{
+	/* The Bluetooth side asks while it holds its own locks, and this thread may wait for those with
+	 * the pilot lock held: it never waits here, and keeps the last answer when the lock is busy. */
+	static bool open;
+	if (!k_mutex_lock(&pilot_lock, K_NO_WAIT)) {
+		open = install_window_live(k_uptime_get());
+		k_mutex_unlock(&pilot_lock);
+	}
+	return open;
+}
 
 int device_pilot_device_id(uint8_t out[32])
 {

@@ -147,6 +147,11 @@ typedef struct {
 	int64_t received;
 } nu54_install_clock_told;
 
+/* A time told that waited (for the registration's SW1 and PIN): device_install_set_time takes it as
+ * its time plus the whole seconds since it arrived, and its end moves by as much, so that the wait
+ * does not end it. Its age in the session (`session_seconds`) is the one it arrived with. */
+void nu54_install_told_carry(nu54_install_clock_told *told, int64_t uptime);
+
 /* What the build allows the phone's word: the oldest session it may come in, and how far it may
  * move the lower bound forward in one start without SW1, all its messages together. */
 typedef struct {

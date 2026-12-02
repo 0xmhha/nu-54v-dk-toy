@@ -99,6 +99,17 @@ int nu54_v2_approval_progress_body(uint8_t tag, uint64_t generation,
     return 0;
 }
 
+int nu54_v2_pin_progress_body(uint8_t entry, uint8_t kept, uint64_t generation,
+                              uint8_t out[NU54_V2_PIN_PROGRESS_SIZE])
+{
+    if (!out || !generation || (entry != 1 && entry != 2) || kept > 4) return NU54_V2_ERROR;
+    out[0] = 2;
+    out[1] = entry;
+    out[2] = kept;
+    write_be(out + 3, 8, generation);
+    return 0;
+}
+
 bool nu54_v2_approval_progress_offer(const uint8_t *body, size_t size, uint64_t current_generation)
 {
     return body && current_generation && size == NU54_V2_APPROVAL_PROGRESS_SIZE &&
@@ -180,6 +191,11 @@ static bool matches_outstanding(const nu54_v2_link *link, const nu54_v2_request 
             !memcmp(body + 164, link->pending_review_quote_hash, 32) &&
             read_be(body + 224, 8) == request->expires;
     }
+    /* The PIN entry of a registration (tag 2): as often as the proof waits, never a digit. */
+    if (request->payload_length == NU54_V2_PIN_PROGRESS_SIZE && request->payload[0] == 2)
+        return link->approval_generation && link->pending_command == NU54_V2_MANAGE && link->pending_fresh &&
+            (request->payload[1] == 1 || request->payload[1] == 2) && request->payload[2] <= 4 &&
+            read_be(request->payload + 3, 8) == link->approval_generation;
     /* An order (PAY_PREPARE), or a registration's proof (MANAGE) whose SW1 starts the PIN. */
     return link->approval_generation &&
         (link->pending_command == NU54_V2_PAY_PREPARE || link->pending_command == NU54_V2_MANAGE) &&

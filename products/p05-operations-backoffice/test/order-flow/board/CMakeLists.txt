@@ -68,6 +68,7 @@ add_custom_command(OUTPUT ${EXTRACTED}
       session_live owner_pin_live pilot_pin send_frame present load_refusal clear_legacy_bonds report_legacy_bonds
       owner_absent reset_nonce_issue journal_new_session journal_follow_time reset_of_released spending_request
       spending_erase_and_reboot device_pilot_button_reset
+      registration_pin_progress
       ${SEED_PILOT}
       spending_button manage load_receipt send_receipt
       reclaim_receipt receipt_status payment_generation_current payment_address order_request order_button

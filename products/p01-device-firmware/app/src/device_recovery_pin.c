@@ -27,6 +27,19 @@ static void erase(void *data, size_t size)
 	while (size--) *bytes++ = 0;
 }
 
+static device_pin_progress progress;
+static uint8_t entry_number; /* 1: the PIN; 2: the same PIN again */
+
+void device_recovery_pin_progress(device_pin_progress observer)
+{
+	progress = observer;
+}
+
+static void tell(uint8_t kept)
+{
+	if (progress) progress(entry_number, kept);
+}
+
 static int entry(char pin[NU54_PIN_LEN + 1], device_pin_guard guard, void *context)
 {
 	nu54_pin_entry_t local;
@@ -36,6 +49,7 @@ static int entry(char pin[NU54_PIN_LEN + 1], device_pin_guard guard, void *conte
 	nu54_pin_entry_start(&local, k_uptime_get_32());
 #endif
 	status_led_pin(STATUS_PIN_START);
+	tell(0);
 	int rc = -1;
 	while ((!guard || guard(context, false, 0)) && nu54_pin_entry_poll(&local, k_uptime_get_32()) != NU54_PIN_TIMEOUT) {
 		board_button_event_t button;
@@ -43,9 +57,12 @@ static int entry(char pin[NU54_PIN_LEN + 1], device_pin_guard guard, void *conte
 		if (guard && !guard(context, true, button.prompt)) break;
 		static const nu54_pin_event_t events[] = {NU54_PIN_TAP, NU54_PIN_CLEAR, NU54_PIN_NEXT};
 		if (nu54_pin_entry_event(&local, events[button.button], k_uptime_get_32(), pin) == NU54_PIN_DONE) {
+			tell(NU54_PIN_LEN);
 			rc = 0;
 			break;
 		}
+		/* SW3 kept a digit, SW2 started again; SW1's taps (the digit itself) are told to nobody. */
+		if (button.button) tell((uint8_t)local.kept);
 		/* SW1 raised the digit, SW2 started again, SW3 kept the digit: three different lights. */
 		status_led_pin(button.button == 0 ? STATUS_PIN_TAP : button.button == 1 ? STATUS_PIN_CLEAR : STATUS_PIN_KEEP);
 	}
@@ -79,6 +96,7 @@ static bool verify(void *context, const char *pin, size_t length)
 static int enroll(const char *first, struct pin_record *record, device_pin_guard guard, void *context)
 {
 	char confirmation[NU54_PIN_LEN + 1];
+	entry_number = 2;
 	int result = entry(confirmation, guard, context);
 	if (guard && !guard(context, false, 0)) result = -1;
 	if (!result && memcmp(first, confirmation, NU54_PIN_LEN)) result = -1;
@@ -194,6 +212,7 @@ int device_recovery_pin_guarded(bool virgin, device_pin_guard guard, void *conte
 	}
 	char pin[NU54_PIN_LEN + 1];
 	int result = -1;
+	entry_number = 1;
 	if (!entry(pin, guard, context) && (!guard || guard(context, false, 0)) && nu54_pin_is_local_format(pin, NU54_PIN_LEN)) {
 		const nu54_pin_attempt_storage storage = {&record, read_count, write_count, verify};
 #if defined(CONFIG_NU54_SPENDING_PROFILE)

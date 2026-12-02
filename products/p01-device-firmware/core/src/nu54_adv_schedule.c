@@ -14,6 +14,15 @@ size_t nu54_adv_owner_name(const uint8_t device[32], char out[NU54_ADV_OWNER_NAM
 	return NU54_ADV_OWNER_NAME_SIZE;
 }
 
+void nu54_adv_owner_state(bool window, uint8_t out[NU54_ADV_OWNER_STATE_SIZE])
+{
+	out[0] = 0xff;
+	out[1] = 0xff;
+	out[2] = 'N';
+	out[3] = '5';
+	out[4] = window ? NU54_ADV_OWNER_STATE_WINDOW : 0;
+}
+
 static bool interval_ok(uint16_t min, uint16_t max)
 {
 	return min >= NU54_ADV_INTERVAL_MIN && max <= NU54_ADV_INTERVAL_MAX && min <= max;

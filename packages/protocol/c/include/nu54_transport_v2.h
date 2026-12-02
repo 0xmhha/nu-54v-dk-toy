@@ -26,6 +26,12 @@ bool nu54_v2_rental_review_prepare(const uint8_t *body, size_t length);
 int nu54_v2_approval_progress_body(uint8_t tag, uint64_t generation,
                                      uint8_t out[NU54_V2_APPROVAL_PROGRESS_SIZE]);
 bool nu54_v2_approval_progress_offer(const uint8_t *body, size_t size, uint64_t current_generation);
+/* The PIN entry's progress during a registration (tag 2): [2, entry (1 the PIN, 2 the same PIN
+ * again), digits kept so far (0..4), generation (8)]. Never a digit. It may come several times while
+ * the registration's proof (a MANAGE request) waits, to a peer that offered progress. */
+#define NU54_V2_PIN_PROGRESS_SIZE 11
+int nu54_v2_pin_progress_body(uint8_t entry, uint8_t kept, uint64_t generation,
+                              uint8_t out[NU54_V2_PIN_PROGRESS_SIZE]);
 
 #define NU54_V2_PAYMENT_REVIEW_OP 0x75
 #define NU54_V2_PAYMENT_REVIEW_REQUEST_SIZE (1 + NU54_V2_ID_SIZE + NU54_V2_SIGNED_SIZE)

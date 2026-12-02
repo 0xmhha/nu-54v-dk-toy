@@ -6,6 +6,11 @@
 
 /* Main thread only, after the user opens the board's local recovery window. */
 int device_recovery_pin(bool virgin);
+/* Who hears the PIN entry's progress: the entry (1 the PIN, 2 the same PIN again when it is set)
+ * and how many digits are kept so far (0 at the start and after SW2, then 1..4). Once per press
+ * that changes it; never a digit, nor the taps on the digit being entered. NULL: nobody. */
+typedef void (*device_pin_progress)(uint8_t entry, uint8_t kept);
+void device_recovery_pin_progress(device_pin_progress observer);
 typedef bool (*device_pin_guard)(void *context, bool local_input, uint32_t input_prompt);
 int device_recovery_pin_guarded(bool virgin, device_pin_guard guard, void *context);
 

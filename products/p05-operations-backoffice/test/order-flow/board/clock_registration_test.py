@@ -92,6 +92,23 @@ def main(program):
         board.ask("close")
         finish(board)
 
+    # SW1 and the PINs take 100 s: the time told before them still counts (its end moves with it).
+    key = Key()
+    board, fingerprint = fresh_board(program, key)
+    phone = board.clock[0] + 600
+    session = Session(board, fingerprint, "b1" * 16)
+    challenge = begin(session, fingerprint, phone)
+    assert tell(session, phone)[0] == "out"
+    assert prove(session, key, challenge, phone) == "prompt"
+    board.ask("later 100")
+    board.ask("press")
+    # The owner's session is not a late link: a request ending 60 s ahead by the phone's clock is answered only
+    # if the board took the phone's time (it would be 600 s behind otherwise).
+    check("100 s for SW1 and the PINs: the registration's time is taken all the same",
+          Session(board, fingerprint, "b2" * 16).ask(MANAGE, bytes([3]), phone + 100 + 60)[0] == "out")
+    board.ask("close")
+    finish(board)
+
     # A registration that SW2 refused takes no time; nor does a registration without the time.
     key = Key()
     board, fingerprint = fresh_board(program, key)

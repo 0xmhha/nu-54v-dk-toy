@@ -134,4 +134,11 @@ nu54_idle_verdict nu54_owned_link_verdict(bool begun, bool engaged, int64_t conn
 #define NU54_ADV_OWNER_NAME_SIZE 11
 size_t nu54_adv_owner_name(const uint8_t device[32], char out[NU54_ADV_OWNER_NAME_SIZE]);
 
+/* The board's state in the scan response (owner decision of 2026-12-02), as manufacturer-specific
+ * data: company 0xFFFF (the test id, little-endian), 'N', '5', then flags; bit 0: SW4's window
+ * (installation and registration) is open. The same on every board but for the flag. */
+#define NU54_ADV_OWNER_STATE_SIZE 5
+#define NU54_ADV_OWNER_STATE_WINDOW 0x01
+void nu54_adv_owner_state(bool window, uint8_t out[NU54_ADV_OWNER_STATE_SIZE]);
+
 #endif /* NU54_ADV_SCHEDULE_H */

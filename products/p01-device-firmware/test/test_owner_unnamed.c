@@ -305,8 +305,98 @@ static void test_a_registration_on_a_late_board(void)
 	EVP_PKEY_free(phone.key);
 }
 
+/* The PIN entry's progress on the wire (tag 2; owner decision of 2026-12-02): several times while a
+ * MANAGE request waits, to a peer that offered progress; never for an order, a wrong generation, an
+ * entry other than 1 or 2, or more than four digits. Tag 1 is as before. */
+struct pair {
+	nu54_v2_link board, phone;
+	nu54_v2_journal_entry board_slots[2], phone_slots[2];
+	nu54_v2_journal board_journal, phone_journal;
+	nu54_v2_request pending;
+};
+
+static void pair_open(struct pair *p, nu54_v2_command waiting, uint64_t offered)
+{
+	static const uint8_t epoch[16] = {6}, phone_key[32] = {4}, board_key[32] = {5};
+	memset(p, 0, sizeof(*p));
+	p->board_journal = (nu54_v2_journal){p->board_slots, 2, hash, 0};
+	p->phone_journal = (nu54_v2_journal){p->phone_slots, 2, hash, 0};
+	assert(!nu54_v2_link_init(&p->board, NU54_V2_MANAGEMENT, NU54_V2_BOARD, epoch, phone_key, &p->board_journal));
+	assert(!nu54_v2_link_init(&p->phone, NU54_V2_MANAGEMENT, NU54_V2_OWNER, epoch, board_key, &p->phone_journal));
+	if (offered) {
+		assert(!nu54_v2_link_enable_approval_progress(&p->board, offered));
+		assert(!nu54_v2_link_enable_approval_progress(&p->phone, offered));
+	}
+	static uint8_t body[NU54_V2_SIGNED_SIZE + 64];
+	memset(body, 0, sizeof(body));
+	body[0] = 2;
+	nu54_v2_request request = {.command = waiting, .expires = 1800000300, .payload = body,
+		.payload_length = waiting == NU54_V2_MANAGE ? 1 : sizeof(body), .id = {7, 7}};
+	air.count = 0;
+	assert(!nu54_v2_link_send(&p->phone, &request, to_air, NULL));
+	int result = NU54_V2_ERROR;
+	for (size_t i = 0; i < air.count; ++i) result = nu54_v2_link_receive(&p->board, air.bytes[i], air.length[i], 1800000000, &p->pending);
+	assert(result == NU54_V2_NEW);
+}
+
+/* The board sends `body` as progress for the waiting request; the phone takes it. 0, or -1 where
+ * the board's transport refuses to send it. */
+static int progress(struct pair *p, const uint8_t *body, size_t length)
+{
+	nu54_v2_request note = {.command = NU54_V2_APPROVAL_PROGRESS, .expires = p->pending.expires, .payload = body,
+		.payload_length = length};
+	memcpy(note.id, p->pending.id, sizeof(note.id));
+	air.count = 0;
+	if (nu54_v2_link_send(&p->board, &note, to_air, NULL)) return -1;
+	nu54_v2_request heard;
+	int result = NU54_V2_ERROR;
+	for (size_t i = 0; i < air.count; ++i) result = nu54_v2_link_receive(&p->phone, air.bytes[i], air.length[i], 1800000001, &heard);
+	assert(result != NU54_V2_ERROR && heard.command == NU54_V2_APPROVAL_PROGRESS && heard.payload_length == length &&
+	       !memcmp(heard.payload, body, length));
+	return 0;
+}
+
+static void test_the_pin_progress_wire(void)
+{
+	uint8_t pin[NU54_V2_PIN_PROGRESS_SIZE], one[NU54_V2_APPROVAL_PROGRESS_SIZE];
+	assert(nu54_v2_pin_progress_body(1, 0, 3, pin) == 0);
+	assert(pin[0] == 2 && pin[1] == 1 && pin[2] == 0 && pin[10] == 3 && !pin[3]);
+	assert(nu54_v2_pin_progress_body(3, 0, 3, pin) < 0 && nu54_v2_pin_progress_body(1, 5, 3, pin) < 0 &&
+	       nu54_v2_pin_progress_body(1, 0, 0, pin) < 0);
+
+	struct pair p;
+	pair_open(&p, NU54_V2_MANAGE, 3);
+	assert(!nu54_v2_approval_progress_body(1, 3, one) && progress(&p, one, sizeof(one)) == 0); /* SW1 */
+	const uint8_t steps[][2] = {{1, 0}, {1, 1}, {1, 2}, {1, 0}, {1, 4}, {2, 0}, {2, 4}};
+	for (size_t i = 0; i < sizeof(steps) / sizeof(steps[0]); ++i) {
+		assert(!nu54_v2_pin_progress_body(steps[i][0], steps[i][1], 3, pin));
+		assert(progress(&p, pin, sizeof(pin)) == 0); /* as often as the proof waits */
+	}
+	/* Refused: an entry 3, five digits, another generation; then the link is closed. */
+	pin[1] = 3;
+	pair_open(&p, NU54_V2_MANAGE, 3);
+	assert(progress(&p, pin, sizeof(pin)) < 0);
+	assert(!nu54_v2_pin_progress_body(1, 0, 3, pin));
+	pin[2] = 5;
+	pair_open(&p, NU54_V2_MANAGE, 3);
+	assert(progress(&p, pin, sizeof(pin)) < 0);
+	assert(!nu54_v2_pin_progress_body(1, 0, 4, pin));
+	pair_open(&p, NU54_V2_MANAGE, 3);
+	assert(progress(&p, pin, sizeof(pin)) < 0);
+	/* Not offered, or for an order: none. */
+	assert(!nu54_v2_pin_progress_body(1, 0, 3, pin));
+	pair_open(&p, NU54_V2_MANAGE, 0);
+	assert(progress(&p, pin, sizeof(pin)) < 0);
+	pair_open(&p, NU54_V2_PAY_PREPARE, 3);
+	assert(progress(&p, pin, sizeof(pin)) < 0);
+	/* Tag 1 for an order is as before: once. */
+	pair_open(&p, NU54_V2_PAY_PREPARE, 3);
+	assert(progress(&p, one, sizeof(one)) == 0 && progress(&p, one, sizeof(one)) < 0);
+}
+
 int main(void)
 {
+	test_the_pin_progress_wire();
 	test_a_late_board_link();
 	test_a_registration_on_a_late_board();
 	test_who_may_ask_what();

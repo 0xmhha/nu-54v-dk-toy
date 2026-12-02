@@ -217,11 +217,13 @@ static K_WORK_DELAYABLE_DEFINE(pairing_timer, pairing_end);
 /* The scan response of the owner's sets: the board's own name (nu54_adv_owner_name) or, without its
  * identifier, the common name, and the common appearance. Built when the set starts. */
 static char owner_name[MAX(NU54_ADV_OWNER_NAME_SIZE, sizeof(CONFIG_BT_DEVICE_NAME) - 1)];
+static uint8_t owner_state[NU54_ADV_OWNER_STATE_SIZE]; /* nu54_adv_owner_state: SW4's window */
 static struct bt_data sd_owner[] = {
 	{.type = BT_DATA_NAME_COMPLETE, .data_len = 0, .data = (const uint8_t *)owner_name},
 	BT_DATA_BYTES(BT_DATA_GAP_APPEARANCE, (CONFIG_BT_DEVICE_APPEARANCE & 0xff), (CONFIG_BT_DEVICE_APPEARANCE >> 8)),
+	{.type = BT_DATA_MANUFACTURER_DATA, .data_len = sizeof(owner_state), .data = owner_state},
 };
-BUILD_ASSERT(sizeof(owner_name) + 2 + 4 <= 31, "the owner's scan response exceeds 31 bytes");
+BUILD_ASSERT(sizeof(owner_name) + 2 + 4 + sizeof(owner_state) + 2 <= 31, "the owner's scan response exceeds 31 bytes");
 
 static void owner_scan_response(void)
 {
@@ -232,6 +234,9 @@ static void owner_scan_response(void)
 		memcpy(owner_name, CONFIG_BT_DEVICE_NAME, length);
 	}
 	sd_owner[0].data_len = (uint8_t)length;
+	/* Current at every start: the button's window opens with a start (payment mode) and its end
+	 * restarts advertising (mode_end). */
+	nu54_adv_owner_state(IS_ENABLED(CONFIG_NU54_PILOT_TLS) && device_pilot_window_open(), owner_state);
 }
 
 static const struct bt_data ad_pilot[] = {

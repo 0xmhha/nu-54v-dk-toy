@@ -173,6 +173,13 @@ target_link_libraries(test_board_document PRIVATE nu54_crypto)
 target_compile_options(test_board_document PRIVATE -Wall -Wextra -Werror)
 add_test(NAME board_document COMMAND test_board_document)
 
+# What the PIN entry tells the registering phone: the entry and the digits kept, never a digit.
+add_executable(test_pin_progress test_pin_progress.c ../app/src/device_recovery_pin.c
+    ../core/src/nu54_pin_entry.c ../core/src/nu54_pin_attempt.c)
+target_include_directories(test_pin_progress PRIVATE fakes-owner-idle ../app/src ../core/include ../../../packages/protocol/c/include)
+target_compile_options(test_pin_progress PRIVATE -Wall -Wextra -Werror)
+add_test(NAME pin_progress COMMAND test_pin_progress)
+
 add_executable(test_local_approval test_local_approval.c ../core/src/nu54_local_approval.c)
 target_include_directories(test_local_approval PRIVATE ../core/include)
 target_compile_options(test_local_approval PRIVATE -Wall -Wextra -Werror)
