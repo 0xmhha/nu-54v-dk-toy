@@ -39,6 +39,8 @@ TARGETS = [
     ("OrderEscrow", "orderescrow", "orderEscrow", False),
     ("TestUSDC3009", "testusdc3009", "testUsdc3009", False),
     ("GasSponsor", "gassponsor", "gasSponsor", False),
+    ("TestToken3009", "testtoken3009", "testToken3009", False),
+    ("TestKRW3009", "testkrw3009", "testKrw3009", False),
 ]
 
 

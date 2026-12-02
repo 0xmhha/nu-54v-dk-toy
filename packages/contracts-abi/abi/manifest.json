@@ -28,6 +28,14 @@
       "frozenAtW6": false,
       "sha256": "c1d469235afb4c231347d070e3c501b5d9cd5a5193477cf69d623a2f0dbe4dca"
     },
+    "TestKRW3009": {
+      "frozenAtW6": false,
+      "sha256": "db5eff64c0d725a078ec6d01a2fda89845bf53f2b93037ddd929eb2b4f3b8197"
+    },
+    "TestToken3009": {
+      "frozenAtW6": false,
+      "sha256": "d1e40dd02426841644b86e6f409c05557cdd97a026b4f42986d43f1a853a3ba5"
+    },
     "TestUSDC": {
       "frozenAtW6": false,
       "sha256": "1df01bbf69311f478a878017966fae0a6fcc9b6c95324f37ad2a4a6d5e357bb8"
