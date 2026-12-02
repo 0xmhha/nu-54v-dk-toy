@@ -1393,8 +1393,21 @@ export class OwnerSession {
     return this.proveOwner(3,own,status,onConfirm);
   }
 
+  /**
+   * The board ended the session on the request that starts a registration: it takes that request only in a session
+   * opened while its SW4 window was open (board-held-enrollment.md 4.3).
+   */
+  registrationRefused = false;
+
   private async proveOwner(operation: 1 | 3, own: OwnershipProof, previous: OwnerStatus, onConfirm: () => void) {
-    const {reply,id,expires} = await this.invoke(ownerBegin(operation,own.fingerprint),actionTtl,60);
+    let begun;
+    try {
+      begun = await this.invoke(ownerBegin(operation,own.fingerprint),actionTtl,60);
+    } catch (error) {
+      if (operation === 1 && error instanceof Error && error.message === 'OWNER_DISCONNECTED' && !this.closed) this.registrationRefused = true;
+      throw error;
+    }
+    const {reply,id,expires} = begun;
     validateChallenge(reply.payload, {operation, device:this.profile.device, owner:own.fingerprint,
       generation:previous.generation, id, expires, now:time()});
     const signed = fromBase64(await this.native.signChallenge(toBase64(reply.payload)));

@@ -27,18 +27,27 @@ export const boardIdSuffix = (device: string) => device.slice(-6);
  * W04 and W06 screens, so the owner sees which step a board is at and at which step it failed.
  */
 export type BoardCheckStep = 'scanning' | 'scanned' | 'connecting' | 'secure' | 'status' | 'document' | 'checked' |
-  'clock' | 'clock-button' | 'clock-done' | 'clock-skipped';
-export type BoardCheckState = {stage: BoardCheckStep; count?: number; device?: string} | {stage: 'failed'; at: BoardCheckStep; reason: string};
+  'register' | 'clock' | 'clock-button' | 'clock-done' | 'clock-skipped';
+/** `left`: seconds the search still runs. */
+export type BoardCheckState = {stage: BoardCheckStep; count?: number; device?: string; left?: number} | {stage: 'failed'; at: BoardCheckStep; reason: string};
+
+/** The steps that are under way: a spinner stands beside their line. */
+export const boardCheckBusy = (state: BoardCheckState) =>
+  ['scanning', 'connecting', 'secure', 'status', 'document', 'clock', 'clock-button'].includes(state.stage);
+
+/** The board refused to start a registration in a session not opened while its SW4 window was open. */
+export const registrationWindowSentence = '보드의 SW4를 1초 이상 누른 뒤 120초 안에 다시 찾고 등록을 시작하세요.';
 
 const stepNames: Record<BoardCheckStep, string> = {
   scanning: '검색', scanned: '검색', connecting: '연결', secure: '보안 연결', status: '상태 요청', document: '등록서 요청',
-  checked: '보드 확인', clock: '시각 맞추기', 'clock-button': '시각 맞추기', 'clock-done': '시각 맞추기', 'clock-skipped': '시각 맞추기',
+  checked: '보드 확인', register: '등록 시작', clock: '시각 맞추기', 'clock-button': '시각 맞추기', 'clock-done': '시각 맞추기', 'clock-skipped': '시각 맞추기',
 };
 
 export function boardCheckLine(state: BoardCheckState): string {
   switch (state.stage) {
-    case 'scanning': return `검색 중 · 후보 ${state.count ?? 0}개`;
-    case 'scanned': return `검색 끝 · 후보 ${state.count ?? 0}개`;
+    case 'scanning': return `하드월렛 기기를 찾는 중… ${state.left ?? 0}초`;
+    case 'scanned': return state.count ? `찾은 보드 ${state.count}대` : '보드를 찾지 못했습니다. 보드의 SW4를 1초 이상 누른 뒤 다시 찾으세요.';
+    case 'register': return '등록 시작';
     case 'connecting': return '연결 중';
     case 'secure': return '연결됨 · 보안 연결 중';
     case 'status': case 'document': return '보드 확인 중';

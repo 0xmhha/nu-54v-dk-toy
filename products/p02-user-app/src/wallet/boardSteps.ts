@@ -13,7 +13,7 @@ export type BoardWait = {flow: BoardFlowId; step: BoardStepId; /** Replaces the 
 
 export const boardSteps: Record<BoardStepId, BoardStep> = {
   window: {label: '연결 창 열기', do: '보드의 SW4를 1초 이상 길게 누르세요.',
-    buttons: [['SW4', '1초 이상 길게 · 연결·등록 창']],
+    buttons: [['SW4', '1초 이상 길게 · 연결·등록 창']], led: '네 개가 함께 2초마다 짧게(0.1초) 켜짐 · 120초 동안',
     app: '보드가 연결 창을 열면 앱이 주변 기기 목록에서 찾습니다.'},
   display: {label: '독립 표시 대조', do: '독립 표시 장치에서 요청 내용을 대조하세요. 송금이면 금액·받는 곳·네트워크를 봅니다.', buttons: [],
     app: '이 휴대전화 화면은 대조 기준이 아닙니다. 독립 표시와 다르면 보드에서 SW2로 거절하세요.'},

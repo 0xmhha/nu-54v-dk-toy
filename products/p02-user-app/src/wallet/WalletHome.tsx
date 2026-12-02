@@ -1,6 +1,6 @@
 import {useWalletConnectivity, type ReadProof} from './walletConnectivity.ts';
 import {useCallback, useEffect, useEffectEvent, useLayoutEffect, useRef, useState, type ComponentRef} from 'react';
-import {AccessibilityInfo, Alert, AppState, BackHandler, findNodeHandle, Image, Keyboard, Linking, Platform, Pressable, ScrollView, Share, StyleSheet, Text, TextInput, View} from 'react-native';
+import {AccessibilityInfo, ActivityIndicator, Alert, AppState, BackHandler, findNodeHandle, Image, Keyboard, Linking, Platform, Pressable, ScrollView, Share, StyleSheet, Text, TextInput, View} from 'react-native';
 import NativeCloudWalletProfile from '../specs/NativeCloudWalletProfile.ts';
 import {CloudWalletScreen} from './cloud/CloudWalletScreen.tsx';
 import {readCloudProfile, type CloudProfile} from './cloud/client.ts';
@@ -55,7 +55,7 @@ import {useScreenProtection} from '../ui/screenProtection.ts';
 import {color, font} from '../ui/theme.ts';
 import type {BoardWait} from './boardSteps.ts';
 import {importEnrollment, OWNER_GATT, type CommissioningPins, type Enrollment, type OwnerStatus, type SpendingStatus} from './ownerWire.ts';
-import {boardCheckFailure, boardCheckLine, boardCheckReason, boardIdSuffix, enrollmentAuthorities, type BoardCheckState, type BoardCheckStep} from './boardEnrollment.ts';
+import {boardCheckBusy, boardCheckFailure, boardCheckLine, boardCheckReason, boardIdSuffix, enrollmentAuthorities, registrationWindowSentence, type BoardCheckState, type BoardCheckStep} from './boardEnrollment.ts';
 import {boardClockSaid, watchBoardClock} from './boardClock.ts';
 
 // The cloud wallet stays out of the menus in this release; its screens and code remain.
@@ -505,13 +505,17 @@ export function WalletHome({rental, orders, permission, honorExistingRental, onP
       // for the address on air (RenterBleModule connectOwner) and the board's signed document says which board it is.
       const merged = recoveryOrigin ? !recoveryBoard : !profile;
       const heard = new Set<string>();
-      setCheck({stage:'scanning',count:0});
+      const scanSeconds = 6, started = Date.now();
+      const left = () => Math.max(0, scanSeconds - Math.floor((Date.now() - started) / 1000));
+      setCheck({stage:'scanning',count:0,left:scanSeconds});
+      // The owner sees the search run down: the line counts the seconds that are left.
+      const ticking = setInterval(() => setCheck(previous => previous?.stage === 'scanning' ? {...previous, left:left()} : previous), 250);
       const listener = Ble.onScan(value => {
         try {
           const item = JSON.parse(value);
           if (typeof item.address !== 'string' || item.address.length > 64 || typeof item.name !== 'string') return;
           heard.add(merged ? OWNER_GATT.service : item.address);
-          setCheck({stage:'scanning',count:heard.size});
+          setCheck({stage:'scanning',count:heard.size,left:left()});
           if (merged) setFound([{address:item.address,name:item.name || '하드월렛 보드'}]);
           else setFound(previous => previous.some(entry => entry.address === item.address) ? previous : [...previous, item]);
         } catch {
@@ -519,8 +523,9 @@ export function WalletHome({rental, orders, permission, honorExistingRental, onP
         }
       });
       try {
-        await Ble.scanOwner(OWNER_GATT.service, 6);
+        await Ble.scanOwner(OWNER_GATT.service, scanSeconds);
       } finally {
+        clearInterval(ticking);
         listener.remove();
       }
       setOwnerScanComplete(true);
@@ -692,13 +697,14 @@ export function WalletHome({rental, orders, permission, honorExistingRental, onP
   }
 
   function open(handle: string, action: 'register' | 'status' | 'revoke') {
-    let checking = false;
+    let checking = false, refused = false;
     work(async () => {
       if (!native || (!profile && action === 'revoke')) throw new Error('PROFILE_REQUIRED');
       setStatus(undefined);
       setSpending(undefined);
       connection.current?.close();
       checking = !profile;
+      refused = false;
       const checked = !profile;
       const board = profile ?? await checkBoard(handle, false);
       checking = false;
@@ -723,8 +729,17 @@ export function WalletHome({rental, orders, permission, honorExistingRental, onP
         const before = action === 'register' ? await session.status() : undefined;
         const starting = before?.state === 'new' || before?.state === 'released';
         if (starting && (currentStorage.current?.verified || currentStorage.current?.spendingBoard)) await forgetBoardAccount();
-        const confirmed = action === 'register' ? await session.register(confirm)
-          : action === 'revoke' ? await session.revoke(confirm) : await session.status();
+        let confirmed: OwnerStatus;
+        try {
+          confirmed = action === 'register' ? await session.register(confirm)
+            : action === 'revoke' ? await session.revoke(confirm) : await session.status();
+        } catch (error) {
+          if (action === 'register' && session.registrationRefused) {
+            refused = true;
+            setCheck({stage:'failed',at:'register',reason:registrationWindowSentence});
+          }
+          throw error;
+        }
         if (confirmed.state === 'active' && confirmed.owner !== identity.fingerprint) throw new Error('OWNER_MISMATCH');
         const former = currentStorage.current?.verified;
         if (starting && former) await forgetBoardAccount(); // whatever was written while the board was asked
@@ -774,7 +789,7 @@ export function WalletHome({rental, orders, permission, honorExistingRental, onP
       }
       // A board registered through its own document: its new owner now tells it the time.
       if (registered && checked) await setBoardClock(handle, board);
-    }, error => checking ? boardCheckFailure(error)
+    }, error => checking ? boardCheckFailure(error) : refused ? registrationWindowSentence
       : error instanceof Error && error.message === 'BOARD_PERMIT' ? boardFailure(error) : '기기 확인 결과를 받지 못했습니다. 다시 연결해 등록 상태를 확인하세요.');
   }
 
@@ -1832,7 +1847,10 @@ export function WalletHome({rental, orders, permission, honorExistingRental, onP
       }} /></View>}
       {!!message && <Text style={styles.body} accessibilityLiveRegion="polite">{t(message)}</Text>}
       {check && (isOwner || screen === 'replace-phone' || screen === 'recovery') &&
-        <Text style={styles.body} testID="board-check-status" accessibilityLiveRegion="polite">{boardCheckLine(check)}</Text>}
+        <View style={styles.checkLine}>
+          {boardCheckBusy(check) && <ActivityIndicator testID="board-check-busy" accessibilityLabel={t('진행 중')} color={color.ink} />}
+          <Text style={[styles.body, styles.checkText]} testID="board-check-status" accessibilityLiveRegion="polite">{boardCheckLine(check)}</Text>
+        </View>}
       {boardWait && <BoardStepPanel wait={boardWait} t={t} />}
       {/* The board has no screen: its label carries the last six digits of its ID (board-held-enrollment.md 11). */}
       {isOwner && profile && !stored?.verified && <Text style={styles.body} testID="board-id-suffix">
@@ -2667,6 +2685,8 @@ export function WalletHome({rental, orders, permission, honorExistingRental, onP
 const styles = StyleSheet.create({
   ownerDisplayQr:{width:220,height:220},
   recoveryScreen:{flex:1,gap:8},
+  checkLine:{flexDirection:'row',alignItems:'center',gap:10},
+  checkText:{flex:1},
   recoveryDocument:{minHeight:80,maxHeight:160,textAlignVertical:'top'},
   content: {paddingBottom: 24, gap: 12},
   tabbed: {flex: 1},

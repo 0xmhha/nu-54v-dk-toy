@@ -12,6 +12,7 @@ const mockRegister = jest.fn(), mockBeginLost = jest.fn(), mockClock = jest.fn()
 let mockName = 'NU54V', mockClockAnswer: 'told' | 'button' | 'none' = 'told';
 /** Where a session double waits for the test; by default it does not. */
 let mockHold: () => Promise<unknown> = async () => {};
+let mockRefuse = false, mockScanHold: () => Promise<unknown> = async () => {}, mockHeard = ['other-111111', 'board-222222'];
 const mockDevice = '34'.repeat(31) + 'a1b2c3', mockOwner = 'ab'.repeat(32), mockAuthority = '04' + '5a'.repeat(64);
 const mockEnrollment = {version: 2, device: mockDevice, boardSPKI: '24'.repeat(32), ca: 'Q0E=', certificateChain: ['MA==']};
 jest.mock('../src/wallet/enrollmentAuthorityDeployment.ts', () => ({approvedEnrollmentAuthorities: undefined}));
@@ -27,16 +28,17 @@ jest.mock('../src/specs/NativeOwnerWallet.ts', () => ({__esModule: true, default
   compareAndSaveProfile: async (expected: string, next: string) => { if (expected !== mockStored) return false; mockStored = next; return true; }}}));
 jest.mock('../src/specs/NativeRenterBle.ts', () => ({__esModule: true, default: {loadDevices: async () => '[]',
   onScan: (listener: (value: string) => void) => {
-    for (const address of ['other-111111', 'board-222222']) listener(JSON.stringify({name: mockName, address}));
+    for (const address of mockHeard) listener(JSON.stringify({name: mockName, address}));
     return {remove() {}};
   },
-  scanOwner: async (...args: unknown[]) => mockScanOwner(...args)}}));
+  scanOwner: async (...args: unknown[]) => { mockScanOwner(...args); await mockScanHold(); }}}));
 jest.mock('../src/wallet/ownerSession.ts', () => ({OwnerSession: class {
   permitRefused = false;
   mockProfile: unknown;
   mockSpending: boolean;
   mockClockPlace: {say: (notice: string, by: object) => void} | undefined;
   timeTold = false;
+  registrationRefused = false;
   constructor(_ble: unknown, _native: unknown, mockProfile?: unknown, mockSpending = false, mockClockPlace?: {say: (notice: string, by: object) => void}) {
     this.mockProfile = mockProfile; this.mockSpending = mockSpending; this.mockClockPlace = mockClockPlace;
     if (mockProfile) mockPinned(mockProfile);
@@ -60,6 +62,7 @@ jest.mock('../src/wallet/ownerSession.ts', () => ({OwnerSession: class {
   async status() { return {state: 'new', device: mockDevice, owner: '00'.repeat(32), generation: 0n, root: 2, profile: 1, backedUp: false}; }
   async register(confirm: () => void) {
     await mockRegister(this.mockProfile);
+    if (mockRefuse) { this.registrationRefused = true; throw new Error('OWNER_DISCONNECTED'); }
     confirm();
     return {state: 'active', device: mockDevice, owner: mockOwner, generation: 1n, root: 2, profile: 1, backedUp: false};
   }
@@ -90,6 +93,9 @@ beforeEach(() => {
   mockStored = '';
   mockLines.length = 0;
   mockHold = async () => {};
+  mockRefuse = false;
+  mockScanHold = async () => {};
+  mockHeard = ['other-111111', 'board-222222'];
   mockName = 'NU54V';
   mockClockAnswer = 'told';
   for (const mock of [mockScanOwner, mockDiscovery, mockDiscover, mockPinned, mockConnect, mockRegister, mockBeginLost, mockClock]) mock.mockReset();
@@ -109,7 +115,7 @@ test('the find button starts the Bluetooth scan with nothing typed (the reported
     // One board under rotating addresses: listed once, under the address heard last.
     expect(tree.root.findAll(node => node.props.accessibilityLabel === '기기 등록 시작' && typeof node.props.onPress === 'function')).toHaveLength(1);
     expect(screen(tree)).toContain('board-222222'.slice(-6));
-    expect(status(tree)).toBe('검색 끝 · 후보 1개');
+    expect(status(tree)).toBe('찾은 보드 1대');
     // Looking for boards writes nothing and opens no session.
     expect(mockStored).toBe('');
     expect(mockDiscovery).not.toHaveBeenCalled();
@@ -202,7 +208,7 @@ test('the status line names each step of the check, and the step a silent board 
     seen.push(status(tree)!);
     await tap(tree, '기기 등록 시작', 0);
     seen.push(status(tree)!);
-    expect(seen).toEqual(['검색 끝 · 후보 1개', '실패 · 상태 요청: 보드가 응답하지 않음(상태 요청)']);
+    expect(seen).toEqual(['찾은 보드 1대', '실패 · 상태 요청: 보드가 응답하지 않음(상태 요청)']);
     mockDiscover.mockImplementation(async (_handle: string, _keys: string[], _replacing: boolean, progress: (step: string) => void) => {
       progress('secure');
       progress('status');
@@ -246,7 +252,7 @@ test('the steps of a check that passes are shown as they come, then the clock of
       await next();
       seen.push(status(tree));
     }
-    expect(seen).toEqual(['검색 끝 · 후보 1개', '연결 중', '연결됨 · 보안 연결 중', '보드 확인 중', '보드 확인 중',
+    expect(seen).toEqual(['찾은 보드 1대', '연결 중', '연결됨 · 보안 연결 중', '보드 확인 중', '보드 확인 중',
       '보드 확인됨 · ID 끝 6자리 a1b2c3', '보드 시각 맞추는 중', '보드에서 SW1을 눌러 시각을 맞추세요', '보드 시각을 맞췄습니다']);
   } finally { await Renderer.act(async () => tree?.unmount()); }
 });
@@ -278,5 +284,64 @@ test('a board without an advertised name is listed as a hardware wallet board', 
     await tap(tree, '하드월렛 기기 찾기');
     expect(screen(tree)).toContain('하드월렛 보드');
     expect(screen(tree)).not.toContain('이름이 표시되지 않는 기기');
+  } finally { await Renderer.act(async () => tree?.unmount()); }
+});
+
+test('the search shows a spinner and counts its seconds down, then the boards it found or what to do', async () => {
+  let release = () => {};
+  mockScanHold = () => new Promise<void>(resolve => { release = resolve; });
+  const busy = (tree: Renderer.ReactTestRenderer) => tree.root.findAll(node => node.props.testID === 'board-check-busy' && node.props.accessibilityLabel === '진행 중').length > 0;
+  jest.useFakeTimers({doNotFake: ['nextTick', 'setImmediate', 'queueMicrotask']});
+  let tree!: Renderer.ReactTestRenderer;
+  try {
+    await Renderer.act(async () => { tree = Renderer.create(app()); });
+    await tap(tree, '설치된 보드 연결');
+    await tap(tree, '하드월렛 기기 찾기');
+    expect(status(tree)).toBe('하드월렛 기기를 찾는 중… 6초');
+    expect(busy(tree)).toBe(true);
+    await Renderer.act(async () => { jest.advanceTimersByTime(2100); });
+    expect(status(tree)).toBe('하드월렛 기기를 찾는 중… 4초');
+    await Renderer.act(async () => { release(); });
+    expect(status(tree)).toBe('찾은 보드 1대');
+    expect(busy(tree)).toBe(false);
+    mockHeard = [];
+    mockScanHold = async () => {};
+    await tap(tree, '하드월렛 기기 찾기');
+    expect(status(tree)).toBe('보드를 찾지 못했습니다. 보드의 SW4를 1초 이상 누른 뒤 다시 찾으세요.');
+  } finally {
+    jest.useRealTimers();
+    await Renderer.act(async () => tree?.unmount());
+  }
+});
+
+test('a spinner stands beside a step of the check while it runs', async () => {
+  let release = () => {};
+  mockDiscover.mockImplementation(() => new Promise(resolve => { release = () => resolve({enrollment: mockEnrollment, status: {state: 'new', device: mockDevice, generation: 0n}}); }));
+  let tree!: Renderer.ReactTestRenderer;
+  try {
+    await Renderer.act(async () => { tree = Renderer.create(app()); });
+    await tap(tree, '설치된 보드 연결');
+    await tap(tree, '하드월렛 기기 찾기');
+    await tap(tree, '기기 등록 시작', 0);
+    expect(status(tree)).toBe('연결 중');
+    expect(tree.root.findAll(node => node.props.testID === 'board-check-busy').length).toBeGreaterThan(0);
+    await Renderer.act(async () => { release(); });
+    expect(tree.root.findAll(node => node.props.testID === 'board-check-busy')).toHaveLength(0);
+  } finally { await Renderer.act(async () => tree?.unmount()); }
+});
+
+test('a board that ends the session on the registration start is answered with the SW4 window', async () => {
+  mockRefuse = true;
+  const sentence = '보드의 SW4를 1초 이상 누른 뒤 120초 안에 다시 찾고 등록을 시작하세요.';
+  let tree!: Renderer.ReactTestRenderer;
+  try {
+    await Renderer.act(async () => { tree = Renderer.create(app()); });
+    await tap(tree, '설치된 보드 연결');
+    await tap(tree, '하드월렛 기기 찾기');
+    await tap(tree, '기기 등록 시작', 0);
+    expect(screen(tree)).toContain(sentence);
+    expect(status(tree)).toBe('실패 · 등록 시작: ' + sentence);
+    expect(screen(tree)).not.toContain('기기 확인 결과를 받지 못했습니다');
+    expect(mockClock).not.toHaveBeenCalled();
   } finally { await Renderer.act(async () => tree?.unmount()); }
 });

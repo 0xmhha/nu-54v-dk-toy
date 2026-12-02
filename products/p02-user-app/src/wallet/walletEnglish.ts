@@ -614,6 +614,7 @@ export const english: Record<string,string> = {
   '보드 ID 끝 6자리가 보드 라벨과 같은지 보고, 보드에서 SW1을 누른 뒤 PIN을 두 번 입력하세요.':
     'Check that the last 6 digits of the board ID match the board label, then press SW1 on the board and enter the PIN twice.',
   '보드 ID 끝자리':'Board ID ends in',
+  '진행 중':'In progress',
   '보드 라벨의 끝 6자리와 같은지 확인하세요. 다르면 보드에서 SW2를 눌러 거절하세요.':
     'Check that it matches the last 6 digits on the board label. If it does not, press SW2 on the board to refuse.',
   '기기 목록에서 보드를 선택하세요. 앱이 운영자가 발급한 보드인지 확인합니다.':'Choose your board. The app checks that the operator issued it.',

@@ -10,9 +10,9 @@ import {boardFlows, boardPosition, boardSteps, boardStepsAhead, type BoardStepId
 const order = ['SW4', 'SW3', 'SW2', 'SW1'] as const;
 type Name = typeof order[number];
 type Art = {hold?: Name[]; tap?: Name[]; seq?: Name[]; press?: Name[]; later?: Name[]; alt?: Name[];
-  led?: 'wait' | 'pin' | 'locate' | 'two'; device?: [string, string[]]; still?: boolean};
+  led?: 'wait' | 'pin' | 'locate' | 'two' | 'mode'; device?: [string, string[]]; still?: boolean};
 const art: Partial<Record<BoardStepId, Art>> = {
-  window: {hold: ['SW4']}, recovery: {hold: ['SW3']}, hold: {hold: ['SW3']},
+  window: {hold: ['SW4'], led: 'mode'}, recovery: {hold: ['SW3']}, hold: {hold: ['SW3']},
   approve: {tap: ['SW1'], alt: ['SW2'], led: 'wait'},
   pin: {seq: ['SW1', 'SW3'], alt: ['SW2'], led: 'pin'},
   update: {press: ['SW1', 'SW2'], later: ['SW3'], led: 'two'},
@@ -43,6 +43,8 @@ function useLoop(frames: [number, number][], enabled: boolean) {
 const holdFrames: [number, number][] = [[0, 200], [1, 100], [1, 1100], [0, 150], [0, 850]];
 const tapFrames: [number, number][] = [[0, 700], [1, 80], [0, 120], [0, 700]];
 const blinkFrames: [number, number][] = [[1, 1], [1, 199], [0, 1], [0, 199]];
+// The connection window (P_MODE): all four on for 0.1 s, off for 1.9 s, for as long as the 120 s window is open.
+const modeFrames: [number, number][] = [[1, 1], [1, 99], [0, 1], [0, 1899]];
 const pinPress: [number, number][] = [[0, 1050], [1, 60], [0, 200], [0, 140], [1, 60], [0, 200], [0, 2290]];
 const pinNext: [number, number][] = [[0, 1950], [1, 60], [0, 200], [0, 1790]];
 const pinLed: [number, number][] = [[1, 1], [1, 299], [0, 1], [0, 199], [1, 1], [1, 299], [0, 1], [0, 299],
@@ -68,8 +70,8 @@ function BoardDrawing({step, t}: {step: BoardStepId; t: (ko: string) => string})
   const tap = useLoop(tapFrames, !reduced && !!a.tap);
   const first = useLoop(pinPress, !reduced && !!a.seq);
   const next = useLoop(pinNext, !reduced && !!a.seq);
-  const led = useLoop(a.led === 'wait' ? blinkFrames : a.led === 'pin' ? pinLed : a.led === 'locate' ? locateFrames : [],
-    !reduced && (a.led === 'wait' || a.led === 'pin' || a.led === 'locate'));
+  const led = useLoop(a.led === 'wait' ? blinkFrames : a.led === 'pin' ? pinLed : a.led === 'locate' ? locateFrames : a.led === 'mode' ? modeFrames : [],
+    !reduced && (a.led === 'wait' || a.led === 'pin' || a.led === 'locate' || a.led === 'mode'));
 
   if (a.device) {
     const [name, rows] = a.device;
@@ -85,7 +87,7 @@ function BoardDrawing({step, t}: {step: BoardStepId; t: (ko: string) => string})
   const label = t('보드 그림') + (marked.length ? ' · ' + t('강조한 버튼') + ' ' + marked.join('·') : a.still ? ' · ' + t('버튼을 누르지 않는 단계') : '');
   const pressScale = (value: Animated.Value) => value.interpolate({inputRange: [0, 1], outputRange: [1, 0.68]});
   const ledOn = a.led === 'two' ? [true, true, false, false] : [false, false, false, false];
-  const ledAnimated = a.led === 'wait' || a.led === 'pin' || a.led === 'locate';
+  const ledAnimated = a.led === 'wait' || a.led === 'pin' || a.led === 'locate' || a.led === 'mode';
   return <View style={styles.board} accessible accessibilityRole="image" accessibilityLabel={label}>
     <View style={styles.module}><Text style={styles.moduleText}>NU-54V</Text></View>
     <View style={styles.leds}><View style={styles.ledRow}>{[0, 1, 2, 3].map(i => {

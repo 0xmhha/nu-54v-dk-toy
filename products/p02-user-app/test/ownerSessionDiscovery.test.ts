@@ -141,3 +141,44 @@ test('a certificate from the native side that is not the fixed form of the phone
   await expect(OwnerSession.discovery(ble, native)).rejects.toThrow('OWNER_CERTIFICATE');
   expect(started).toEqual([]);
 });
+
+test('a board that ends the session on the registration start is told apart from one that stops answering', async () => {
+  // A pinned session whose board ends the session on the request that starts a registration (op 1).
+  const run = async (endOn: number, revoke = false) => {
+    const epoch = new Uint8Array(16).fill(7);
+    const board = new V2Link('management', 'board', epoch, phone, new V2Journal(16));
+    const decoder = new V2StreamDecoder();
+    let next = 0;
+    const ble = {connectOwner: async () => 247, disconnect: async () => {}, onDisconnect: () => ({remove() {}}), onFragment: () => ({remove() {}}),
+      writeFragment: async () => {}} as unknown as Ble;
+    const native = {
+      onTls: () => ({remove() {}}), stopTls: async () => {}, publicIdentity: async () => toBase64(phoneSpki),
+      startTls: async () => JSON.stringify({out: '', epoch: toBase64(epoch), peer: boardSPKI}),
+      randomBytes: async () => toBase64(new Uint8Array(16).fill(++next)),
+      sendTls: async (value: string) => {
+        const replies: Uint8Array[] = [];
+        let closed = false;
+        decoder.feed(fromBase64(value), frame => {
+          const message = board.receive(frame, BigInt(Math.floor(Date.now() / 1000)));
+          if (!message) return;
+          const {id, expires, payload} = message.request;
+          if (payload[0] === endOn) { closed = true; return; }
+          const reply = revoke ? concat(Uint8Array.of(3, 1, 2, 1, 0), bigToBytes(1n, 8), hexToBytes(device), phone)
+            : concat(Uint8Array.of(3, 0, 2, 1, 0), bigToBytes(0n, 8), hexToBytes(device), new Uint8Array(32));
+          for (const response of board.send({command: 'reply', id, expires, payload: reply})) replies.push(encodeV2StreamFrame(response));
+        });
+        return JSON.stringify({clear: toBase64(concat(...replies)), closed});
+      },
+    } as unknown as Native;
+    const session = new OwnerSession(ble, native, {version: 2, device, boardSPKI, ca: 'MA==', certificateChain: ['MA==']});
+    try {
+      await session.connect('board-1');
+      await expect(revoke ? session.revoke(() => {}) : session.register(() => {})).rejects.toThrow('OWNER_DISCONNECTED');
+      return session.registrationRefused;
+    } finally { session.close(); }
+  };
+  expect(await run(1)).toBe(true);
+  expect(await run(3)).toBe(false);
+  // A revocation the board ends the same way is no refused registration.
+  expect(await run(1, true)).toBe(false);
+});
