@@ -224,7 +224,7 @@ export function OrderPayment({view, actions, busy = false, message, storePage = 
       <Card><AmountLine amount={view.amount} label="결제 금액" />
         {view.taxBreakdown?.instantRefundApplied && (
           <View style={styles.taxSavedBanner} testID="order-done-tax-free">
-            <Text style={styles.taxSavedText}>{`즉시 Tax-Free 차감 적용 (-${view.taxBreakdown.taxRefundDeduction} · 원가 ${view.taxBreakdown.grossTotal})`}</Text>
+            <Text style={styles.taxSavedText}>{`즉시 Tax-Free 차감 적용 (-${view.taxBreakdown.taxRefundDeduction} · 원가 ${view.taxBreakdown.grossTotal} · 부가세 ${view.taxBreakdown.vatAmount} · 실결제 ${view.taxBreakdown.netPayable})`}</Text>
           </View>
         )}
         <Text style={type.body}>매장에서 이 번호를 보여 주세요. 준비 상태는 결제 탭에서 볼 수 있습니다.</Text></Card>

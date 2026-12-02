@@ -2,8 +2,16 @@
 // nearby geo-search, real-time AI concierge + operator escalation, and travel memories / recap.
 // Matches backend schemas in travel-ai records/{profile,recommendation,concierge,memories}.go.
 
-import {privateTravel} from './privateClient.ts';
+import {
+  configureTravelDevBaseUrl,
+  getTravelDevBaseUrl,
+  privateTravel,
+  type Consent,
+  type Purpose,
+} from './privateClient.ts';
 import type {Place} from './catalog.ts';
+
+export {configureTravelDevBaseUrl as configureTravelV3DevBaseUrl, getTravelDevBaseUrl as getTravelV3DevBaseUrl};
 
 export type TravelStyle =
   | 'foodie'
@@ -113,12 +121,22 @@ export interface DayItinerary {
   projectedCost?: string;
 }
 
+export interface HybridRecommendationPreview {
+  id?: string;
+  region?: string;
+  sources?: string[];
+  warnings?: string[];
+  projectedCost?: string;
+  details?: DayStopDetail[];
+}
+
 export interface HybridRecommendationResponse {
   catalogVersion: number;
   rankingMode: 'hybrid_70_30' | 'deterministic_fallback' | string;
   provider: string;
   ranked: RankedPlace[];
   days?: DayItinerary[];
+  preview?: HybridRecommendationPreview;
   confirmation?: string;
 }
 
@@ -137,8 +155,13 @@ export interface NearbyPlacesRequest {
 export interface NearbyPlaceItem {
   place: Place;
   distanceKm: number;
+  walkMinutes?: number;
+  transitMinutes?: number;
+  bookable?: boolean;
+  pickupReady?: boolean;
   krwcPrepayReady?: boolean;
   taxFreeEligible?: boolean;
+  tags?: string[];
 }
 
 export interface NearbyPlacesResponse {
@@ -364,10 +387,45 @@ export function formatDistanceKm(km: number, lang: 'ko' | 'en' = 'ko'): string {
   return `${km.toFixed(1)} km`;
 }
 
-export function formatKrwInteger(amount: number | bigint, lang: 'ko' | 'en' = 'ko'): string {
-  const value = typeof amount === 'bigint' ? amount : BigInt(Math.max(0, Math.trunc(amount)));
+/**
+ * Strictly parses a non-negative KRW integer amount into `bigint` without floating-point precision loss.
+ * Returns `undefined` for NaN, Infinity, negative numbers, or malformed strings.
+ */
+export function parseKrwIntegerBigInt(amount: number | bigint | string | undefined | null): bigint | undefined {
+  if (amount === undefined || amount === null) return undefined;
+  if (typeof amount === 'bigint') {
+    return amount >= 0n ? amount : undefined;
+  }
+  if (typeof amount === 'number') {
+    if (!Number.isFinite(amount) || amount < 0) return undefined;
+    return BigInt(Math.trunc(amount));
+  }
+  if (typeof amount === 'string') {
+    const cleaned = amount.replace(/,/g, '').trim();
+    if (!cleaned) return undefined;
+    if (/^\d+$/.test(cleaned)) return BigInt(cleaned);
+    const decimalMatch = /^(\d+)\.\d+$/.exec(cleaned);
+    if (decimalMatch) return BigInt(decimalMatch[1]);
+    return undefined;
+  }
+  return undefined;
+}
+
+export function formatKrwInteger(amount: number | bigint | string, lang: 'ko' | 'en' = 'ko'): string {
+  const value = parseKrwIntegerBigInt(amount) ?? 0n;
   const formatted = value.toString().replace(/\B(?=(\d{3})+(?!\d))/g, ',');
   return lang === 'ko' ? `${formatted}원` : `${formatted} KRW`;
+}
+
+export interface GrantConsentRequest {
+  purpose: Purpose;
+  expectedRevision: number;
+  policyVersion: number;
+  recipient: string;
+  requestKey: string;
+  accept: boolean;
+  expiresAt?: string;
+  object?: string;
 }
 
 const EMERGENCY_KEYWORDS = [
@@ -451,6 +509,16 @@ export class TravelV3Client {
   async getLatestRecap(): Promise<TripRecap> {
     const res = await this.#transport<{recap: TripRecap}>('GET', '/v1/private/recap');
     return res.recap;
+  }
+
+  async getConsents(): Promise<Consent[]> {
+    const res = await this.#transport<{consents?: Consent[]}>('GET', '/v1/private/consents');
+    return Array.isArray(res?.consents) ? res.consents : [];
+  }
+
+  async grantConsent(req: GrantConsentRequest): Promise<Consent> {
+    const res = await this.#transport<{consent?: Consent} & Partial<Consent>>('POST', '/v1/private/consents', req);
+    return (res.consent ?? res) as Consent;
   }
 }
 

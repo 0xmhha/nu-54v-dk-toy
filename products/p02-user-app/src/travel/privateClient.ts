@@ -2,7 +2,17 @@ import {commerceRequestId, fromBase64} from '@nu54/protocol';
 import Native from '../specs/NativeCommerceHttp.ts';
 
 export const opaqueTravelID = /^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/;
-export type Purpose = 'location' | 'voice' | 'transcription' | 'recommendation' | 'review' | 'challenge' | 'profile' | 'concierge' | 'memories';
+export type Purpose =
+  | 'location'
+  | 'voice'
+  | 'transcription'
+  | 'recommendation'
+  | 'review'
+  | 'challenge'
+  | 'profile'
+  | 'concierge'
+  | 'memories'
+  | 'memory_journal';
 export type TravelPolicy = {
   purpose: Purpose;
   version: number;
@@ -24,8 +34,31 @@ export type Consent = {
 const limits: Record<Purpose, number> = {
   location: 2592000, voice: 604800, transcription: 2592000,
   recommendation: 1209600, review: 31536000, challenge: 31536000,
-  profile: 7776000, concierge: 2592000, memories: 31536000,
+  profile: 7776000, concierge: 2592000, memories: 31536000, memory_journal: 31536000,
 };
+
+let devTravelBaseUrl: string | undefined;
+
+/** Configures an optional local dev HTTP base URL (`recordsd --dev`, e.g. http://127.0.0.1:8091). */
+export function configureTravelDevBaseUrl(url?: string): void {
+  devTravelBaseUrl = url ? url.trim().replace(/\/+$/, '') : undefined;
+}
+
+export function getTravelDevBaseUrl(): string | undefined {
+  return devTravelBaseUrl;
+}
+
+/** Finds the first accepted, non-expired consent matching any of `purposes` in priority order. */
+export function activeConsentFor(consents: readonly Consent[], ...purposes: Purpose[]): Consent | undefined {
+  const now = Date.now();
+  for (const purpose of purposes) {
+    const found = consents.find(
+      c => c.purpose === purpose && c.accepted === true && Number.isFinite(Date.parse(c.expiresAt)) && Date.parse(c.expiresAt) > now,
+    );
+    if (found) return found;
+  }
+  return undefined;
+}
 
 export async function privateTravelPolicies(): Promise<TravelPolicy[]> {
   const raw = await Native?.loadProfile('travel');
@@ -59,8 +92,24 @@ export class TravelAuthorityError extends Error {
 }
 
 export async function privateTravel<T>(path: string, body?: object, method?: 'GET' | 'POST' | 'PUT'): Promise<T> {
-  if (!Native) throw new Error('Private transport unavailable');
   const verb = method ?? (body ? 'POST' : 'GET');
+  if (devTravelBaseUrl) {
+    const fullPath = path.startsWith('/v1/private') ? path : `/v1/private${path.startsWith('/') ? path : `/${path}`}`;
+    const res = await fetch(`${devTravelBaseUrl}${fullPath}`, {
+      method: verb,
+      headers: {
+        Accept: 'application/json',
+        ...(body ? {'Content-Type': 'application/json'} : {}),
+      },
+      ...(body ? {body: JSON.stringify(body)} : {}),
+    });
+    const answer = (await res.json()) as Record<string, unknown>;
+    if (!answer || typeof answer !== 'object') throw new Error('Travel authority unavailable');
+    if (typeof answer.error === 'string') throw new TravelAuthorityError(answer.error);
+    if (!res.ok) throw new TravelAuthorityError(`http_${res.status}`);
+    return answer as T;
+  }
+  if (!Native) throw new Error('Private transport unavailable');
   const answer = JSON.parse(await Native.exchangeTravel(verb, path, body ? JSON.stringify(body) : ''));
   if (!answer || typeof answer !== 'object') throw new Error('Travel authority unavailable');
   if (typeof answer.error === 'string') throw new TravelAuthorityError(answer.error);

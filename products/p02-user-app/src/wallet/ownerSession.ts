@@ -129,6 +129,8 @@ export class OwnerSession {
     progress?: (active: boolean, payload?: Uint8Array) => void;
   };
   private approvalProgressGeneration?: bigint;
+  private telemetryListeners = new Set<(snapshot: HwTelemetrySnapshot) => void>();
+  private telemetryTimer?: ReturnType<typeof setInterval>;
   /** The session was closed, by its caller or by a session that took the board: it does nothing further. */
   private closed = false;
   /** Another session took the link from this one: a newer request has the board now. */
@@ -473,6 +475,26 @@ export class OwnerSession {
         const reply = link.receive(frame,time());
         if (reply && reply.request.command === 'approval.progress' && this.pending?.progress) {
           this.pending.progress(true, reply.request.payload);
+        } else if (
+          reply &&
+          reply.request.command === 'reply' &&
+          !this.pending &&
+          this.telemetryListeners.size > 0 &&
+          reply.request.payload.length === 24 &&
+          reply.request.payload[0] === 0x8c
+        ) {
+          try {
+            const snap = decodeTelemetryFrame(reply.request.payload);
+            for (const listener of [...this.telemetryListeners]) {
+              try {
+                listener(snap);
+              } catch {
+                // Keep telemetry stream resilient to subscriber errors.
+              }
+            }
+          } catch {
+            // Ignore malformed telemetry frame.
+          }
         } else if (reply && reply.request.command === 'reply' && this.pending) {
           const pending = this.pending;
           this.pending = undefined;
@@ -497,6 +519,11 @@ export class OwnerSession {
     this.backup = undefined;
     this.replacement = undefined;
     this.approvalProgressGeneration = undefined;
+    if (this.telemetryTimer !== undefined) {
+      clearInterval(this.telemetryTimer);
+      this.telemetryTimer = undefined;
+    }
+    this.telemetryListeners.clear();
     const error = this.over();
     this.ready?.reject(error);
     this.pending?.progress?.(false);
@@ -865,6 +892,57 @@ export class OwnerSession {
   async hardwareTelemetry(subOp: TelemetrySubOp = TELEMETRY_SUBOP.SNAPSHOT): Promise<HwTelemetrySnapshot> {
     const {reply} = await this.invoke(encodeTelemetryRequest(subOp), ownerTtl, 8);
     return decodeTelemetryFrame(reply.payload);
+  }
+
+  /**
+   * Subscribes to live 24-byte 4-SW/4-LED hardware telemetry updates (`0x8c subOp=1`).
+   * Emits the initial snapshot immediately, listens for pushed frames, and runs a guarded refresh
+   * interval while idle. Returns an unsubscribe function that cleans up timers and sends `UNSUBSCRIBE`.
+   */
+  async subscribeTelemetry(
+    cb: (snapshot: HwTelemetrySnapshot) => void,
+    pollIntervalMs = 1500,
+  ): Promise<() => void> {
+    const initial = await this.hardwareTelemetry(TELEMETRY_SUBOP.SUBSCRIBE);
+    try {
+      cb(initial);
+    } catch {
+      // Isolate subscriber errors.
+    }
+    this.telemetryListeners.add(cb);
+    if (this.telemetryTimer === undefined && pollIntervalMs > 0) {
+      this.telemetryTimer = setInterval(() => {
+        if (this.ended || this.closed || this.pending || this.telemetryListeners.size === 0) return;
+        this.hardwareTelemetry(TELEMETRY_SUBOP.SNAPSHOT)
+          .then(snap => {
+            for (const listener of [...this.telemetryListeners]) {
+              try {
+                listener(snap);
+              } catch {
+                // Isolate subscriber errors.
+              }
+            }
+          })
+          .catch(() => {
+            // Session may have ended; fail() clears the timer.
+          });
+      }, pollIntervalMs);
+    }
+    let active = true;
+    return () => {
+      if (!active) return;
+      active = false;
+      this.telemetryListeners.delete(cb);
+      if (this.telemetryListeners.size === 0) {
+        if (this.telemetryTimer !== undefined) {
+          clearInterval(this.telemetryTimer);
+          this.telemetryTimer = undefined;
+        }
+        if (!this.ended && !this.closed && !this.pending) {
+          this.hardwareTelemetry(TELEMETRY_SUBOP.UNSUBSCRIBE).catch(() => {});
+        }
+      }
+    };
   }
 
   /** Requests a signed 128-byte mode attestation or executes mode lifecycle transition (0x8d). */

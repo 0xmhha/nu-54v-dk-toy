@@ -1,6 +1,6 @@
 import {inputPlaceholder} from '../ui/theme.ts';
 import {sha256} from '@noble/hashes/sha256';
-import {useCallback, useEffect, useRef, useState} from 'react';
+import {useCallback, useEffect, useMemo, useRef, useState} from 'react';
 import {AppState, Keyboard, Pressable, ScrollView, StyleSheet, Text, TextInput, View} from 'react-native';
 import {commerceProfile, commerceRequestId, fromBase64, formatPickupTime, paymentProfile, readPickupCustomer, toBase64, utf8Encode, type CommercePaymentProfile, type PickupCustomerOrder} from '@nu54/protocol';
 
@@ -15,6 +15,7 @@ import {TravelPrivate, type PrivateTravelScreen} from './TravelPrivate.tsx';
 import {TravelConciergeScreen} from './TravelConciergeScreen.tsx';
 import {TravelMemoriesScreen} from './TravelMemoriesScreen.tsx';
 import {TravelProfileScreen} from './TravelProfileScreen.tsx';
+import {activeConsentFor, consentScope, privateTravel, privateTravelPolicies, travelID, type Consent, type Purpose} from './privateClient.ts';
 import type {TravelV3Client} from './travelV3Client.ts';
 import {approvedTravelOrigin} from './publicDeployment.ts';
 import {orderMoney, orderUnits, type Shown} from '../wallet/tokens.ts';
@@ -103,18 +104,31 @@ async function exchange(branch: string, operation: string, values?: Hold | {book
   return response;
 }
 
-export function TravelHome({back, backLabel, permission, bookingScope, v3Client, initialAnchor}: {
+export function TravelHome({
+  back,
+  backLabel,
+  permission,
+  bookingScope,
+  v3Client,
+  initialAnchor,
+  initialV3Screen,
+  initialTaxFreeBranches,
+}: {
   back: () => void;
   backLabel?: string;
   permission: () => Promise<boolean>;
   bookingScope?: TravelBookingScope;
   v3Client?: TravelV3Client;
   initialAnchor?: MapAnchor;
+  initialV3Screen?: 'concierge' | 'profile' | 'memories';
+  initialTaxFreeBranches?: string[];
 }) {
   const [endpoint, setEndpoint] = useState('');
   const [privateTravelOpen, setPrivateTravelOpen] = useState<PrivateTravelScreen>();
-  const [v3Screen, setV3Screen] = useState<'concierge' | 'profile' | 'memories'>();
+  const [v3Screen, setV3Screen] = useState<'concierge' | 'profile' | 'memories' | undefined>(initialV3Screen);
   const [stayAnchor, setStayAnchor] = useState<MapAnchor | undefined>(initialAnchor);
+  const [v3Consents, setV3Consents] = useState<Consent[] | undefined>(undefined);
+  const [discoveredTaxFreeBranches, setDiscoveredTaxFreeBranches] = useState<string[]>(initialTaxFreeBranches ?? []);
   const [myTrip, setMyTrip] = useState(false);
   const [myTripBooking, setMyTripBooking] = useState<TravelBookingScope>();
   const [myTripBookingError, setMyTripBookingError] = useState(false);
@@ -161,6 +175,151 @@ export function TravelHome({back, backLabel, permission, bookingScope, v3Client,
   const publication = useRef<{version: number; digests: Map<string, string>}>(undefined);
   const branch = bookingScope?.branch ?? (place && actionBranch(place, 'booking'));
   const pickup = place && actionBranch(place, 'pickup');
+
+  const taxFreeBranchSet = useMemo(() => {
+    const branches = new Set<string>(discoveredTaxFreeBranches);
+    for (const item of catalog?.places ?? []) {
+      const caps = item.capabilities ?? [];
+      if (
+        item.branchRef &&
+        caps.some(cap => cap === 'tax_free' || cap === 'instant_tax_free' || cap === 'tax-free')
+      ) {
+        branches.add(item.branchRef);
+      }
+    }
+    return branches;
+  }, [catalog?.places, discoveredTaxFreeBranches]);
+
+  const taxFreeBranchList = useMemo(() => [...taxFreeBranchSet], [taxFreeBranchSet]);
+
+  const mergeDiscoveredTaxFree = useCallback((branches: string[]) => {
+    if (!branches.length) return;
+    setDiscoveredTaxFreeBranches(prev => {
+      const merged = new Set(prev);
+      let changed = false;
+      for (const b of branches) {
+        if (b && !merged.has(b)) {
+          merged.add(b);
+          changed = true;
+        }
+      }
+      return changed ? [...merged] : prev;
+    });
+  }, []);
+
+  const loadV3Consents = useCallback(async (): Promise<Consent[] | undefined> => {
+    try {
+      if (v3Client && typeof v3Client.getConsents === 'function') {
+        const list = await v3Client.getConsents();
+        setV3Consents(list);
+        return list;
+      }
+      const res = await privateTravel<{consents?: Consent[]}>('/consents');
+      const list = Array.isArray(res?.consents) ? res.consents : [];
+      setV3Consents(list);
+      return list;
+    } catch {
+      return undefined;
+    }
+  }, [v3Client]);
+
+  useEffect(() => {
+    if (!v3Screen) return;
+    loadV3Consents().catch(() => {});
+  }, [v3Screen, loadV3Consents]);
+
+  const grantV3Consent = useCallback(
+    async (purpose: Purpose): Promise<Consent | undefined> => {
+      const current = v3Consents?.find(c => c.purpose === purpose);
+      if (v3Client && typeof v3Client.grantConsent === 'function') {
+        const reqKey = Http ? await travelID() : '11111111-1111-4111-8111-111111111111';
+        const granted = await v3Client.grantConsent({
+          purpose,
+          expectedRevision: current?.revision ?? 0,
+          policyVersion: current?.policyVersion ?? 1,
+          recipient: current?.recipient ?? 'travel-records',
+          requestKey: reqKey,
+          accept: true,
+          expiresAt: new Date(Date.now() + 14 * 24 * 3600_000).toISOString(),
+        });
+        setV3Consents(prev => [...(prev ?? []).filter(c => c.purpose !== granted.purpose), granted]);
+        return granted;
+      }
+      const policies = await privateTravelPolicies();
+      const policy = policies.find(p => p.purpose === purpose) ?? {
+        purpose,
+        version: current?.policyVersion ?? 1,
+        recipient: current?.recipient ?? 'travel-records',
+        maxLifetimeSeconds: 14 * 24 * 3600,
+        targetRequired: false,
+      };
+      const reqKey = await travelID();
+      const body = consentScope(policy, current, '', reqKey, true);
+      const reply = await privateTravel<{consent?: Consent} & Partial<Consent>>('/consents', body, 'POST');
+      const granted = (reply.consent ?? reply) as Consent;
+      setV3Consents(prev => [...(prev ?? []).filter(c => c.purpose !== granted.purpose), granted]);
+      return granted;
+    },
+    [v3Client, v3Consents],
+  );
+
+  const handleConciergeNavigate = useCallback(
+    (target: string) => {
+      const clean = target.trim();
+      const lower = clean.toLowerCase();
+      if (lower === 'recap' || lower.startsWith('recap:') || lower === 'memories' || lower === 'open_recap' || lower === 'trip_recap') {
+        setV3Screen('memories');
+        return;
+      }
+      if (lower === 'profile' || lower === 'recommendations' || lower === 'travel_profile') {
+        setV3Screen('profile');
+        return;
+      }
+      if (lower === 'map' || lower === 'travel_map') {
+        setV3Screen(undefined);
+        setMyTrip(false);
+        if (endpoint) {
+          run(openMap, '지도를 불러오지 못했습니다. 목록에서 같은 장소를 볼 수 있습니다.').catch(() => {});
+        }
+        return;
+      }
+      if (lower.startsWith('place:')) {
+        const placeId = clean.slice('place:'.length).trim();
+        const found = (catalog?.places ?? []).find(item => item.id === placeId);
+        setV3Screen(undefined);
+        setMyTrip(false);
+        if (found) select(found);
+        return;
+      }
+      const directPlace = (catalog?.places ?? []).find(item => item.id === clean);
+      if (directPlace) {
+        setV3Screen(undefined);
+        setMyTrip(false);
+        select(directPlace);
+        return;
+      }
+      if (lower === 'check_order' || lower === 'orders' || lower.startsWith('order:') || lower === 'booking') {
+        setV3Screen(undefined);
+        if (pickup) {
+          setCheckout({branch: pickup, pickup: true});
+          return;
+        }
+        setMyTrip(true);
+        openMyTripBooking().catch(() => {});
+        return;
+      }
+      if (lower === 'tax_free' || lower === 'checkout') {
+        setV3Screen(undefined);
+        if (pickup) {
+          setCheckout({branch: pickup, pickup: true});
+        } else {
+          setV3Screen('profile');
+        }
+      }
+    },
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [catalog?.places, endpoint, pickup],
+  );
   useEffect(() => {
     setCancelling(undefined);
     return () => { cancellationRevision.generation++; };
@@ -567,20 +726,40 @@ export function TravelHome({back, backLabel, permission, bookingScope, v3Client,
     }
   }
 
+  const activeProfileConsent = v3Consents ? activeConsentFor(v3Consents, 'profile') : undefined;
+  const activeRecommendationConsent = v3Consents ? activeConsentFor(v3Consents, 'recommendation') : undefined;
+  const activeConciergeConsent = v3Consents ? activeConsentFor(v3Consents, 'concierge') : undefined;
+  const activeMemoryConsent = v3Consents ? activeConsentFor(v3Consents, 'memories', 'memory_journal') : undefined;
+
   if (myTripBooking) return <TravelHome back={() => setMyTripBooking(undefined)} backLabel="내 여행으로 돌아가기"
     bookingScope={myTripBooking} permission={permission} />;
   if (v3Screen === 'concierge') return <TravelConciergeScreen
     client={v3Client}
+    consentRevision={activeConciergeConsent?.revision}
+    consents={v3Consents}
+    onGrantConsent={grantV3Consent}
     linkedOrder={place ? {placeId: place.id, branchId: branch ?? pickup, storeName: place.name} : undefined}
+    onNavigate={handleConciergeNavigate}
     onBack={() => setV3Screen(undefined)} />;
   if (v3Screen === 'profile') return <TravelProfileScreen
     client={v3Client}
+    consentRevision={activeProfileConsent?.revision}
+    recommendationConsentRevision={activeRecommendationConsent?.revision}
+    consents={v3Consents}
+    onGrantConsent={grantV3Consent}
+    taxFreeBranches={taxFreeBranchList}
+    onTaxFreeBranchesDiscovered={mergeDiscoveredTaxFree}
     catalogVersion={catalog?.version ?? 1}
     onAnchorChange={setStayAnchor}
     onSelectPlace={picked => { setV3Screen(undefined); setMyTrip(false); select(picked); }}
     onBack={() => setV3Screen(undefined)} />;
   if (v3Screen === 'memories') return <TravelMemoriesScreen
     client={v3Client}
+    consentRevision={activeMemoryConsent?.revision}
+    consentExpiresAt={activeMemoryConsent?.expiresAt}
+    consentPurpose={activeMemoryConsent?.purpose === 'memory_journal' ? 'memory_journal' : 'memories'}
+    consents={v3Consents}
+    onGrantConsent={grantV3Consent}
     initialPlace={place}
     onBack={() => setV3Screen(undefined)} />;
   if (privateTravelOpen) return <TravelPrivate back={() => setPrivateTravelOpen(undefined)}
@@ -759,7 +938,7 @@ export function TravelHome({back, backLabel, permission, bookingScope, v3Client,
       {mode === 'map' && mapInfo && pagePlaces.length > 0 && <>
         <TravelMap key={`${region?.code}/${mapAttempt}/${pagePlaces.find(geographicPoint)?.id ?? ''}`}
           origin={endpoint} info={mapInfo} places={pagePlaces} select={select} fallback={() => setMode('list')}
-          disabled={busy || !!pending} anchor={stayAnchor} />
+          disabled={busy || !!pending} anchor={stayAnchor} taxFreeBranches={taxFreeBranchSet} />
         {pagePlaces.some(item => !geographicPoint(item)) && <Text>좌표가 공개되지 않은 장소는 목록에서 확인할 수 있습니다.</Text>}
       </>}
       {mode === 'list' && pagePlaces.map(result => <View key={result.id} style={styles.item}>

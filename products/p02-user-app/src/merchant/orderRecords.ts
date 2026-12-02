@@ -6,8 +6,8 @@ import {secp256k1} from '@noble/curves/secp256k1';
 import {hkdf} from '@noble/hashes/hkdf';
 import {sha256} from '@noble/hashes/sha256';
 import {
-  addressOfPrivateKey, bytesToHex, fromBase64, hexToBytes, signOrderBuyerAction, utf8Encode,
-  type CommerceOrderPayment, type OrderBuyerAction, type OrderEscrowStatus,
+  addressOfPrivateKey, bytesToHex, fromBase64, hexToBytes, signOrderBuyerAction, utf8Encode, validTaxBreakdownJSON,
+  type CommerceOrderPayment, type OrderBuyerAction, type OrderEscrowStatus, type TaxBreakdownJSON,
 } from '@nu54/protocol';
 import {customerDigest} from './customerJournal.ts';
 
@@ -22,7 +22,7 @@ export type OrderAccount = {payer: string; generation: string};
 export type OrderAnswer = {action: OrderBuyerAction; claimableAt: number; key: string; signature: string; sentAt?: number};
 /** What the server last reported about the order. */
 export type OrderProgress = Partial<Pick<OrderEscrowStatus, 'stage' | 'claimableAt' | 'resolveBy' | 'payout' | 'refund' | 'pendingAction'>> &
-  {pickupNo?: number; pickup?: CommerceOrderPayment['pickupStage']};
+  {pickupNo?: number; pickup?: CommerceOrderPayment['pickupStage']; taxBreakdown?: TaxBreakdownJSON};
 /** One line of what was bought: its name, quantity and amount, and the tax inside that amount when the store said it. */
 export type OrderItem = {name: string; quantity: number; total: string; tax?: string; taxKind?: 'vat10' | 'exempt';
   /** A good a foreign visitor may claim the tax back on, as the designated shop said at payment. */
@@ -51,7 +51,7 @@ const hash = /^[0-9a-f]{64}$/;
 const stages = ['received', 'submitted', 'locked', 'delivered', 'disputed', 'paid', 'refunded', 'failed'];
 const settled = ['paid', 'refunded', 'failed'];
 const fields = ['payer', 'generation', 'sale', 'branch', 'customer', 'confirmer', 'store', 'asset', 'amount', 'escrow', 'merchantId', 'orderKey', 'sentAt',
-  'stage', 'claimableAt', 'resolveBy', 'payout', 'refund', 'pendingAction', 'pickupNo', 'pickup', 'notified', 'answer', 'items', 'taxFreeShop'];
+  'stage', 'claimableAt', 'resolveBy', 'payout', 'refund', 'pendingAction', 'pickupNo', 'pickup', 'notified', 'answer', 'items', 'taxFreeShop', 'taxBreakdown'];
 const units = /^(0|[1-9][0-9]{0,77})$/;
 const validItem = (item: OrderItem) => !!item && typeof item === 'object' &&
   Object.keys(item).every(key => ['name', 'quantity', 'total', 'tax', 'taxKind', 'refund'].includes(key)) &&
@@ -83,6 +83,7 @@ function validOrder(value: OpenOrder) {
     (value.pendingAction === undefined || actions.includes(value.pendingAction)) &&
     (value.notified === undefined || value.notified === true) &&
     (value.taxFreeShop === undefined || (typeof value.taxFreeShop === 'string' && /^[0-9A-Za-z-]{4,40}$/.test(value.taxFreeShop))) &&
+    (value.taxBreakdown === undefined || validTaxBreakdownJSON(value.taxBreakdown)) &&
     (value.items === undefined || (Array.isArray(value.items) && value.items.length > 0 && value.items.length <= 20 && value.items.every(validItem))) &&
     (value.answer === undefined || (actions.includes(value.answer.action) && Number.isSafeInteger(value.answer.claimableAt) &&
       value.answer.claimableAt > 0 && uuid.test(value.answer.key) && /^[0-9a-f]{128}(1b|1c)$/.test(value.answer.signature) &&

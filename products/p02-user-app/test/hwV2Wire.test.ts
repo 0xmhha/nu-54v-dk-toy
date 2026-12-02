@@ -1,5 +1,6 @@
 import React from 'react';
 import Renderer from 'react-test-renderer';
+import {ed25519} from '@noble/curves/ed25519';
 import * as DeviceSim from '@nu54/device-sim';
 import {
   activeLedsFromMask,
@@ -16,6 +17,7 @@ import {
   decodeSetBtcReturnRequest,
   decodeSpendingStatusV2,
   decodeTelemetryFrame,
+  decodeZeroizeFactoryResetRequest,
   describeDeviceMode,
   describeLedPattern,
   describeNextSwAction,
@@ -33,18 +35,25 @@ import {
   encodeSpendingStatusV2,
   encodeTelemetryFrame,
   encodeTelemetryRequest,
+  encodeZeroizeFactoryResetRequest,
   HW_V2_OPCODES,
   isValidBtcReturnScript,
   LED_MASK,
   LED_PATTERN_ID,
+  MODE_ATTESTATION_PREIMAGE_SIZE,
   MODE_SUBOP,
+  modeAttestationPreimage,
+  modeRentalChallengeHash,
+  modeRentalWipeDigest,
   PIN_LOCKED_STATE,
   PIN_WAIT_LOCKED,
   PIN_WAIT_LOCKED_RETURNED,
+  RETURN_BTC_PSBT_MAX,
   SPEND_CAPS,
   SPEND_CAPS_V2_BASE,
   SW_MASK,
   TELEMETRY_SUBOP,
+  verifyModeAttestation,
 } from '../src/wallet/hwV2Wire.ts';
 import {readSpendingStatus} from '../src/wallet/ownerWire.ts';
 import {boardReturnCapabilities, boardSignsFrom} from '../src/wallet/seedAccounts.ts';
@@ -428,5 +437,96 @@ describe('Hardware Wallet V2 Wire Codecs & 4-SW/4-LED Telemetry', () => {
     // PIN wait backoff state + PIN_WAIT_LOCKED constant check
     expect(PIN_WAIT_LOCKED).toBe(0x7fffffff);
     expect(PIN_WAIT_LOCKED_RETURNED).toBe(0x7ffffffe);
+  });
+
+  test('Design v3.1 hardening: FACTORY zero primaryAccount, RETURN_BTC_PSBT_MAX=1984, 120B v2 preimage & 34B/98B wipe', () => {
+    const ZERO_ADDR = '0x' + '00'.repeat(20);
+    // 1. All-zero primaryAccount accepted strictly in 75B FACTORY mode (cross-verified with @nu54/device-sim)
+    const factory75 = DeviceSim.encodeSpendingStatusV2(
+      {
+        evmReturnSet: false,
+        primaryAccount: ZERO_ADDR,
+        evmReturnAddress: ZERO_ADDR,
+        perPayment: 0n,
+        daily: 0n,
+        pinWait: 0,
+        orderOpen: false,
+        leftToday: 0n,
+        capabilities: SPEND_CAPS_V2_BASE,
+        deviceMode: DEVICE_MODE.FACTORY,
+        pinFailCount: 0,
+        btcReturnScriptLen: 0,
+      },
+      true,
+    );
+    const decodedFactory = decodeSpendingStatusV2(factory75);
+    expect(decodedFactory.deviceMode).toBe(DEVICE_MODE.FACTORY);
+    expect(decodedFactory.primaryAccount).toBe(ZERO_ADDR);
+
+    // Non-FACTORY modes MUST reject all-zero primaryAccount
+    const personalZero = new Uint8Array(factory75);
+    personalZero[72] = DEVICE_MODE.PERSONAL;
+    expect(() => decodeSpendingStatusV2(personalZero)).toThrow('SPENDING_STATUS');
+    const rentalZero = new Uint8Array(factory75);
+    rentalZero[72] = DEVICE_MODE.RENTAL;
+    expect(() => decodeSpendingStatusV2(rentalZero)).toThrow('SPENDING_STATUS');
+
+    // 2. RETURN_BTC_PSBT_MAX clamped to 1984 (1984 passes, 1985 rejected)
+    expect(RETURN_BTC_PSBT_MAX).toBe(1984);
+    expect(encodeReturnBtcRequest(0, new Uint8Array(1984).fill(0xaa)).length).toBe(8 + 1984);
+    expect(() => encodeReturnBtcRequest(0, new Uint8Array(1985).fill(0xaa))).toThrow('RETURN_BTC_BOUNDS');
+
+    // 3. Frozen 120B domain + challenge-bound 0x8d preimage matches @nu54/device-sim byte-for-byte
+    const hwUid = new Uint8Array(16).fill(0x21);
+    const prevSeedDigest = new Uint8Array(32).fill(0x43);
+    const challengeHash = new Uint8Array(32).fill(0x7a);
+    const body = encodeModeAttestationBody({
+      subOp: MODE_SUBOP.ZEROIZE_FACTORY_RESET,
+      deviceMode: DEVICE_MODE.FACTORY,
+      zeroizedFlag: true,
+      hwUid,
+      prevSeedDigest,
+      rentalGen: 9n,
+      fwVersion: 0x030100,
+    });
+    const preimage = modeAttestationPreimage(body, challengeHash);
+    expect(preimage.length).toBe(MODE_ATTESTATION_PREIMAGE_SIZE);
+    expect(preimage.length).toBe(120);
+    expect(preimage).toEqual(DeviceSim.modeAttestationPreimage(body, challengeHash));
+
+    // Ed25519 verification via verifyModeAttestation passes with matching challengeHash & fails on replay/tamper
+    const priv = new Uint8Array(32).fill(0x55);
+    const pub = ed25519.getPublicKey(priv);
+    const sig = ed25519.sign(preimage, priv);
+    const attest128 = new Uint8Array(128);
+    attest128.set(body, 0);
+    attest128.set(sig, 64);
+
+    expect(verifyModeAttestation(attest128, challengeHash, pub)).toBe(true);
+    expect(verifyModeAttestation(decodeModeAttestation(attest128), challengeHash, pub)).toBe(true);
+    expect(verifyModeAttestation(attest128, new Uint8Array(32).fill(0x7b), pub)).toBe(false);
+    expect(verifyModeAttestation(attest128, new Uint8Array(32), pub)).toBe(false);
+
+    // Rental challenge & wipe digest match device-sim byte-for-byte
+    const opPub = new Uint8Array(32).fill(0x61);
+    expect(modeRentalChallengeHash(5n, opPub)).toEqual(DeviceSim.modeRentalChallengeHash(5n, opPub));
+    expect(modeRentalWipeDigest(hwUid, 5n, challengeHash)).toEqual(
+      DeviceSim.modeRentalWipeDigest(hwUid, 5n, challengeHash),
+    );
+
+    // 4. Both 34B (PERSONAL) and 98B (RENTAL) ZEROIZE_FACTORY_RESET wire shapes
+    const req34 = encodeZeroizeFactoryResetRequest(challengeHash);
+    expect(req34.length).toBe(34);
+    expect(decodeZeroizeFactoryResetRequest(req34)).toEqual({wipeNonce: challengeHash, hasOpSig: false});
+
+    const opSig = new Uint8Array(64).fill(0xab);
+    const req98 = encodeZeroizeFactoryResetRequest(challengeHash, opSig);
+    expect(req98.length).toBe(98);
+    expect(decodeZeroizeFactoryResetRequest(req98)).toEqual({
+      wipeNonce: challengeHash,
+      operatorSig: opSig,
+      hasOpSig: true,
+    });
+    expect(() => encodeZeroizeFactoryResetRequest(new Uint8Array(32))).toThrow('MODE_ZEROIZE_NONCE');
   });
 });

@@ -1,7 +1,9 @@
 import React, {useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState} from 'react';
-import {Image, StyleSheet, Text, TextInput, View} from 'react-native';
+import {Image, Platform, StyleSheet, Text, TextInput, View} from 'react-native';
+import {secp256k1} from '@noble/curves/secp256k1';
+import {keccak_256} from '@noble/hashes/sha3';
 import {
-  boardUnit, bytesToHex, dollarToken, fromBase64, payerEnrollChallenge, paymentProfile, paymentToken, paysThroughEscrow, stableNetCoin, tokenAmount, type PayerEnrollment, type PaymentToken,
+  bigToBytes, boardUnit, bytesToHex, concat, dollarToken, fromBase64, hexToBytes, payerEnrollChallenge, paymentProfile, paymentToken, paysThroughEscrow, stableNetCoin, tokenAmount, utf8Encode, type PayerEnrollment, type PaymentToken,
 } from '@nu54/protocol';
 import Http from '../specs/NativeCommerceHttp.ts';
 import ShopQr from '../specs/NativeShopQr.ts';
@@ -28,9 +30,25 @@ import {normalizeEvmAddress, readEvmReceiveBalance} from './evmTransfer.ts';
 import type {OwnerSession} from './ownerSession.ts';
 import {pinIsLocked, type SpendingStatus} from './ownerWire.ts';
 import {BoardHardwareMirror} from './BoardHardwareMirror.tsx';
+import {createDevSimV2Bridge, getSimV2DevConfig, isSimV2Handle, SIM_V2_DEVICE_HANDLE} from './boardLink.ts';
 import {ChargeSwapScreen} from './ChargeSwapScreen.tsx';
-import {ExchangeClient} from './exchangeClient.ts';
-import {DEVICE_MODE, MODE_SUBOP, type HwTelemetrySnapshot} from './hwV2Wire.ts';
+import {
+  ExchangeClient,
+  type ExchangeStatusResponse,
+  type ForwardQuoteResponse,
+} from './exchangeClient.ts';
+import {
+  CHAIN_CODE,
+  CHAIN_SPECS,
+  DEVICE_MODE,
+  encodeModeAttestationBody,
+  encodeZeroizeFactoryResetRequest,
+  MODE_SUBOP,
+  TELEMETRY_SUBOP,
+  type HwTelemetrySnapshot,
+  type ModeAttestation,
+} from './hwV2Wire.ts';
+import type {SimV2BridgeClient} from './simV2Bridge.ts';
 import {TripEndReturnScreen} from './TripEndReturnScreen.tsx';
 import {SendPage} from './SendPage.tsx';
 import {AccountsPage} from './BoardAccounts.tsx';
@@ -91,6 +109,29 @@ export type BoardLifeProps = {
   listed?: ListedToken[];
   /** Tokens the operator lists for Ethereum Sepolia (seed chain 2); its row of the same signed list. */
   listedSepolia?: ListedToken[];
+  /** Optional exchange backend base URL override (defaults to local opsd :8090 / 10.0.2.2:8090). */
+  exchangeBaseUrl?: string;
+  /** Optional injected ExchangeClient (for testing or custom transport). */
+  exchangeClient?: ExchangeClient;
+  /** Optional injected EIP-3009 forward authorization signer (Sepolia TestUSDC -> ChargeDeposit). */
+  signForwardAuthorization?: (quote: ForwardQuoteResponse) => Promise<string>;
+  /** Optional dev/testnet 32-byte private key hex for Sepolia EIP-3009 signing when no external wallet signer is attached. */
+  devForwardSignerKeyHex?: string;
+  /** Called when forward USDC -> KRWC charge completes. */
+  onChargeCompleted?: (status: ExchangeStatusResponse) => void;
+  /** Navigates to Korea Trip Memories Recap screen after Trip-End return / wipe. */
+  onOpenRecap?: () => void;
+  /** Optional V2 hardware simulator bridge client for live 0x8c telemetry mirror. */
+  simBridge?: SimV2BridgeClient;
+  /** Optional rental assignment metadata for P05 POST /v2/operations/rental/{branch}/{device}/redeem-wipe coordination. */
+  rentalContext?: {
+    branchId: string;
+    deviceId: string;
+    assignmentId: string;
+    operatorWipeSigHex?: string;
+  };
+  /** Optional UI language override (defaults to 'ko'). */
+  language?: 'ko' | 'en';
 };
 
 const pinNote = 'SW1을 짧게 누른 뒤 보드 버튼으로 PIN을 입력하세요. 거절하려면 SW2를 누르세요.';
@@ -868,32 +909,361 @@ function PinPage(props: BoardLifeProps) {
 
 const remainingTime = (seconds: number) => seconds >= 60 ? `${Math.floor(seconds / 60)}분 ${seconds % 60}초` : `${seconds}초`;
 
+let configuredExchangeUrl: string | undefined;
+
+/** Configures the default P05 exchange base URL for ChargeSwap & TripEndReturn screens. */
+export function configureExchangeBaseUrl(url?: string): void {
+  configuredExchangeUrl = url ? url.trim().replace(/\/+$/, '') : undefined;
+}
+
+/** Resolves the P05 opsd exchange base URL (never hardcoded to an unresolvable host). */
+export function resolveExchangeBaseUrl(explicit?: string, platformOs: string = Platform.OS): string {
+  const candidate = explicit?.trim() || configuredExchangeUrl;
+  if (candidate && /^https?:\/\/.+/.test(candidate)) {
+    return candidate.replace(/\/+$/, '');
+  }
+  const host = platformOs === 'android' ? '10.0.2.2' : '127.0.0.1';
+  return `http://${host}:8090`;
+}
+
+// Well-known Foundry Anvil account #0 key — strictly for local __DEV__ Sepolia testnet testing when no external signer is injected.
+const DEV_ANVIL_TEST_KEY_HEX = 'ac0974bec39a17e36ba4a6b4d238ff944bacb478cbed5efcae784d7bf4f2ff80';
+
+const EIP712_DOMAIN_TYPEHASH = keccak_256(
+  utf8Encode('EIP712Domain(string name,string version,uint256 chainId,address verifyingContract)'),
+);
+const RECEIVE_WITH_AUTHORIZATION_TYPEHASH = keccak_256(
+  utf8Encode(
+    'ReceiveWithAuthorization(address from,address to,uint256 value,uint256 validAfter,uint256 validBefore,bytes32 nonce)',
+  ),
+);
+
+function padAddress32(addrHex: string): Uint8Array {
+  const raw = hexToBytes(addrHex);
+  if (raw.length !== 20) throw new Error('INVALID_EVM_ADDRESS');
+  const out = new Uint8Array(32);
+  out.set(raw, 12);
+  return out;
+}
+
+function padBytes32(hex: string): Uint8Array {
+  const raw = hexToBytes(hex);
+  if (raw.length !== 32) throw new Error('INVALID_BYTES32');
+  return raw;
+}
+
+/**
+ * Signs an EIP-3009 `ReceiveWithAuthorization` typed-data digest for Sepolia (chain 11155111)
+ * using secp256k1 and returns `0x` + 65-byte `(r || s || v)` hex.
+ */
+export function signEip3009ForwardAuthorization(
+  quote: ForwardQuoteResponse,
+  privateKey32: Uint8Array,
+  tokenName = 'NU54 Test USD',
+  tokenVersion = '1',
+): string {
+  if (privateKey32.length !== 32 || !privateKey32.some(Boolean)) {
+    throw new Error('INVALID_SIGNER_KEY');
+  }
+  const domainSeparator = keccak_256(
+    concat(
+      EIP712_DOMAIN_TYPEHASH,
+      keccak_256(utf8Encode(tokenName)),
+      keccak_256(utf8Encode(tokenVersion)),
+      bigToBytes(CHAIN_SPECS[CHAIN_CODE.ETHEREUM_SEPOLIA].chainId, 32),
+      padAddress32(quote.usdcAddr),
+    ),
+  );
+  const structHash = keccak_256(
+    concat(
+      RECEIVE_WITH_AUTHORIZATION_TYPEHASH,
+      padAddress32(quote.quote.payer),
+      padAddress32(quote.chargeDepositAddr),
+      bigToBytes(BigInt(quote.quote.usdcAmount), 32),
+      bigToBytes(0n, 32),
+      bigToBytes(BigInt(quote.expiresAt), 32),
+      padBytes32(quote.depositId),
+    ),
+  );
+  const digest = keccak_256(concat(Uint8Array.of(0x19, 0x01), domainSeparator, structHash));
+  const sig = secp256k1.sign(digest, privateKey32, {lowS: true});
+  const compact = sig.toCompactRawBytes();
+  const recovery = (sig.recovery ?? 0) + 27;
+  return bytesToHex(concat(compact, Uint8Array.of(recovery)), true);
+}
+
+async function generateNonZeroNonce32(): Promise<Uint8Array> {
+  let out: Uint8Array | undefined;
+  if (Http) {
+    try {
+      const b64 = await Http.randomBytes(32);
+      const bytes = fromBase64(b64);
+      if (bytes.length === 32) out = bytes;
+    } catch {
+      // Fall back to Web Crypto or deterministic non-zero entropy.
+    }
+  }
+  if (!out) {
+    out = new Uint8Array(32);
+    if (typeof crypto !== 'undefined' && typeof crypto.getRandomValues === 'function') {
+      crypto.getRandomValues(out);
+    } else {
+      const seed = Date.now();
+      for (let i = 0; i < 32; i++) out[i] = ((seed + (i + 1) * 73) & 0xff) || 1;
+    }
+  }
+  if (!out.some(Boolean)) out[0] = 1;
+  return out;
+}
+
+function serializeModeAttestation128(att: ModeAttestation): Uint8Array {
+  const body = encodeModeAttestationBody({
+    subOp: att.subOp,
+    deviceMode: att.deviceMode,
+    zeroizedFlag: att.zeroizedFlag,
+    hwUid: att.hwUid,
+    prevSeedDigest: att.prevSeedDigest,
+    rentalGen: att.rentalGen,
+    fwVersion: att.fwVersion,
+  });
+  return concat(body, att.signature);
+}
+
 function HwMirrorPage(props: BoardLifeProps) {
   const [telemetry, setTelemetry] = useState<HwTelemetrySnapshot>();
-  const readTelemetry = (handle: string) =>
-    props.work(async () => {
-      const snap = await props.withBoard(handle, session => session.hardwareTelemetry());
-      setTelemetry(snap);
-      props.say('보드의 실시간 4-SW/4-LED 텔레메트리를 불러왔습니다.');
-    }, boardFailure);
-  return <>
-    <BoardHardwareMirror telemetry={telemetry} spending={props.spending} busy={props.busy} />
-    <Chooser props={props} label="보드 텔레메트리 읽기" run={readTelemetry} />
-  </>;
+  const [streaming, setStreaming] = useState(false);
+  const [activeHandle, setActiveHandle] = useState<string | undefined>(() =>
+    props.simBridge || getSimV2DevConfig().enabled ? SIM_V2_DEVICE_HANDLE : props.found[0]?.address,
+  );
+  const liveUnsubRef = useRef<(() => void) | undefined>(undefined);
+  const ownedBridgeRef = useRef<SimV2BridgeClient | undefined>(undefined);
+  const pollTimerRef = useRef<ReturnType<typeof setInterval> | undefined>(undefined);
+  const mountedRef = useRef(true);
+
+  const stopLiveStream = useCallback(() => {
+    if (pollTimerRef.current !== undefined) {
+      clearInterval(pollTimerRef.current);
+      pollTimerRef.current = undefined;
+    }
+    if (liveUnsubRef.current) {
+      liveUnsubRef.current();
+      liveUnsubRef.current = undefined;
+    }
+    if (ownedBridgeRef.current) {
+      ownedBridgeRef.current.close();
+      ownedBridgeRef.current = undefined;
+    }
+    if (mountedRef.current) setStreaming(false);
+  }, []);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      stopLiveStream();
+    };
+  }, [stopLiveStream]);
+
+  // Auto-connect live WebSocket telemetry stream when a simulator bridge is injected or enabled in dev mode.
+  useEffect(() => {
+    const devConfig = getSimV2DevConfig();
+    if (!props.simBridge && !devConfig.enabled) return;
+    let active = true;
+    const bridge = props.simBridge ?? createDevSimV2Bridge();
+    if (!props.simBridge) ownedBridgeRef.current = bridge;
+
+    const unsub = bridge.subscribeTelemetry(snap => {
+      if (active && mountedRef.current) {
+        setTelemetry(snap);
+        setStreaming(true);
+      }
+    });
+    liveUnsubRef.current = unsub;
+
+    bridge
+      .connect()
+      .then(() => {
+        if (active && mountedRef.current) {
+          setStreaming(true);
+          setActiveHandle(SIM_V2_DEVICE_HANDLE);
+        }
+      })
+      .catch(() => {
+        if (active && mountedRef.current) setStreaming(false);
+      });
+
+    return () => {
+      active = false;
+      if (liveUnsubRef.current === unsub) {
+        liveUnsubRef.current = undefined;
+        unsub();
+      }
+      if (!props.simBridge) {
+        bridge.close();
+        if (ownedBridgeRef.current === bridge) ownedBridgeRef.current = undefined;
+      }
+    };
+  }, [props.simBridge]);
+
+  const readAndStreamBoard = useCallback(
+    (handle: string) => {
+      setActiveHandle(handle);
+      if (isSimV2Handle(handle) && (props.simBridge || ownedBridgeRef.current)) {
+        const bridge = props.simBridge ?? ownedBridgeRef.current!;
+        props.work(async () => {
+          const snap = await bridge.hardwareTelemetry(TELEMETRY_SUBOP.SNAPSHOT);
+          if (mountedRef.current) setTelemetry(snap);
+          props.say('시뮬레이터 4-SW/4-LED 텔레메트리를 갱신했습니다.');
+        }, boardFailure);
+        return;
+      }
+      props.work(async () => {
+        stopLiveStream();
+        const snap = await props.withBoard(handle, async session => {
+          if (typeof session.subscribeTelemetry === 'function') {
+            let latest: HwTelemetrySnapshot | undefined;
+            const unsub = await session.subscribeTelemetry(frame => {
+              latest = frame;
+              if (mountedRef.current) {
+                setTelemetry(frame);
+                setStreaming(true);
+              }
+            });
+            liveUnsubRef.current = unsub;
+            return latest ?? (await session.hardwareTelemetry(TELEMETRY_SUBOP.SNAPSHOT));
+          }
+          return session.hardwareTelemetry(TELEMETRY_SUBOP.SUBSCRIBE);
+        });
+        if (!mountedRef.current) return;
+        setTelemetry(snap);
+        setStreaming(true);
+        // Keep refreshing periodically while viewing the mirror if session closed after withBoard.
+        if (!liveUnsubRef.current) {
+          pollTimerRef.current = setInterval(() => {
+            if (!mountedRef.current) return;
+            props
+              .withBoard(handle, session => session.hardwareTelemetry(TELEMETRY_SUBOP.SNAPSHOT))
+              .then(next => {
+                if (mountedRef.current) setTelemetry(next);
+              })
+              .catch(() => {
+                // Keep last known snapshot on transient poll miss.
+              });
+          }, 2000);
+        }
+        props.say('보드의 실시간 4-SW/4-LED 텔레메트리 스트림을 연결했습니다.');
+      }, boardFailure);
+    },
+    [props, stopLiveStream],
+  );
+
+  // Auto-subscribe to the first discovered BLE board when opening the mirror without a simBridge.
+  useEffect(() => {
+    if (props.simBridge || getSimV2DevConfig().enabled) return;
+    const first = props.found[0]?.address;
+    if (!first || telemetry || streaming) return;
+    let active = true;
+    props
+      .withBoard(first, session => session.hardwareTelemetry(TELEMETRY_SUBOP.SUBSCRIBE))
+      .then(snap => {
+        if (!active || !mountedRef.current) return;
+        setActiveHandle(first);
+        setTelemetry(snap);
+        setStreaming(true);
+        pollTimerRef.current = setInterval(() => {
+          if (!mountedRef.current) return;
+          props
+            .withBoard(first, session => session.hardwareTelemetry(TELEMETRY_SUBOP.SNAPSHOT))
+            .then(next => {
+              if (mountedRef.current) setTelemetry(next);
+            })
+            .catch(() => {});
+        }, 2000);
+      })
+      .catch(() => {});
+    return () => {
+      active = false;
+    };
+    // Run once when a first board becomes available.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [props.found[0]?.address]);
+
+  const refreshHandle = activeHandle ?? props.found[0]?.address;
+
+  return (
+    <>
+      <BoardHardwareMirror
+        telemetry={telemetry}
+        spending={props.spending}
+        streaming={streaming}
+        busy={props.busy}
+        language={props.language}
+        onRefresh={refreshHandle ? () => readAndStreamBoard(refreshHandle) : undefined}
+      />
+      <Chooser props={props} label="보드 텔레메트리 읽기" run={readAndStreamBoard} />
+    </>
+  );
 }
 
 function ChargeSwapLifePage(props: BoardLifeProps) {
   const board = testedBoard(props.stored);
-  const client = useMemo(() => new ExchangeClient('https://exchange.nu54.local'), []);
+  const exchangeUrl = resolveExchangeBaseUrl(props.exchangeBaseUrl);
+  const client = useMemo(
+    () => props.exchangeClient ?? new ExchangeClient(exchangeUrl),
+    [props.exchangeClient, exchangeUrl],
+  );
   if (!board) return <Notice body="먼저 서명 시험을 마친 뒤 USDC → KRWC 충전을 시작하세요." />;
+
+  const signForward = async (quote: ForwardQuoteResponse): Promise<string> => {
+    if (props.signForwardAuthorization) {
+      return props.signForwardAuthorization(quote);
+    }
+    if (props.devForwardSignerKeyHex) {
+      return signEip3009ForwardAuthorization(quote, hexToBytes(props.devForwardSignerKeyHex));
+    }
+    const activeHandle = props.found[0]?.address;
+    if (activeHandle) {
+      const nonce = hexToBytes(quote.depositId);
+      const sig = await props.withBoard(activeHandle, session =>
+        session.signReturnV2(
+          BigInt(board.generation),
+          board.account,
+          {
+            chainCode: CHAIN_CODE.ETHEREUM_SEPOLIA,
+            accountIndex: 0,
+            chainId: CHAIN_SPECS[CHAIN_CODE.ETHEREUM_SEPOLIA].chainId,
+            tokenContract: quote.usdcAddr,
+            toAddress: quote.chargeDepositAddr,
+            amount: BigInt(quote.quote.usdcAmount),
+            validAfter: 0n,
+            validBefore: BigInt(quote.expiresAt),
+            nonce,
+            tokenName: 'NU54 Test USD',
+            tokenVersion: '1',
+          },
+          () => props.wait({flow: 'return', step: 'approve', note: pinNote}),
+        ),
+      );
+      return bytesToHex(sig, true);
+    }
+    if (__DEV__) {
+      return signEip3009ForwardAuthorization(quote, hexToBytes(DEV_ANVIL_TEST_KEY_HEX));
+    }
+    throw new Error('FORWARD_SIGNER_REQUIRED');
+  };
+
   return (
     <ChargeSwapScreen
       boardAddress={board.account}
       defaultPayerAddress={board.returnAddress ?? ''}
       client={client}
-      signForwardAuthorization={async () => {
-        throw new Error('Sepolia 지갑 EIP-3009 서명 연동을 확인하세요.');
+      signForwardAuthorization={signForward}
+      onCompleted={status => {
+        props.onChargeCompleted?.(status);
+        props.say('Sepolia USDC → StableNet KRWC 충전이 완료되었습니다.');
       }}
+      onBack={() => props.go('board')}
+      language={props.language}
     />
   );
 }
@@ -902,7 +1272,18 @@ function TripReturnLifePage(props: BoardLifeProps) {
   const board = testedBoard(props.stored);
   const {balance} = useBalance(props);
   const {block} = useResetBlock(props);
-  const client = useMemo(() => new ExchangeClient('https://exchange.nu54.local'), []);
+  const exchangeUrl = resolveExchangeBaseUrl(props.exchangeBaseUrl);
+  const client = useMemo(
+    () => props.exchangeClient ?? new ExchangeClient(exchangeUrl),
+    [props.exchangeClient, exchangeUrl],
+  );
+  const [selectedHandle, setSelectedHandle] = useState<string | undefined>(() => props.found[0]?.address);
+
+  useEffect(() => {
+    if (selectedHandle && props.found.some(item => item.address === selectedHandle)) return;
+    setSelectedHandle(props.found[0]?.address);
+  }, [props.found, selectedHandle]);
+
   if (!board) return <Notice body="먼저 서명 시험을 마치세요." />;
   if (!board.returnAddress) {
     return (
@@ -911,44 +1292,114 @@ function TripReturnLifePage(props: BoardLifeProps) {
       </Notice>
     );
   }
-  const handle = props.found[0]?.address;
+
+  const handle =
+    (selectedHandle && props.found.some(item => item.address === selectedHandle) ? selectedHandle : props.found[0]?.address) ??
+    undefined;
+  const deviceMode = props.spending?.deviceMode ?? DEVICE_MODE.PERSONAL;
+  const wonTokenName = props.store?.token.name ?? 'KRWC';
+  const wonUnitScale = 10n ** BigInt(Math.max(0, (props.store?.token.decimals ?? 2) - 2));
+
   return (
-    <TripEndReturnScreen
-      boardAddress={board.account}
-      returnBeneficiaryAddress={board.returnAddress}
-      remainingWonHundredths={balance?.units ?? 0n}
-      openOrderCount={block?.orders ?? 0}
-      deviceMode={props.spending?.deviceMode ?? DEVICE_MODE.PERSONAL}
-      pinWait={props.spending?.pinWait ?? 0}
-      client={client}
-      onOpenOrders={props.orders}
-      signReturnV2={async req => {
-        if (!handle) throw new Error('BOARD_NOT_FOUND');
-        const sig = await props.withBoard(handle, session =>
-          session.signReturnV2(BigInt(board.generation), board.account, req, () =>
-            props.wait({flow: 'return', step: 'approve', note: locked(props) ? lockedReturnNote : pinNote}),
-          ),
-        );
-        return {
-          validAfter: Number(req.validAfter),
-          validBefore: Number(req.validBefore),
-          authNonce: bytesToHex(req.nonce, true),
-          authSig: bytesToHex(sig, true),
-        };
-      }}
-      performRentalWipe={
-        (props.spending?.deviceMode ?? DEVICE_MODE.PERSONAL) === DEVICE_MODE.RENTAL
-          ? async () => {
-              if (!handle) throw new Error('BOARD_NOT_FOUND');
-              return props.withBoard(handle, session =>
-                session.modeLifecycle(MODE_SUBOP.ZEROIZE_FACTORY_RESET, undefined, () =>
-                  props.wait({flow: 'reset', step: 'approve', note: pinNote}),
-                ),
-              );
-            }
-          : undefined
-      }
-    />
+    <>
+      {props.found.length === 0 ? (
+        <Notice
+          title="연결할 보드를 찾아 주세요"
+          body="0x87 역환전 서명과 대여 기기 초기화를 진행하려면 보드를 켜고 가까이 둔 뒤 보드를 찾아 주세요."
+        >
+          <KitButton label="내 보드 찾기" run={props.scan} disabled={props.busy} variant="secondary" />
+        </Notice>
+      ) : props.found.length > 1 ? (
+        <Card testID="trip-return-board-picker">
+          <Text style={type.label}>서명할 보드 선택</Text>
+          {props.found.map((item, idx) => (
+            <KitButton
+              key={item.address}
+              label={`${item.name || '이름 없는 보드'} ${idx + 1}${item.address === handle ? ' · 선택됨' : ''}`}
+              run={() => setSelectedHandle(item.address)}
+              variant={item.address === handle ? 'primary' : 'secondary'}
+              disabled={props.busy}
+            />
+          ))}
+        </Card>
+      ) : null}
+      <TripEndReturnScreen
+        boardAddress={board.account}
+        returnBeneficiaryAddress={board.returnAddress}
+        remainingWonHundredths={balance?.units ?? 0n}
+        openOrderCount={block?.orders ?? 0}
+        deviceMode={deviceMode}
+        pinWait={props.spending?.pinWait ?? 0}
+        wonTokenName={wonTokenName}
+        wonUnitScale={wonUnitScale}
+        client={client}
+        onOpenOrders={props.orders}
+        onOpenRecap={props.onOpenRecap ?? (() => props.go('board'))}
+        onBack={() => props.go('board')}
+        language={props.language}
+        signReturnV2={async req => {
+          if (!handle) {
+            props.scan();
+            throw new Error('BOARD_NOT_FOUND');
+          }
+          const sig = await props.withBoard(handle, session =>
+            session.signReturnV2(BigInt(board.generation), board.account, req, () =>
+              props.wait({flow: 'return', step: 'approve', note: locked(props) ? lockedReturnNote : pinNote}),
+            ),
+          );
+          return {
+            validAfter: Number(req.validAfter),
+            validBefore: Number(req.validBefore),
+            authNonce: bytesToHex(req.nonce, true),
+            authSig: bytesToHex(sig, true),
+          };
+        }}
+        performRentalWipe={
+          deviceMode === DEVICE_MODE.RENTAL
+            ? async () => {
+                if (!handle) {
+                  props.scan();
+                  throw new Error('BOARD_NOT_FOUND');
+                }
+                const wipeNonce = await generateNonZeroNonce32();
+                const operatorSig = props.rentalContext?.operatorWipeSigHex
+                  ? hexToBytes(props.rentalContext.operatorWipeSigHex)
+                  : undefined;
+                const wipeRequest = encodeZeroizeFactoryResetRequest(wipeNonce, operatorSig);
+                const payload = wipeRequest.subarray(2);
+                const attestation = await props.withBoard(handle, session =>
+                  session.modeLifecycle(MODE_SUBOP.ZEROIZE_FACTORY_RESET, payload, () =>
+                    props.wait({flow: 'reset', step: 'approve', note: pinNote}),
+                  ),
+                );
+                if (props.rentalContext) {
+                  const raw128 = serializeModeAttestation128(attestation);
+                  const {branchId, deviceId, assignmentId} = props.rentalContext;
+                  const resp = await fetch(
+                    `${exchangeUrl}/v2/operations/rental/${encodeURIComponent(branchId)}/${encodeURIComponent(deviceId)}/redeem-wipe`,
+                    {
+                      method: 'POST',
+                      headers: {'Content-Type': 'application/json', Accept: 'application/json'},
+                      body: JSON.stringify({
+                        assignmentId,
+                        generation: Number(attestation.rentalGen || BigInt(board.generation)),
+                        boardAddr: board.account,
+                        returnEvmAddr: board.returnAddress,
+                        wipeNonce: bytesToHex(wipeNonce, true),
+                        wipeAttestationHex: bytesToHex(raw128, true),
+                      }),
+                    },
+                  );
+                  if (!resp.ok) {
+                    throw new Error(`RENTAL_REDEEM_WIPE_${resp.status}`);
+                  }
+                }
+                return attestation;
+              }
+            : undefined
+        }
+      />
+    </>
   );
 }
 
