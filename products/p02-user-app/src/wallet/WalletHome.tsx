@@ -1826,6 +1826,11 @@ export function WalletHome({rental, orders, permission, honorExistingRental, onP
       ? (language==='ko'?'원래 보드를 찾아 목록에서 고르세요. 앱이 운영자가 발급한 보드인지 확인합니다.':'Find the original board and pick it from the list. The app checks that the operator issued it.')
       : (language==='ko'?'복구 대상인 새 보드를 찾아 목록에서 고르세요. 앱이 운영자가 발급한 보드인지 확인합니다.':'Find the replacement board and pick it from the list. The app checks that the operator issued it.')}</Text>;
   const routeReady = !!recoveryBoard || !!recoveryOrigin;
+  // Where the search and the check of a board stand, under the button that started them (W04, W06).
+  const checkLine = check && <View style={styles.checkLine}>
+          {boardCheckBusy(check) && <ActivityIndicator testID="board-check-busy" accessibilityLabel={t('진행 중')} color={color.ink} />}
+          <Text style={[styles.body, styles.checkText]} testID="board-check-status" accessibilityLiveRegion="polite">{boardCheckLine(check)}</Text>
+        </View>;
   const backToRecovery = language==='ko'?'복구 방법으로 돌아가기':'Back to recovery choices';
   // The personal wallet home carries the bottom tabs of the design book (지갑 · 결제 · 둘러보기 · 설정).
   const homeTabs = screen === 'owner' && isPersonal && !!stored?.verified && !boardWait;
@@ -1846,11 +1851,6 @@ export function WalletHome({rental, orders, permission, honorExistingRental, onP
         if (stored) work(async () => { await save({...stored, language: next}); setLanguage(next); }, '언어 설정을 저장할 수 없습니다.');
       }} /></View>}
       {!!message && <Text style={styles.body} accessibilityLiveRegion="polite">{t(message)}</Text>}
-      {check && (isOwner || screen === 'replace-phone' || screen === 'recovery') &&
-        <View style={styles.checkLine}>
-          {boardCheckBusy(check) && <ActivityIndicator testID="board-check-busy" accessibilityLabel={t('진행 중')} color={color.ink} />}
-          <Text style={[styles.body, styles.checkText]} testID="board-check-status" accessibilityLiveRegion="polite">{boardCheckLine(check)}</Text>
-        </View>}
       {boardWait && <BoardStepPanel wait={boardWait} t={t} />}
       {/* The board has no screen: its label carries the last six digits of its ID (board-held-enrollment.md 11). */}
       {isOwner && profile && !stored?.verified && <Text style={styles.body} testID="board-id-suffix">
@@ -2091,6 +2091,7 @@ export function WalletHome({rental, orders, permission, honorExistingRental, onP
         {/* The board step comes right before the scan it prepares. */}
         {!stored?.verified && status?.state !== 'active' && !boardWait && <BoardStepPanel wait={{flow:'register',step:'window'}} t={t} />}
         <Action title={t('하드월렛 기기 찾기')} disabled={!native || busy} run={()=>scan()} />
+        {checkLine}
         {ownerScanComplete && !found.length && <Text style={styles.body} accessibilityLiveRegion="polite">
           {t('기기 검색을 마쳤습니다. 주변에서 개인 보드를 찾지 못했습니다.')}
         </Text>}
@@ -2586,6 +2587,7 @@ export function WalletHome({rental, orders, permission, honorExistingRental, onP
         {!lostPhone && <>
           {routeEnrollmentForm}
           <Action title={t('하드월렛 기기 찾기')} disabled={!native || !routeReady || busy} run={()=>scan()} />
+          {checkLine}
           {found.map(item => <View key={item.address} style={styles.device}>
             <Text style={styles.body}>{item.name || t('이름이 표시되지 않는 기기')}</Text>
             {stored.phoneReplacement
@@ -2629,6 +2631,7 @@ export function WalletHome({rental, orders, permission, honorExistingRental, onP
           }} />}
           <Action title={t('새 기기 찾기')} disabled={!native || !routeReady || busy}
             run={()=>{if(!recoveryOrigin || recoveryTarget)endRecovery();scan();}} />
+          {checkLine}
           {found.map((item,index) => <View key={item.address} style={styles.device}>
             <Text style={styles.body}>{item.name || t('이름이 표시되지 않는 기기')}</Text>
             <Action testID={`w06-recover-candidate-${index+1}`}
