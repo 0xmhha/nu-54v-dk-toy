@@ -1,5 +1,6 @@
 #include "nu54_owner.h"
 #include "nu54_spending.h"
+#include "nu54_install.h"
 
 #include <string.h>
 
@@ -44,7 +45,10 @@ bool nu54_owner_session_admits(const nu54_vault *vault, const uint8_t peer[32], 
 	const bool owned = vault->enabled && vault->record.generation &&
 			   !(vault->record.flags & (NU54_VAULT_REVOKED | NU54_VAULT_RELEASED));
 	if (owned && !memcmp(vault->record.owner, peer, sizeof(vault->record.owner))) return true;
-	if (command != NU54_V2_MANAGE || !payload || !length) return false;
+	if (!payload || !length) return false;
+	/* The registering phone's time, kept until its registration completes (device_pilot.c). */
+	if (command == NU54_V2_CLOCK) return window && payload[0] == NU54_CLOCK_SET_OP;
+	if (command != NU54_V2_MANAGE) return false;
 	switch (payload[0]) {
 	case 1:
 		return window && length >= 2 && payload[1] == NU54_OWNER_REGISTER;

@@ -259,6 +259,17 @@ int device_recovery_pin_replace(device_pin_guard guard, void *context)
 void device_pilot_button_reset(void);
 void device_pilot_button(uint32_t prompt, bool approved);
 bool device_pilot_engaged(const struct bt_conn *conn);
+/* The registering phone's time (device_pilot.c): none is told here, so clock_take is never called. */
+static struct {
+	nu54_install_clock_told told;
+	bool pending;
+} registration_clock;
+static int clock_take(const nu54_install_clock_told *told, bool button, uint8_t reply[NU54_CLOCK_SET_REPLY_SIZE])
+{
+	(void)told; (void)button; (void)reply;
+	assert(!"no registration here tells the time");
+	return -1;
+}
 #include "board_buttons.h"
 
 /* ---- cases ---- */

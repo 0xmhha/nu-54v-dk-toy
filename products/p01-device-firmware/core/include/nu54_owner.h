@@ -43,8 +43,9 @@ bool nu54_owner_session_pin(const nu54_vault *, const uint8_t enrollment[32], co
 /* Whether a management session may ask this. The registered owner's session may ask anything (each
  * handler checks its own rules). Any other phone's session (the board has no owner, and grants name
  * no phone) may ask only: the status (3), the enrollment document (0x86), the proof of a
- * registration (2), the operator's signed reset (0x7d, 0x7e), and the start of a registration (1
- * with operation 1) when the session was bound while SW4's window was open (`window`). Every other
+ * registration (2), the operator's signed reset (0x7d, 0x7e), and, when the session was bound
+ * while SW4's window was open (`window`), the start of a registration (1 with operation 1) and the
+ * registering phone's time (NU54_V2_CLOCK, kept until the registration completes). Every other
  * request, of every command, is refused. A recovery session (SW3) has its own list and does not come
  * here. */
 bool nu54_owner_session_admits(const nu54_vault *, const uint8_t peer[32], nu54_v2_command,

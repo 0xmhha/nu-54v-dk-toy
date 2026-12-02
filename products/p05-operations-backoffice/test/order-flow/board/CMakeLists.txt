@@ -143,3 +143,5 @@ add_test(NAME return_vector COMMAND return-vector ${NU54_RETURN_VECTOR} ${NU54_R
 add_test(NAME board_restart COMMAND ${Python3_EXECUTABLE} -B ${CMAKE_CURRENT_SOURCE_DIR}/restart_test.py $<TARGET_FILE:order-board>)
 # The SW3 recovery session: the enrollment document, and no request that moves money or changes the wallet.
 add_test(NAME board_recovery COMMAND ${Python3_EXECUTABLE} -B ${CMAKE_CURRENT_SOURCE_DIR}/recovery_test.py $<TARGET_FILE:order-board>)
+# The phone's time told at its registration, taken when the registration completes.
+add_test(NAME board_registration_clock COMMAND ${Python3_EXECUTABLE} -B ${CMAKE_CURRENT_SOURCE_DIR}/clock_registration_test.py $<TARGET_FILE:order-board>)

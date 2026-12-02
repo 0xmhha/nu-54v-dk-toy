@@ -162,6 +162,11 @@ static int poll_install(int64_t now) { (void)now; ++installs_polled; return 0; }
 static bool window_open;
 static bool session_window;
 static bool install_window_live(int64_t now) { (void)now; return window_open; }
+/* The registering phone's time (device_pilot.c); bind_session clears it for a new session. */
+static struct {
+	nu54_install_clock_told told;
+	bool pending;
+} registration_clock;
 
 /* What the phone's certificate says, and the key its handshake proved (as device_tls_v2_bind). */
 static struct {

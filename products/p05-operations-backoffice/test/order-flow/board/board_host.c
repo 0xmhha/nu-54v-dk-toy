@@ -474,10 +474,24 @@ static bool session_window;
 static uint8_t document[NU54_OWNER_DOCUMENT_HEADER + NU54_INSTALL_BUNDLE_MAX];
 static void sys_put_be16(uint16_t value, uint8_t *out) { out[0] = (uint8_t)(value >> 8); out[1] = (uint8_t)value; }
 static int device_install_document(uint8_t *bundle, size_t capacity, size_t *length);
+/* The registering phone's time (device_pilot.c), and the answer that it waits for the registration. */
+static struct {
+	nu54_install_clock_told told;
+	bool pending;
+} registration_clock;
+static void device_install_clock_answer(int result, uint8_t reply[NU54_CLOCK_SET_REPLY_SIZE]);
 #ifdef NU54_TOKEN_UNIT
 #include "token_unit.h"
 #endif
 #include "board_pilot.h"
+
+/* As device_install.c's: the board's time as it is, with the board's own clock records. */
+static void device_install_clock_answer(int result, uint8_t reply[NU54_CLOCK_SET_REPLY_SIZE])
+{
+	const uint64_t earliest = device_install_earliest();
+	const nu54_install_clock clock = {earliest, max_offset, clock_saved.phone_days, hold_after(earliest)};
+	nu54_install_clock_reply(result, &clock, policy.not_after, reply);
+}
 
 /* The stored grant, as this board keeps it (it checks no signature and no floor; see below). */
 static int device_install_document(uint8_t *bundle, size_t capacity, size_t *length)

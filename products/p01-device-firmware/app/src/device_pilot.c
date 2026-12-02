@@ -163,6 +163,13 @@ static struct {
 	int64_t until;
 	bool pending;
 } clock_wait;
+/* The time the registering phone told in its registration session (owner decision of 2026-12-02).
+ * It is taken when this session's registration completes, as if SW1 were pressed for it: the
+ * registration had SW1 and the PIN. Nothing moves if the registration does not complete. */
+static struct {
+	nu54_install_clock_told told;
+	bool pending;
+} registration_clock;
 /* One at a time, in RAM, kept across sessions so that the operator has time to answer. */
 #define RESET_NONCE_MS (15 * 60 * 1000)
 static uint8_t reset_nonce[32];
@@ -1595,6 +1602,26 @@ static int clock_session_goes_on(void)
 static int clock_request(nu54_v2_request *request, const nu54_install_policy *policy)
 {
 	uint8_t reply[NU54_CLOCK_SET_REPLY_SIZE];
+	const nu54_vault *vault = device_vault_owner();
+	if (vault->enabled && owner_absent(vault)) {
+		/* The phone that started a registration in this session tells its time before its proof.
+		 * The board keeps it for the registration; the answer says that it waits (for the
+		 * registration's SW1). nu54_owner_session_admits let only a session of SW4's window here. */
+		const uint8_t *body = request->payload;
+		if (!session_window || recovering || !enrollment.issued || enrollment.proven || registration_clock.pending ||
+		    enrollment.record[1] != NU54_OWNER_REGISTER || request->payload_length != NU54_CLOCK_SET_REQUEST_SIZE ||
+		    body[0] != NU54_CLOCK_SET_OP) return -1;
+		const int64_t uptime = k_uptime_get();
+		registration_clock.told = (nu54_install_clock_told){.time = sys_get_be64(body + 1), .expires = request->expires,
+			.session_seconds = uptime > session_began ? ((uint64_t)(uptime - session_began) + 999u) / 1000u : 0,
+			.received = uptime};
+		registration_clock.pending = true;
+		device_install_clock_answer(NU54_CLOCK_BUTTON, reply);
+		request->command = NU54_V2_REPLY;
+		request->payload = reply;
+		request->payload_length = sizeof(reply);
+		return nu54_v2_link_send(&link, request, send_frame, NULL) ? -1 : 0;
+	}
 	if (!clock_teller(device_vault_owner(), policy) || request->payload_length != NU54_CLOCK_SET_REQUEST_SIZE ||
 	    request->payload[0] != NU54_CLOCK_SET_OP) return -1;
 	const int64_t uptime = k_uptime_get();
@@ -1841,6 +1868,7 @@ static int bind_session(const nu54_vault *vault, const uint8_t *pin, uint64_t no
 	if (device_tls_v2_bind(&tls, &link, profile, pin, &journal, now, early)) return -1;
 	clock_only = early && nu54_install_certificate_window(early->from, early->until, now) != NU54_CERTIFICATE_CURRENT;
 #if defined(CONFIG_NU54_SPENDING_PROFILE)
+	memset(&registration_clock, 0, sizeof(registration_clock)); /* a new session told no time */
 	/* A board without an owner may be behind the phone after a restart, and only the owner tells it
 	 * the time (after the registration). Until then its requests are not refused for an expiry far
 	 * ahead of the board's clock; they must still lie ahead (decision of 2026-12-02). */
@@ -2101,6 +2129,13 @@ void device_pilot_button(uint32_t prompt, bool approved)
 		}
 #if defined(CONFIG_NU54_SPENDING_PROFILE)
 		unowned_pin = false;
+		if (first_owner && registration_clock.pending) {
+			/* The registration completed: its SW1 and PIN stand for the button. What the clock rule
+			 * says (moved, not forward, past the grant's end, late) the owner's next session reads. */
+			uint8_t moved[NU54_CLOCK_SET_REPLY_SIZE];
+			(void)clock_take(&registration_clock.told, true, moved);
+		}
+		memset(&registration_clock, 0, sizeof(registration_clock));
 #endif
 #if defined(CONFIG_NU54_OWNER_WAIT_ADV)
 		/* Only this registers an owner. With one the board stops advertising by itself. */

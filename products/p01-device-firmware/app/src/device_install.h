@@ -45,6 +45,8 @@ int device_install_document(uint8_t *bundle, size_t capacity, size_t *length);
  * `hold_seconds` is the running time for which an order that is open now must stay open whatever
  * the new time says (device_order_hold_seconds). It is saved in the same write as the time, so
  * that a restart right after the move keeps it. */
+/* The answer to a time message that moves nothing now, with the board's time as it is. */
+void device_install_clock_answer(int result, uint8_t reply[NU54_CLOCK_SET_REPLY_SIZE]);
 int device_install_set_time(const nu54_install_clock_told *told, bool button, uint64_t hold_seconds,
 			    uint8_t reply[NU54_CLOCK_SET_REPLY_SIZE]);
 /* Call when an order is approved, before its signature is stored or sent: the order must count as

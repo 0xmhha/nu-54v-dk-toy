@@ -187,6 +187,21 @@ static bool device_spending_return_address(uint8_t out[20])
 }
 static int bind_session(const nu54_vault *, const uint8_t *, uint64_t);
 static int frame(const uint8_t *, size_t);
+/* The registering phone's time, kept for its registration (device_pilot.c), as the board has it. */
+static struct {
+	nu54_install_clock_told told;
+	bool pending;
+} registration_clock;
+static bool owner_absent(const nu54_vault *owned)
+{
+	return !owned->record.generation || (owned->record.flags & NU54_VAULT_RELEASED);
+}
+/* device_install_clock_answer, with the fixture's time. */
+static void device_install_clock_answer(int result, uint8_t reply[NU54_CLOCK_SET_REPLY_SIZE])
+{
+	const nu54_install_clock clock = {device_install_earliest(), max_offset, clock_saved.phone_days, 0};
+	nu54_install_clock_reply(result, &clock, policy.not_after, reply);
+}
 #include "board_clock.h"
 
 #define FREE ((uint64_t)CONFIG_NU54_CLOCK_FREE_SECONDS)
