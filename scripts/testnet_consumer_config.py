@@ -55,6 +55,12 @@ DOLLAR = {"name": "NU54 Test USD", "symbol": "tUSDC", "label": "TestUSDC", "deci
 TOKEN_CONTRACTS = ("TestUSDC3009", "TestToken3009", "TestKRW3009")
 # Payment contracts the consumers read: record label prefix -> (ABI manifest name, P07 decoder version).
 PAYMENT = {"SettlementV2": ("SettlementV2", 2), "OrderEscrow": ("OrderEscrow", 3)}
+# Payment contract ABI SHA-256 digests supported by all three consumers (P07 indexer, P05 backoffice,
+# and protocol TS / P02 app). Kept in parity by products/p10-platform/harness/test_abi_manifest_parity.py.
+KNOWN_CONSUMER_ABI_HASHES: dict[str, frozenset[str]] = {
+    "SettlementV2": frozenset({"c1d469235afb4c231347d070e3c501b5d9cd5a5193477cf69d623a2f0dbe4dca"}),
+    "OrderEscrow": frozenset({"59373002ebf06dcdaa3ab586f32b818d6025cd9d026871ec476824769b2f144b"}),
+}
 SELECTOR = {"asset": "0x38d52e0f", "name": "0x06fdde03", "symbol": "0x95d89b41", "decimals": "0x313ce567"}
 
 
@@ -179,6 +185,27 @@ def token(rpc, address: str) -> dict:
 
 def abi_hashes() -> dict[str, str]:
     return {name: entry["sha256"] for name, entry in json.loads(ABI_MANIFEST.read_text())["abis"].items()}
+
+
+def verify_consumer_abi_hashes(
+    record: dict,
+    hashes: dict[str, str],
+    known: dict[str, frozenset[str]] = KNOWN_CONSUMER_ABI_HASHES,
+) -> None:
+    """Fail closed if any payment contract in record has a missing or unrecognized ABI SHA-256."""
+    for label in record["contracts"]:
+        kind = payment_kind(label)
+        if not kind:
+            continue
+        name, _ = kind
+        digest = hashes.get(name)
+        allowed = known.get(name, frozenset())
+        if not isinstance(digest, str) or digest not in allowed:
+            expected = ", ".join(sorted(allowed)) or "<none>"
+            raise ValueError(
+                f"{label}: unknown {name} ABI sha256 {digest!r} "
+                f"(known consumer hashes: {expected}; update P07, P05, and protocol TS before rollover)"
+            )
 
 
 def default_rpc() -> str:
@@ -309,13 +336,25 @@ def merchant_outputs(record: dict, found: list[dict], rpc, merchants: dict) -> t
     return targets, commerce
 
 
-def render(record: dict, rpc, rpc_url: str, source_rpc, source_url, args, hashes=None) -> tuple[dict[str, str], list[dict]]:
+def render(
+    record: dict,
+    rpc,
+    rpc_url: str,
+    source_rpc,
+    source_url,
+    args,
+    hashes=None,
+    verify_abi: bool | None = None,
+) -> tuple[dict[str, str], list[dict]]:
     if chain_id(rpc) != record["chainId"]:
         raise RuntimeError(f"the RPC is not chain {record['chainId']}")
     source = record.get("sourceChain")
     if source_rpc and source and chain_id(source_rpc) != source["chainId"]:
         raise RuntimeError(f"the source RPC is not chain {source['chainId']}")
-    found = profiles(record, rpc, hashes or abi_hashes())
+    resolved_hashes = abi_hashes() if hashes is None else hashes
+    if (hashes is None) if verify_abi is None else verify_abi:
+        verify_consumer_abi_hashes(record, resolved_hashes)
+    found = profiles(record, rpc, resolved_hashes)
     text = lambda value: json.dumps(value, indent=2) + "\n"
     return {"deployment-profiles.json": text(without_labels(found)),
             "network-list.json": text(network_list(record, rpc, rpc_url, source_rpc, source_url, args)),
