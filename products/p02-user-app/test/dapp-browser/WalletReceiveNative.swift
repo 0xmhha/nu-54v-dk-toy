@@ -48,7 +48,7 @@ final class WalletReceiveNativeJourney: XCTestCase {
       }
       let qr = app.images["수신 QR 코드"]
       XCTAssertFalse(qr.exists, "Previous address cannot enable the next profile's QR")
-      let scan = app.buttons["개인 기기 찾기"]
+      let scan = app.buttons["하드월렛 기기 찾기"]
       seek(scan)
       if !app.buttons["보드와 수신 주소 확인 · Loopback P01 demo board"].exists { scan.tap() }
       tap("보드와 수신 주소 확인 · Loopback P01 demo board")

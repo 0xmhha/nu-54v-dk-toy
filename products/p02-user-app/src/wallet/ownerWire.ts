@@ -1,4 +1,6 @@
-import {accountProofDigest, bigToBytes, bytesToBig, bytesToHex, concat, equalBytes, hexToBytes, recoverSigner} from '@nu54/protocol';
+import {p256} from '@noble/curves/p256';
+import {sha256} from '@noble/hashes/sha256';
+import {accountProofDigest, bigToBytes, bytesToBig, bytesToHex, concat, equalBytes, hexToBytes, recoverSigner, toBase64} from '@nu54/protocol';
 
 export const OWNER_GATT = {
   service: '41ba05a0-e0dd-4fd7-901c-4c25d5010000',
@@ -56,13 +58,106 @@ export function importEnrollment(raw: string, independentDevice: string, indepen
 }
 
 export function readStatus(payload: Uint8Array, device: string): OwnerStatus {
+  const status = readStatusOf(payload);
+  if (status.device !== device) throw new Error('OWNER_BINDING');
+  return status;
+}
+
+/**
+ * The status of a board the phone does not know yet: the device it names is whatever the board says. Only a session
+ * whose TLS peer the operator's signed grant vouches for (readBoardDocument) may take that device as the board's.
+ */
+export function readStatusOf(payload: Uint8Array): OwnerStatus {
   const states = ['new', 'active', 'pending', 'revoked', 'released'] as const;
-  if (payload.length !== 77 || payload[0] !== 3 || !states[payload[1]] || payload[4] > 3 ||
-      bytesToHex(payload.subarray(13,45), false) !== device) throw new Error('OWNER_BINDING');
+  if (payload.length !== 77 || payload[0] !== 3 || !states[payload[1]] || payload[4] > 3) throw new Error('OWNER_BINDING');
   return {
     state: states[payload[1]], root: payload[2], profile: payload[3], backedUp: payload[4] % 2===1, legacyBondsClear: payload[4] >= 2,
-    generation: bytesToBig(payload.subarray(5,13)), device, owner: bytesToHex(payload.subarray(45), false),
+    generation: bytesToBig(payload.subarray(5,13)), device: bytesToHex(payload.subarray(13,45), false), owner: bytesToHex(payload.subarray(45), false),
   };
+}
+
+/**
+ * The board's enrollment document (board op 0x86, board-held-enrollment.md 4.1): the operator's grant the board
+ * stores, byte for byte. Reply: op, length (2, big-endian), the grant. The grant (firmware nu54_install.c
+ * nu54_install_accept): magic "N54P"/"N54Q" (4), challenge (32), the board's TLS key (65), payer (20), time (8),
+ * policy (355: revision, payer generation, not after, two versions, cap (8 each), payer role (1), addresses and keys),
+ * the lengths of the CA and board certificates (2 each), the two certificates, and the authority's P-256 signature
+ * R || S (64) over the SHA-256 of everything before it.
+ */
+export const boardDocumentOperation = 0x86;
+const grantHeader = 4 + 32 + 65 + 20 + 8 + 355 + 4, grantMax = 1600, policyAt = 129;
+export const spkiPrefix = hexToBytes('3059301306072a8648ce3d020106082a8648ce3d030107034200');
+
+export type BoardDocument = {
+  /** The authority key (uncompressed point, hex) that signed the grant. */
+  authority: string;
+  /** SHA-256 of the board's TLS public key (SPKI), the pin of every later session. */
+  boardSPKI: string;
+  /** The TLS CA certificate (DER) the board's certificate chains to. */
+  ca: Uint8Array;
+  board: Uint8Array;
+  generation: bigint;
+  notAfter: bigint;
+};
+
+/** Why a board's document was not taken. Each says which of the checks of board-held-enrollment.md 3.2 failed. */
+export type BoardDocumentError = 'BOARD_DOCUMENT_AUTHORITY' | 'BOARD_DOCUMENT_SHAPE' | 'BOARD_DOCUMENT_SIGNATURE' |
+  'BOARD_DOCUMENT_PROFILE' | 'BOARD_DOCUMENT_EXPIRED' | 'BOARD_DOCUMENT_BOARD' | 'BOARD_DOCUMENT_GENERATION';
+
+const fail = (reason: BoardDocumentError): never => { throw new Error(reason); };
+
+/**
+ * Checks the document a board gave in a session the phone did not pin, in the order of board-held-enrollment.md 3.2:
+ * one of the authority keys built into the app signed it; it is a commercial test network grant for an owner that has
+ * not ended; the session's TLS peer is the board certificate inside it, byte for byte, and its key; and it belongs to
+ * the board's generation now (no owner: the next generation, the one the coming owner gets; an owner: that one's).
+ */
+export function readBoardDocument(payload: Uint8Array, expected: {
+  authorities: readonly string[]; peer: {leaf: Uint8Array; fingerprint: string}; status: OwnerStatus; now: bigint;
+}): BoardDocument {
+  const keys = expected.authorities.filter(key => /^04[0-9a-f]{128}$/.test(key));
+  if (!keys.length || keys.length !== expected.authorities.length) fail('BOARD_DOCUMENT_AUTHORITY');
+  if (payload.length < 3 || payload[0] !== boardDocumentOperation) fail('BOARD_DOCUMENT_SHAPE');
+  const grant = payload.subarray(3);
+  const length = (payload[1] << 8) | payload[2];
+  if (length !== grant.length || length < grantHeader + 64 || length > grantMax) fail('BOARD_DOCUMENT_SHAPE');
+  const caLength = (grant[grantHeader - 4] << 8) | grant[grantHeader - 3];
+  const boardLength = (grant[grantHeader - 2] << 8) | grant[grantHeader - 1];
+  if (!caLength || !boardLength || length !== grantHeader + caLength + boardLength + 64) fail('BOARD_DOCUMENT_SHAPE');
+  const body = grant.subarray(0, length - 64), signature = grant.subarray(length - 64);
+  const digest = sha256(body);
+  const authority = keys.find(key => {
+    try {
+      return p256.verify(signature, digest, hexToBytes(key), {prehash: false, lowS: false, format: 'compact'});
+    } catch {
+      return false;
+    }
+  });
+  if (!authority) fail('BOARD_DOCUMENT_SIGNATURE');
+  const number = (at: number) => bytesToBig(grant.subarray(at, at + 8));
+  const policy = policyAt;
+  const generation = number(policy + 8), notAfter = number(policy + 16);
+  // The owner's grant of the commercial test network; a renter's grant (role 2) or a pilot grant (N54P) is no owner's.
+  if (String.fromCharCode(...grant.subarray(0, 4)) !== 'N54Q' || grant[policy + 48] !== 1) fail('BOARD_DOCUMENT_PROFILE');
+  if (notAfter <= expected.now) fail('BOARD_DOCUMENT_EXPIRED');
+  const identity = grant.subarray(36, 101);
+  const ca = grant.slice(grantHeader, grantHeader + caLength), board = grant.slice(grantHeader + caLength, grantHeader + caLength + boardLength);
+  const boardSPKI = bytesToHex(sha256(concat(spkiPrefix, identity)), false);
+  if (identity[0] !== 4 || !equalBytes(board, expected.peer.leaf) || boardSPKI !== expected.peer.fingerprint) fail('BOARD_DOCUMENT_BOARD');
+  // As the board takes a stored grant back (nu54_install_generation_current, device_install.c no_owner).
+  const {state, generation: current} = expected.status;
+  const noOwner = state === 'new' || state === 'revoked' || state === 'released' || current === 0n;
+  if (state === 'pending' || generation !== (noOwner ? current + 1n : current)) fail('BOARD_DOCUMENT_GENERATION');
+  return {authority: authority!, boardSPKI, ca, board, generation, notAfter};
+}
+
+/**
+ * What the phone keeps of a board it checked (board-held-enrollment.md 3.2 step 6): the board's device from its
+ * status in that session, its key and CA from the document, and the phone's own certificate.
+ */
+export function enrollmentFromDocument(document: BoardDocument, status: OwnerStatus, phoneCertificate: string): Enrollment {
+  if (!fingerprint.test(status.device) || /^0+$/.test(status.device) || !certificate.test(phoneCertificate)) throw new Error('PROFILE_NOT_AUTHENTICATED');
+  return {version: 2, device: status.device, boardSPKI: document.boardSPKI, ca: toBase64(document.ca), certificateChain: [phoneCertificate]};
 }
 
 export function ownerBegin(operation: 1 | 2 | 3 | 5, owner: string): Uint8Array {

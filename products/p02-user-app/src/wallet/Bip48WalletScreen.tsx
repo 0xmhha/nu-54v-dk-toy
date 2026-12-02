@@ -223,7 +223,7 @@ export function Bip48WalletScreen({verified, found, scan, back, busy, work, sess
     </>}
     <TextInput placeholderTextColor={inputPlaceholder} style={styles.input} value={account} editable={!busy && !registered} maxLength={3} keyboardType="number-pad"
       accessibilityLabel={t('공동서명 계정 번호')} onChangeText={value => {setAccount(value);setParticipant('');setSelected(undefined);clearImport();}} />
-    <Button text={t('개인 기기 찾기')} disabled={busy} run={scan} />
+    <Button text={t('하드월렛 기기 찾기')} disabled={busy} run={scan} />
     {found.map(({name, address}) => <Button key={'export-' + address} text={t('공개 공동서명 키 내보내기') + ' · ' + name}
       disabled={busy} run={() => exportParticipant(address)} />)}
     {!!participant && <Text selectable style={styles.label}>{participant}</Text>}

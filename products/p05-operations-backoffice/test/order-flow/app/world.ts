@@ -10,6 +10,8 @@ import {NearbyJournals} from '../../../../p04-merchant-kiosk/src/kiosk/nearbyJou
 import {NearbyRelay, type RelayProgress} from '../../../../p04-merchant-kiosk/src/kiosk/nearbyRelay';
 import {journalAllowed} from '../../../../p02-user-app/test/fixtures/journal';
 import {Board, epochOf} from './board';
+import {boardCertificate, boardSPKI as documentBoardSPKI} from './boardDocument';
+import {ownerCertificateDer, ownerCertificateTbs} from '../../../../p02-user-app/src/wallet/ownerCertificate';
 
 export type Identity = {subject: string; cert: string; key: string};
 export const fixture = JSON.parse(readFileSync(process.env.NU54_ORDER_FLOW_FIXTURE!, 'utf8')) as {
@@ -80,7 +82,13 @@ export async function exchange(identity: Identity, body: string) {
 const phoneKey = generateKeyPairSync('ec', {namedCurve: 'prime256v1'});
 const phonePublic = phoneKey.publicKey.export({type: 'spki', format: 'der'});
 const phoneFingerprint = createHash('sha256').update(phonePublic).digest('hex');
-export const boardSPKI = createHash('sha256').update('order-flow board').digest('hex');
+/** The board's TLS key as its document (boardDocument.ts) names it. */
+export const boardSPKI = documentBoardSPKI;
+/** The phone's owner certificate, in the fixed form the native modules make (ownerCertificate.ts). */
+const phoneCertificate = (() => {
+  const tbs = ownerCertificateTbs(new Uint8Array(phonePublic));
+  return Buffer.from(ownerCertificateDer(tbs, sign('sha256', tbs, phoneKey.privateKey))).toString('base64');
+})();
 export const board = new Board(process.env.NU54_ORDER_FLOW_BOARD!, token);
 
 export const journals = new Map<string, string>();
@@ -119,7 +127,8 @@ const listen = <T extends (...args: never[]) => void>(set: Set<T>, run: T) => { 
 const scans = new Set<(raw: string) => void>();
 export const renterBle = {
   onScan: (run: (raw: string) => void) => listen(scans, run),
-  async scanOwner() { for (const run of scans) run(JSON.stringify({address: 'board-1', name: 'NU54DK', rssi: -40})); },
+  // The board's scan response says its SW4 window is open ('N', '5', flags 1), as the firmware does while it is.
+  async scanOwner() { for (const run of scans) run(JSON.stringify({address: 'board-1', name: 'NU54DK', rssi: -40, maker: '4e3501'})); },
   async stopScan() {},
   async connectOwner() { return 247; },
   async writeFragment(chunk: string) { await board.data(chunk); },
@@ -136,13 +145,16 @@ export const ownerWallet = {
   async setHomeProtection() {},
   async demoWallet() { return false; },
   async publicIdentity() { return phonePublic.toString('base64'); },
+  async ownerCertificate() { return phoneCertificate; },
   async signChallenge(record: string) { return sign('sha256', Buffer.from(record, 'base64'), phoneKey.privateKey).toString('base64'); },
   async randomBytes(size: number) { return randomBytes(size).toString('base64'); },
-  // In place of TLS: both ends get the same epoch and each other's key fingerprint.
-  async startTls() {
+  // In place of TLS: both ends get the same epoch and each other's key fingerprint. A session the phone does not pin
+  // (no CA, no pin) also gets the board's certificate, as the native modules report it.
+  async startTls(ca = '', _chain: string[] = [], pin = '') {
     const epoch = epochOf();
     const open = await board.connect(epoch, phoneFingerprint);
-    return JSON.stringify(open ? {...silent, epoch: epoch.toString('base64'), peer: boardSPKI} : {...silent, closed: true});
+    const unpinned = !ca && !pin ? {leaf: Buffer.from(boardCertificate).toString('base64')} : {};
+    return JSON.stringify(open ? {...silent, epoch: epoch.toString('base64'), peer: boardSPKI, ...unpinned} : {...silent, closed: true});
   },
   async feedTls(chunk: string) { return JSON.stringify({...silent, clear: chunk}); },
   async sendTls(clear: string) { return JSON.stringify({...silent, out: clear}); },

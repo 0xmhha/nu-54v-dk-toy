@@ -19,6 +19,8 @@ import type {PhoneReplacementCheckpoint, SigningReservation} from './profile.ts'
 import {validateRecovery, type RecoveryContext, type RecoveryTrust} from './recoveryProof.ts';
 import {readOwnerIdleLock, ownerIdleLockOperation, readOwnerLimits, ownerLimitChange, ownerLimitChangeApplied, ownerLimitInitialize, ownerFinalityReconcile, ownerFinalityReplacement, ownerFinalityEnrollment, ownerSetActivate, ownerSetCaps, ownerSetChange, ownerSetOps, readOwnerLimitSet, type OwnerLimits} from './ownerLimitsWire.ts';
 import {accountProofOperation, operatorResetOperation, OWNER_GATT, pinChangeOperation, pinIsLocked, resetNonceOperation, resetOperation, returnOperation, sendOperation, setReturnOperation, ownerBegin, ownerProof, readAccountProof, readOwnerAddress, readSpendingStatus, readStatus, spendingStatusOperation, validateChallenge, type Enrollment, type OwnerStatus, type SpendingStatus} from './ownerWire.ts';
+import {boardDocumentOperation, enrollmentFromDocument, readBoardDocument, readStatusOf} from './ownerWire.ts';
+import {checkOwnerCertificate} from './ownerCertificate.ts';
 import {readSeedAccountAdded, readSeedAccountProof, readSeedAccounts, readSeedChains, seedAccountAdd, seedAccountProofRequest, seedAccountsOperation, seedChainsOperation, type SeedChainCode, type SeedEntry} from './ownerWire.ts';
 import {checkSeedChains, isSeedChain, verifySeedProof, type SeedChainState, type VerifiedSeedAccount} from './seedAccounts.ts';
 
@@ -27,12 +29,15 @@ import type {DappScope} from './dapp/gate.ts';
 import {readRunningFirmware,runningFirmwareRequest,type RunningFirmware} from './firmwareStatusWire.ts';
 import {firmwarePowerRequest,readFirmwareInputPower,type FirmwareInputPower} from './firmwarePowerWire.ts';
 
-type TLSNotice = {out: string; clear: string; epoch: string; peer: string; closed?: boolean};
+/** `leaf`: the board's certificate (DER, base64), which the native side reports only in a session it did not pin. */
+type TLSNotice = {out: string; clear: string; epoch: string; peer: string; leaf?: string; closed?: boolean};
 export type OwnerDisplayBinding = {type:'nu54-owner-display-v1'; operation:number; session:string; request:string; expires:string};
 export type OwnerApprovalProgress = {
   device: string; owner: string; generation: bigint; request: string; expires: bigint;
 };
 type OwnershipProof = {publicKey: Uint8Array; fingerprint: string};
+/** Where the owner is in setting the PIN: entry 1 the PIN, 2 the same PIN again; digits kept so far (0..4). */
+export type PinProgress = {entry: 1 | 2; kept: number};
 export type LostPhoneContext = {challenge:string; device:string; replacement:string; generation:bigint; address:string};
 const time = () => BigInt(Math.floor(Date.now() / 1000));
 
@@ -115,7 +120,7 @@ export class OwnerSession {
   private ready?: {resolve: () => void; reject: (e: Error) => void};
   private pending?: {
     resolve: (response: V2Request) => void; reject: (error: Error) => void;
-    progress?: (active: boolean) => void;
+    progress?: (active: boolean, payload?: Uint8Array) => void;
   };
   private approvalProgressGeneration?: bigint;
   /** The session was closed, by its caller or by a session that took the board: it does nothing further. */
@@ -144,6 +149,48 @@ export class OwnerSession {
   private answered?: string;
   /** The board this session's links go to. */
   private handle?: string;
+  /** The TLS peer of a session that was not pinned (discover): what the board's document must name. */
+  private seen?: {leaf: Uint8Array; fingerprint: string};
+  /** Told when a link of `discover` reached Bluetooth and its TLS starts. */
+  private linked?: () => void;
+
+  /**
+   * A session with a board the phone does not know yet (board-held-enrollment.md 3.2 and 6): its TLS is not pinned
+   * and checks no CA, and the phone presents the certificate it signed itself (ownerCertificate.ts). Such a session
+   * asks the board for its status and its document and nothing else (request), then `discover` says whether the
+   * operator vouches for that board; every later session is pinned to it.
+   */
+  static async discovery(ble: NativeBLE, native: NativeTLS): Promise<OwnerSession> {
+    const [certificate, identity] = await Promise.all([native.ownerCertificate(), native.publicIdentity()]);
+    checkOwnerCertificate(certificate, fromBase64(identity));
+    return new OwnerSession(ble, native, {version: 2, device: '', boardSPKI: '', ca: '', certificateChain: [certificate]});
+  }
+
+  /** The session pins no board: it was made by `discovery`. */
+  private get discovering() {
+    return !this.profile.boardSPKI;
+  }
+
+  /**
+   * Opens the unpinned session and checks the board on the other end against its own document: the operator's
+   * signed grant (readBoardDocument). Gives what the phone keeps of that board and the board's status. A board with
+   * another phone as its owner is refused before its document is asked for, unless `replacing` (a lost phone).
+   */
+  async discover(handle: string, authorities: readonly string[], replacing = false,
+    progress?: (step: 'secure' | 'status' | 'document') => void): Promise<{enrollment: Enrollment; status: OwnerStatus}> {
+    if (!this.discovering) throw new Error('OWNER_SESSION_STATE');
+    this.linked = () => progress?.('secure');
+    await this.connect(handle);
+    progress?.('status');
+    const seen = this.seen;
+    if (!seen) throw new Error('OWNER_TLS_PIN');
+    const status = readStatusOf((await this.invoke(Uint8Array.of(3), ownerTtl, 10)).reply.payload);
+    if (!replacing && status.state === 'active' && status.owner !== (await this.identity()).fingerprint) throw new Error('OWNER_ALREADY_BOUND');
+    progress?.('document');
+    const {reply} = await this.invoke(Uint8Array.of(boardDocumentOperation), briefTtl, 10);
+    const document = readBoardDocument(reply.payload, {authorities, peer: seen, status, now: time()});
+    return {enrollment: enrollmentFromDocument(document, status, this.profile.certificateChain[0]), status};
+  }
 
   constructor(private readonly ble: NativeBLE, private readonly native: NativeTLS, private readonly profile: Enrollment,
     /**
@@ -356,6 +403,7 @@ export class OwnerSession {
       this.mtu = Math.min(mtu - 3, 244);
       this.stage = 'bluetooth';
       if (this.reached === 'none') this.reached = 'bluetooth';
+      this.linked?.();
       this.opened = Date.now();
       this.listeners = [
         this.ble.onFragment(chunk => this.schedule(async () => this.accept(await this.native.feedTls(chunk)))),
@@ -402,7 +450,10 @@ export class OwnerSession {
     }
     if (data.epoch && !this.link) {
       const epoch = fromBase64(data.epoch);
-      if (data.peer !== this.profile.boardSPKI || epoch.length !== 16 || !epoch.some(Boolean)) throw new Error('OWNER_TLS_PIN');
+      const discovering = this.discovering;
+      if ((discovering ? !/^[0-9a-f]{64}$/.test(data.peer) || !data.leaf : data.peer !== this.profile.boardSPKI) ||
+          epoch.length !== 16 || !epoch.some(Boolean)) throw new Error('OWNER_TLS_PIN');
+      if (discovering) this.seen = {leaf: fromBase64(data.leaf!), fingerprint: data.peer};
       this.epoch = epoch.slice();
       this.link = new V2Link('management','owner',epoch,hexToBytes(data.peer),new V2Journal(16));
       const notify = this.ready;
@@ -415,7 +466,7 @@ export class OwnerSession {
       this.decode.feed(fromBase64(data.clear), frame => {
         const reply = link.receive(frame,time());
         if (reply && reply.request.command === 'approval.progress' && this.pending?.progress) {
-          this.pending.progress(true);
+          this.pending.progress(true, reply.request.payload);
         } else if (reply && reply.request.command === 'reply' && this.pending) {
           const pending = this.pending;
           this.pending = undefined;
@@ -465,7 +516,7 @@ export class OwnerSession {
 
   private async invoke(payload: Uint8Array, ttl = 10, replyTimeout = ttl,
     command:V2Request['command']='manage', fixed?:{id:Uint8Array;expires:bigint},
-    display?:(binding:OwnerDisplayBinding)=>void, progress?:(active:boolean)=>void) {
+    display?:(binding:OwnerDisplayBinding)=>void, progress?:(active:boolean,payload?:Uint8Array)=>void) {
     const handle = this.answered;
     this.answered = undefined;
     try {
@@ -492,8 +543,11 @@ export class OwnerSession {
 
   private async request(payload: Uint8Array, ttl: number, replyTimeout: number,
     command:V2Request['command'], fixed?:{id:Uint8Array;expires:bigint},
-    display?:(binding:OwnerDisplayBinding)=>void, progress?:(active:boolean)=>void) {
+    display?:(binding:OwnerDisplayBinding)=>void, progress?:(active:boolean,payload?:Uint8Array)=>void) {
     if (!this.link || this.ended || this.pending) throw new Error('OWNER_SESSION_STATE');
+    // A board nobody vouched for yet is asked for its status and its document alone.
+    if (this.discovering && (command !== 'manage' || (payload[0] !== 3 && payload[0] !== boardDocumentOperation) || payload.length !== 1))
+      throw new Error('BOARD_NOT_CHECKED');
     const id = fixed?.id ?? fromBase64(await this.native.randomBytes(16));
     const expires = fixed?.expires ?? time()+BigInt(ttl);
     if (this.ended || this.pending) throw new Error('OWNER_SESSION_STATE');
@@ -1325,13 +1379,51 @@ export class OwnerSession {
     return reply.payload[0] ? 'reclaimed' : 'absent';
   }
 
-  async register(onConfirm: () => void): Promise<OwnerStatus> {
+  /**
+   * What the board said to the time the phone sent during its registration: true when it holds the time for the
+   * registration to apply (`button`), false for any other answer or none; undefined before a registration sent one.
+   */
+  registrationClock?: boolean;
+
+  /**
+   * The phone's time, sent in the registration's own session right after the board's challenge (board-held-enrollment,
+   * firmware 0f37830f): the board answers `button` (5) and applies the time when the registration completes. Any other
+   * answer leaves the registration to go on; only the time is not set.
+   */
+  private async sendRegistrationTime(onClock?: () => void) {
+    onClock?.();
+    this.registrationClock = false;
+    const id = fromBase64(await this.native.randomBytes(16));
+    const request = clockRequest(time(), id);
+    const {reply} = await this.invoke(request.payload, 0, clockReplySeconds, 'clock', request);
+    try {
+      this.registrationClock = readClock(reply.payload).result === 'button';
+    } catch {
+      this.registrationClock = false; // an answer that is not the protocol says nothing about the time
+    }
+  }
+
+  /**
+   * Asks the board, before a registration begins, to say when SW1 starts the PIN (firmware 0b83272b): MANAGE
+   * [0x76, the generation the registration gives], echoed by the board. After it, the proof's SW1 comes as one
+   * APPROVAL_PROGRESS [1, that generation].
+   */
+  private async offerRegistrationProgress(generation: bigint) {
+    const link = this.link;
+    const {reply} = await this.invoke(encodeApprovalProgressOffer(generation), this.brief(), 6);
+    if (this.ended || this.link !== link || !link) throw this.over();
+    link.acceptApprovalProgressOffer(reply.payload, generation);
+  }
+
+  async register(onConfirm: () => void, onClock?: () => void, onPinStart?: () => void,
+    onPinProgress?: (progress: PinProgress) => void): Promise<OwnerStatus> {
     const own = await this.identity();
     const status = await this.status();
     if (status.state === 'active' && status.owner === own.fingerprint) return status;
     // A reset board keeps counting generations, so an answer of the former owner never fits again.
     if (status.state !== 'released' && (status.state !== 'new' || status.generation !== 0n)) throw new Error('OWNER_ALREADY_BOUND');
-    return this.proveOwner(1,own,status,onConfirm);
+    await this.offerRegistrationProgress(status.generation + 1n);
+    return this.proveOwner(1,own,status,onConfirm,onClock,onPinStart,onPinProgress);
   }
 
   async revoke(onConfirm: () => void): Promise<OwnerStatus> {
@@ -1341,15 +1433,39 @@ export class OwnerSession {
     return this.proveOwner(3,own,status,onConfirm);
   }
 
-  private async proveOwner(operation: 1 | 3, own: OwnershipProof, previous: OwnerStatus, onConfirm: () => void) {
-    const {reply,id,expires} = await this.invoke(ownerBegin(operation,own.fingerprint),actionTtl,60);
+  /**
+   * The board ended the session on the request that starts a registration: it takes that request only in a session
+   * opened while its SW4 window was open (board-held-enrollment.md 4.3).
+   */
+  registrationRefused = false;
+
+  private async proveOwner(operation: 1 | 3, own: OwnershipProof, previous: OwnerStatus, onConfirm: () => void, onClock?: () => void,
+    onPinStart?: () => void, onPinProgress?: (progress: PinProgress) => void) {
+    let begun;
+    try {
+      // A registration waits for SW1 and two PIN entries: its begin and proof live as long as a request may (295 s).
+      begun = await this.invoke(ownerBegin(operation,own.fingerprint),operation === 1 ? returnTtl : actionTtl,60);
+    } catch (error) {
+      if (operation === 1 && error instanceof Error && error.message === 'OWNER_DISCONNECTED' && !this.closed) this.registrationRefused = true;
+      throw error;
+    }
+    const {reply,id,expires} = begun;
     validateChallenge(reply.payload, {operation, device:this.profile.device, owner:own.fingerprint,
       generation:previous.generation, id, expires, now:time()});
+    if (operation === 1) await this.sendRegistrationTime(onClock);
     const signed = fromBase64(await this.native.signChallenge(toBase64(reply.payload)));
     const remaining = Number(expires - time());
     if (remaining <= 0) throw new Error('OWNER_CHALLENGE_EXPIRED');
     onConfirm();
-    const proven = await this.invoke(ownerProof(reply.payload,own.publicKey,signed),remaining);
+    // The board says once, while the proof waits, that SW1 was pressed and the PIN begins.
+    // Taken whether or not the caller listens: a progress nobody waits for would end the session.
+    // Tag 1: SW1 taken; tag 2: the PIN entry's progress, the count of digits kept and never a digit (firmware 4ce7a320).
+    const pinStarted = operation === 1 ? (active: boolean, payload?: Uint8Array) => {
+      if (!active) return;
+      if (payload?.length === 11 && payload[0] === 2) onPinProgress?.({entry: payload[1] as 1 | 2, kept: payload[2]});
+      else onPinStart?.();
+    } : undefined;
+    const proven = await this.invoke(ownerProof(reply.payload,own.publicKey,signed),remaining,remaining,'manage',undefined,undefined,pinStarted);
     const final = readStatus(proven.reply.payload,this.profile.device);
     const expectedState = operation === 1 ? 'active' : 'revoked';
     const expectedOwner = operation === 1 ? own.fingerprint : '0'.repeat(64);

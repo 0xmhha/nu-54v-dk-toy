@@ -28,7 +28,7 @@ test('Bluetooth denial leaves the existing wallet untouched',async()=>{
  await Renderer.act(async()=>{tree=Renderer.create(<WalletHome {...props} permission={async()=>false}/>);});
  const button=(name:string)=>tree!.root.find(n=>n.props.accessibilityLabel===name && n.props.accessibilityRole==='button');
  await Renderer.act(async()=>button('설치된 보드 연결').props.onPress());
- await Renderer.act(async()=>{button('개인 기기 찾기').props.onPress(); await Promise.resolve();});
+ await Renderer.act(async()=>{button('하드월렛 기기 찾기').props.onPress(); await Promise.resolve();});
  expect(JSON.stringify(tree!.toJSON())).toContain('블루투스 권한');
  expect(mockSave).not.toHaveBeenCalled();
  await Renderer.act(async()=>tree!.unmount());

@@ -189,7 +189,7 @@ class MockWalk(Walk):
             self.tap("내 보드")
             self.tap("보드 연결·상태 확인")
             if not self.find("등록 상태 확인"):
-                self.tap("개인 기기 찾기")
+                self.tap("하드월렛 기기 찾기")
             self.tap("등록 상태 확인", 40)
             deadline = time.monotonic() + 40
             while 0x7f not in [entry["asked"] for entry in seen()] and time.monotonic() < deadline:

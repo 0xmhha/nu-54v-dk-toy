@@ -17,14 +17,14 @@ final class OwnerRoutesSmoke: XCTestCase {
     XCTAssertFalse(app.buttons["내 결제"].exists)
     XCTAssertFalse(app.buttons["테스트 시장 학습"].exists)
     XCTAssertFalse(app.buttons["여행지 찾기"].exists)
-    XCTAssertTrue(app.buttons["개인 기기 찾기"].isHittable)
+    XCTAssertTrue(app.buttons["하드월렛 기기 찾기"].isHittable)
     let w05=XCTAttachment(screenshot:app.screenshot());w05.name="W05 backup entry";w05.lifetime = .keepAlways;add(w05)
     tap("등록 상태로 돌아가기")
     XCTAssertTrue(app.buttons["내 결제"].exists)
     tap("원래 보드에서 분실한 휴대전화 교체")
     XCTAssertTrue(app.staticTexts.containing(NSPredicate(format:"label CONTAINS %@", "독립 복구 장치")).firstMatch.waitForExistence(timeout:10))
     XCTAssertFalse(app.buttons["내 결제"].exists)
-    XCTAssertTrue(app.buttons["개인 기기 찾기"].isHittable)
+    XCTAssertTrue(app.buttons["하드월렛 기기 찾기"].isHittable)
     let w06=XCTAttachment(screenshot:app.screenshot());w06.name="W06 replacement entry";w06.lifetime = .keepAlways;add(w06)
     tap("등록 상태로 돌아가기")
     tap("휴대전화 분실 및 지갑 복구")
@@ -59,9 +59,9 @@ final class OwnerRecoveryChooserSmoke: XCTestCase {
     text(app,"어떤 기기를 교체하나요?")
     tap(app,"w06-choice-phone")
     text(app,"원래 보드")
-    XCTAssertTrue(app.textViews["w06-board-enrollment-document"].exists)
+    XCTAssertTrue(app.staticTexts["w06-board-check-guide"].exists)
     XCTAssertFalse(app.textViews["w06-trust-document"].exists)
-    XCTAssertFalse(app.buttons["개인 기기 찾기"].isEnabled)
+    XCTAssertTrue(app.buttons["하드월렛 기기 찾기"].isEnabled)
     tap(app,"w06-recovery-back")
     tap(app,"w06-choice-board")
     text(app,"새 보드와 검증된 백업")
@@ -69,7 +69,7 @@ final class OwnerRecoveryChooserSmoke: XCTestCase {
       XCTAssertTrue(app.textFields["w06-\(field)-fingerprint"].exists)
     }
     XCTAssertTrue(app.textViews["w06-trust-document"].exists)
-    XCTAssertFalse(app.buttons["새 기기 찾기"].isEnabled)
+    XCTAssertTrue(app.buttons["새 기기 찾기"].isEnabled)
     tap(app,"w06-recovery-back")
     tap(app,"w06-choice-cloud")
     text(app,"이 설치에서는 클라우드 휴대전화 복구를 사용할 수 없습니다.")
@@ -87,12 +87,12 @@ final class OwnerRecoveryChooserSmoke: XCTestCase {
     tap(app,"분실 복구")
     tap(app,"w06-choice-phone")
     text(app,"원래 보드")
-    XCTAssertTrue(app.buttons["개인 기기 찾기"].isEnabled)
+    XCTAssertTrue(app.buttons["하드월렛 기기 찾기"].isEnabled)
     XCTAssertFalse(app.textViews["w06-trust-document"].exists)
     tap(app,"w06-recovery-back")
     tap(app,"w06-choice-board")
     text(app,"새 보드와 검증된 백업")
-    XCTAssertTrue(app.textViews["w06-board-enrollment-document"].exists)
+    XCTAssertTrue(app.staticTexts["w06-board-check-guide"].exists)
     tap(app,"w06-recovery-back")
     tap(app,"w06-choice-cloud")
     text(app,"복구 접수는 인증 뒤 별도로 선택합니다.")
@@ -125,7 +125,7 @@ final class OwnerRegistrationSmoke: XCTestCase {
     func launchAndFindDevice() throws {
       app.launch()
       XCTAssertTrue(ownerHelp.waitForExistence(timeout: 20))
-      try tap("개인 기기 찾기")
+      try tap("하드월렛 기기 찾기")
       for label in ["NU54 W04 QA · 검색 후보 1 · -other", "NU54 W04 QA · 검색 후보 2 · n-host"] {
         let candidate = app.staticTexts.matching(NSPredicate(format:"label == %@", label)).firstMatch
         XCTAssertTrue(candidate.waitForExistence(timeout: 10), "Missing \(label)")
@@ -208,7 +208,7 @@ final class OwnerBackupSmoke: XCTestCase {
 
     app.launch()
     XCTAssertTrue(text("독립 설치 기록").waitForExistence(timeout: 20))
-    try tap("개인 기기 찾기")
+    try tap("하드월렛 기기 찾기")
     try tap("기기 등록 시작", candidate: 1)
     XCTAssertTrue(text("이 휴대전화의 소유자 등록을 기기에서 확인했습니다").waitForExistence(timeout: 15))
     XCTAssertFalse(app.buttons["EVM 수신"].isEnabled)
@@ -216,7 +216,7 @@ final class OwnerBackupSmoke: XCTestCase {
 
     if expectRefusal {
       try tap("독립 백업 시작")
-      try tap("개인 기기 찾기")
+      try tap("하드월렛 기기 찾기")
       try tap("원본 기기에 백업 요청", candidate: 1)
       XCTAssertTrue(text("이 기기에서 독립 백업 요청을 열 수 없습니다").waitForExistence(timeout: 15))
       XCTAssertTrue(text("입금 안내가 잠겨 있습니다").exists)
@@ -239,7 +239,7 @@ final class OwnerBackupSmoke: XCTestCase {
 
     func startBackup() throws {
       try tap("독립 백업 시작")
-      try tap("개인 기기 찾기")
+      try tap("하드월렛 기기 찾기")
       try tap("원본 기기에 백업 요청", candidate: 1)
       XCTAssertTrue(text("백업 요청 번호").waitForExistence(timeout: 15))
     }
@@ -274,7 +274,7 @@ final class OwnerBackupSmoke: XCTestCase {
     app.terminate()
 
     app.launch()
-    try tap("개인 기기 찾기")
+    try tap("하드월렛 기기 찾기")
     try tap("등록 상태 확인", candidate: 1)
     XCTAssertTrue(address.waitForExistence(timeout: 15))
     XCTAssertEqual(address.label, exactAddress)
@@ -313,7 +313,7 @@ final class OwnerReplacementSmoke: XCTestCase {
 
     let address = app.staticTexts.matching(NSPredicate(format:"label MATCHES %@", "^0x[0-9a-f]{40}$")).firstMatch
     func provePhone(expectedAddress: String? = nil) -> String {
-      tap("개인 기기 찾기")
+      tap("하드월렛 기기 찾기")
       tap("분실한 휴대전화 교체 요청", candidate: 1)
       XCTAssertTrue(text("독립 복구 장치에 전달할 요청").waitForExistence(timeout: 15))
       XCTAssertTrue(address.waitForExistence(timeout: 10))
@@ -327,14 +327,14 @@ final class OwnerReplacementSmoke: XCTestCase {
     let original = provePhone()
     app.terminate()
     app.launch()
-    tap("개인 기기 찾기")
+    tap("하드월렛 기기 찾기")
     tap("교체 후 보드 상태 확인", candidate: 1)
     XCTAssertTrue(text("보드에 기존 소유자가 남아 있습니다").waitForExistence(timeout: 15))
     _ = provePhone(expectedAddress: original)
 
     app.terminate()
     app.launch()
-    tap("개인 기기 찾기")
+    tap("하드월렛 기기 찾기")
     tap("교체 후 보드 상태 확인", candidate: 1)
     XCTAssertTrue(text("새 소유자 세대와 그대로 유지된 지갑 주소를 확인했습니다").waitForExistence(timeout: 15))
     XCTAssertTrue(text("소유자 세대 2").exists)
@@ -351,7 +351,7 @@ final class OwnerReplacementSmoke: XCTestCase {
     continueAfterFailure = false
     app.launch()
     XCTAssertTrue(text("독립 설치 기록").waitForExistence(timeout: 20))
-    tap("개인 기기 찾기")
+    tap("하드월렛 기기 찾기")
     tap("등록 상태 확인", candidate: 1)
     XCTAssertTrue(text("기기 확인 결과를 받지 못했습니다").waitForExistence(timeout: 15))
     XCTAssertFalse(app.buttons["EVM 수신"].isEnabled)
@@ -400,7 +400,7 @@ final class OwnerBoardRestoreSmoke: XCTestCase {
 
     app.launch()
     XCTAssertTrue(text("독립 설치 기록").waitForExistence(timeout: 20))
-    tap("개인 기기 찾기")
+    tap("하드월렛 기기 찾기")
     tap("기기 등록 시작", candidate: 0)
     XCTAssertTrue(text("이 휴대전화의 소유자 등록을 기기에서 확인했습니다").waitForExistence(timeout: 15))
     XCTAssertFalse(app.buttons["EVM 수신"].isEnabled)
@@ -912,7 +912,7 @@ final class OwnerFirmwareSmoke: XCTestCase {
 
     app.launch()
     XCTAssertTrue(text("독립 설치 기록").waitForExistence(timeout: 20))
-    tap("개인 기기 찾기")
+    tap("하드월렛 기기 찾기")
     tap("기기 등록 시작",candidate:1)
     XCTAssertTrue(text("이 휴대전화의 소유자 등록을 기기에서 확인했습니다").waitForExistence(timeout: 15))
     tap("설정")

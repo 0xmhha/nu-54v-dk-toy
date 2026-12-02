@@ -19,6 +19,7 @@ import android.content.IntentFilter
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
+import android.os.SystemClock
 import android.os.ParcelUuid
 import android.util.Base64
 import androidx.core.content.ContextCompat
@@ -140,16 +141,23 @@ class RenterBleModule(private val context: ReactApplicationContext) : NativeRent
   private var pairingScan = true
   private val main = Handler(Looper.getMainLooper())
   private val stopLater = Runnable { stopScanning() }
+  /** When the list scan last heard each address (elapsed realtime, ms): an address heard just now is still on air. */
+  private val heard = java.util.concurrent.ConcurrentHashMap<String, Long>()
 
   private val scanCallback = object : ScanCallback() {
     override fun onScanResult(type: Int, result: ScanResult) {
       val record = result.scanRecord ?: return
       // Pairing mode only: the device sets LE Limited Discoverable there and not in payment mode.
       if (pairingScan && (record.advertiseFlags < 0 || record.advertiseFlags and 0x01 == 0)) return
+      heard[result.device.address] = SystemClock.elapsedRealtime()
       val json = JSONObject()
         .put("address", result.device.address)
         .put("name", record.deviceName ?: result.device.name ?: "")
         .put("rssi", result.rssi)
+      // The board's state (firmware 4ce7a320): company 0xFFFF, then 'N', '5', flags; Android gives the bytes after the id.
+      record.getManufacturerSpecificData(0xFFFF)?.let { data ->
+        if (data.size <= 8) json.put("maker", data.joinToString("") { "%02x".format(it) })
+      }
       emitOnScan(json.toString())
     }
 
@@ -216,8 +224,46 @@ class RenterBleModule(private val context: ReactApplicationContext) : NativeRent
   override fun connect(address: String, service: String, rx: String, tx: String, promise: Promise) =
     openGatt(address, service, rx, tx, true, promise)
 
-  override fun connectOwner(address: String, service: String, rx: String, tx: String, promise: Promise) =
-    openGatt(address, service, rx, tx, false, promise)
+  // A board advertises from a private address that changes, so the address a list scan found can be gone
+  // by the time the user taps (GATT 133). Scan the owner service again for up to FRESH_MS and connect to
+  // the address on air now: the listed one if it is still advertising, otherwise the strongest advertiser
+  // of the service. Which board answered is settled afterwards by TLS and its grant, not by the address.
+  // Android throttles scanning (five starts in 30 s, then silent empty results), so an address the list scan
+  // heard within FRESH_MS is connected to at once without another scan.
+  override fun connectOwner(address: String, service: String, rx: String, tx: String, promise: Promise) {
+    val last = heard[address]
+    if (last != null && SystemClock.elapsedRealtime() - last <= FRESH_MS) {
+      stopScanning()
+      return openGatt(address, service, rx, tx, false, promise)
+    }
+    val scanner = manager.adapter?.bluetoothLeScanner
+      ?: return openGatt(address, service, rx, tx, false, promise)
+    stopScanning()
+    val lock = Any()
+    var best: ScanResult? = null
+    var done = false
+    lateinit var fresh: ScanCallback
+    lateinit var timeout: Runnable
+    fun finish(listed: ScanResult?) {
+      synchronized(lock) { if (done) return; done = true }
+      main.removeCallbacks(timeout)
+      try { scanner.stopScan(fresh) } catch (e: IllegalStateException) { /* Bluetooth went off */ }
+      val target = listed?.device?.address ?: synchronized(lock) { best?.device?.address } ?: address
+      main.post { openGatt(target, service, rx, tx, false, promise) }
+    }
+    fresh = object : ScanCallback() {
+      override fun onScanResult(callbackType: Int, result: ScanResult) {
+        if (result.device.address == address) return finish(result)
+        synchronized(lock) { if (best == null || result.rssi > best!!.rssi) best = result }
+      }
+      override fun onScanFailed(errorCode: Int) = finish(null)
+    }
+    timeout = Runnable { finish(null) }
+    val filter = ScanFilter.Builder().setServiceUuid(ParcelUuid(UUID.fromString(service))).build()
+    val settings = ScanSettings.Builder().setScanMode(ScanSettings.SCAN_MODE_LOW_LATENCY).build()
+    main.postDelayed(timeout, FRESH_MS)
+    scanner.startScan(listOf(filter), settings, fresh)
+  }
 
   private fun openGatt(address: String, service: String, rx: String, tx: String, legacy: Boolean, promise: Promise) {
     val device = try {
@@ -358,6 +404,7 @@ class RenterBleModule(private val context: ReactApplicationContext) : NativeRent
   }
 
   companion object {
+    private const val FRESH_MS = 3000L
     private val CCCD: UUID = UUID.fromString("00002902-0000-1000-8000-00805f9b34fb")
   }
 }

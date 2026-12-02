@@ -51,7 +51,7 @@ test('payments can open from home before any board is enrolled', async () => {
   await ReactTestRenderer.act(async () => tree.unmount());
 });
 
-test('a wired commissioning QR previews pins before populating the separate registration fields', async () => {
+test('a wired commissioning QR previews pins and fills no registration field', async () => {
   const device = 'ab'.repeat(32);
   const boardSPKI = 'cd'.repeat(32);
   const uri = `nu54://commissioning/v1/${device}/${boardSPKI}`;
@@ -64,16 +64,10 @@ test('a wired commissioning QR previews pins before populating the separate regi
     const action = (label: string) => tree.root.findAll(node =>
       node.props.accessibilityLabel === label && typeof node.props.onPress === 'function',
     )[0];
-    const field = (label: string) => tree.root.findAllByType(TextInput).find(node =>
-      node.props.accessibilityLabel === label,
-    )!.props.value;
     await ReactTestRenderer.act(async () => action('설치된 보드 연결').props.onPress());
     expect(JSON.stringify(tree.toJSON())).toContain(boardSPKI);
-    expect(field('기기 식별값')).toBe('');
-    await ReactTestRenderer.act(async () => action('대조한 설치 지문 사용').props.onPress());
-    expect(field('기기 식별값')).toBe(device);
-    expect(field('발급 문서의 서버 공개키 지문')).toBe(boardSPKI);
-    expect(field('발급 등록서')).toBe('');
+    expect(tree.root.findAllByType(TextInput).filter(n => ['발급 등록서', '기기 식별값', '발급 문서의 서버 공개키 지문'].includes(n.props.accessibilityLabel))).toHaveLength(0);
+    expect(action('대조한 설치 지문 사용')).toBeUndefined();
     const issued = JSON.stringify({version: 2, device, boardSPKI, ca: 'MA==', certificateChain: ['MA==']});
     expect(importEnrollment(issued, device, boardSPKI).device).toBe(device);
     expect(() => importEnrollment(issued, device, '01'.repeat(32))).toThrow('PROFILE_NOT_AUTHENTICATED');

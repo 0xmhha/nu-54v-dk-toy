@@ -68,7 +68,7 @@ afterEach(async () => { await Renderer.act(async () => { tree.unmount(); }); });
 const limits = async () => {
   await go('board');
   await tap('보드 연결·상태 확인');
-  await tap('개인 기기 찾기');
+  await tap('하드월렛 기기 찾기');
   await tap('등록 상태 확인');
   await go('board');
 };

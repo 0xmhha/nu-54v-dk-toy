@@ -81,7 +81,13 @@ export class Board {
   }
   /** The owner's press goes to whichever of the two asked for it. */
   private async press(how: Exclude<Answer, 'ignore'>) {
-    if (!this.sends.awaits) { this.write(how); return false; }
+    if (!this.sends.awaits) {
+      // SW1 of a registration's proof: the board tells the phone the PIN begins (SendStandIn pinStarted).
+      const progress = how === 'press' ? this.sends.pinStarted() : undefined;
+      if (progress) this.speak(progress);
+      this.write(how);
+      return false;
+    }
     const reply = await this.sends.answer(how === 'press', this.account, async digest => {
       const line = await this.command('digest ' + Buffer.from(digest).toString('hex'), 'signature');
       return Buffer.from(line.split(' ')[1], 'hex');
@@ -140,10 +146,11 @@ export class Board {
    */
   async data(base64: string) {
     if (!this.connected) return;
-    const {forward, prompt} = this.sends.phone(Buffer.from(base64, 'base64'));
+    const {forward, prompt, answer} = this.sends.phone(Buffer.from(base64, 'base64'));
     // A write the stand-in keeps for itself still asks the board whether it would take it.
     const sent = forward.length ? 'data ' + Buffer.from(forward).toString('hex') : 'data';
     if (await this.command(sent, 'written', 'unwritten') !== 'written') throw Object.assign(new Error('status 3'), {code: 'WRITE_FAILED'});
+    if (answer) this.speak(answer);
     if (prompt) this.prompted();
   }
   disconnect() { if (this.connected) { this.connected = false; this.write('close'); } }

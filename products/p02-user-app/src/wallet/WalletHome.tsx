@@ -1,6 +1,6 @@
 import {useWalletConnectivity, type ReadProof} from './walletConnectivity.ts';
 import {useCallback, useEffect, useEffectEvent, useLayoutEffect, useRef, useState, type ComponentRef} from 'react';
-import {AccessibilityInfo, Alert, AppState, BackHandler, findNodeHandle, Image, Keyboard, Linking, Platform, Pressable, ScrollView, Share, StyleSheet, Text, TextInput, View} from 'react-native';
+import {AccessibilityInfo, ActivityIndicator, Alert, AppState, BackHandler, findNodeHandle, Image, Keyboard, Linking, Platform, Pressable, ScrollView, Share, StyleSheet, Text, TextInput, View} from 'react-native';
 import NativeCloudWalletProfile from '../specs/NativeCloudWalletProfile.ts';
 import {CloudWalletScreen} from './cloud/CloudWalletScreen.tsx';
 import {readCloudProfile, type CloudProfile} from './cloud/client.ts';
@@ -55,13 +55,13 @@ import {useScreenProtection} from '../ui/screenProtection.ts';
 import {color, font} from '../ui/theme.ts';
 import type {BoardWait} from './boardSteps.ts';
 import {importEnrollment, OWNER_GATT, type CommissioningPins, type Enrollment, type OwnerStatus, type SpendingStatus} from './ownerWire.ts';
+import {WalletGlyph} from '../ui/WalletGlyph.tsx';
+import {boardCheckBusy, boardCheckFailure, boardName, boardNameSuffix, boardWindowOpen, boardCheckLine, boardCheckReason, boardIdSuffix, enrollmentAuthorities, registrationWindowSentence, type BoardCheckState, type BoardCheckStep} from './boardEnrollment.ts';
 
 // The cloud wallet stays out of the menus in this release; its screens and code remain.
 const showCloudWallet: boolean = false;
 
 type RecoveryOrigin = 'profiles' | 'settings';
-type RecoveryEnrollmentDraft = {document: string; device: string; fingerprint: string};
-const emptyRecoveryEnrollment: RecoveryEnrollmentDraft = {document:'',device:'',fingerprint:''};
 
 function Action({title, run, disabled = false, testID, variant = 'primary', detail}: {title: string; run: () => void; disabled?: boolean;
   testID?: string; variant?: ButtonVariant; detail?: string}) {
@@ -123,21 +123,18 @@ export function WalletHome({rental, orders, permission, honorExistingRental, onP
     return ()=>{active=false;};
   },[]);
   const [recoveryOrigin,setRecoveryOrigin] = useState<RecoveryOrigin>();
-  const [recoveryEnrollmentDraft,setRecoveryEnrollmentDraft] = useState(emptyRecoveryEnrollment);
   const [recoveryEnrollment,setRecoveryEnrollment] = useState<Enrollment>();
   const cloudRecoveryAvailable = cloudProfile &&
     (!cloudProfile.onboarding || cloudProfile.onboarding.network==='sepolia-native-test-v1');
 
   function openRecoveryOptions(origin: RecoveryOrigin) {
     setRecoveryOrigin(origin);
-    setRecoveryEnrollmentDraft(emptyRecoveryEnrollment);
     setRecoveryEnrollment(undefined);
     setMessage('');
     setScreen('recovery-options');
   }
 
   function chooseRecovery(route: 'replace-phone' | 'recovery' | 'recovery-cloud-info') {
-    setRecoveryEnrollmentDraft(emptyRecoveryEnrollment);
     setRecoveryEnrollment(undefined);
     setFound([]);
     setMessage('');
@@ -146,7 +143,6 @@ export function WalletHome({rental, orders, permission, honorExistingRental, onP
 
   function leaveRecoveryOptions() {
     setRecoveryOrigin(undefined);
-    setRecoveryEnrollmentDraft(emptyRecoveryEnrollment);
     setRecoveryEnrollment(undefined);
     setScreen(recoveryOrigin ?? 'profiles');
   }
@@ -159,7 +155,6 @@ export function WalletHome({rental, orders, permission, honorExistingRental, onP
       setPins(['','','']);
     }
     if (screen==='replace-phone' && lostPhone) closeLostPhone();
-    setRecoveryEnrollmentDraft(emptyRecoveryEnrollment);
     setRecoveryEnrollment(undefined);
     setFound([]);
     setMessage('');
@@ -331,12 +326,14 @@ export function WalletHome({rental, orders, permission, honorExistingRental, onP
     return ()=>clearTimeout(timeout);
   },[displayBinding]);
   const [busy, setBusy] = useState(false);
-  const [raw, setRaw] = useState('');
-  const [board, setBoard] = useState('');
-  const [pin, setPin] = useState('');
   const [publicKey, setPublicKey] = useState('');
   const [retiring, setRetiring] = useState(false);
-  const [found, setFound] = useState<{address: string; name: string}[]>([]);
+  /** `window`: what the board's scan response says of its SW4 window, when it says anything (boardWindowOpen). */
+  const [found, setFound] = useState<{address: string; name: string; window?: boolean}[]>([]);
+  /** Where the search, the check and the clock of a board stand (W04, W06). */
+  const [check, setCheck] = useState<BoardCheckState>();
+  /** The address whose pinned TLS session reached the board this phone keeps: that row is the phone's own board. */
+  const [mine, setMine] = useState<string>();
   const [trustDoc, setTrustDoc] = useState('');
   const [pins, setPins] = useState(['','','']);
   const [backup, setBackup] = useState<{requestId:string; expires:string}>();
@@ -488,7 +485,11 @@ export function WalletHome({rental, orders, permission, honorExistingRental, onP
     await commit(next, base);
   }
 
-  function scan(readOnly = false, scopedRecovery = false) {
+  /**
+   * Looks for boards nearby. Nothing is asked of the owner first: a board the phone does not know yet is checked when
+   * the owner picks it from the list (checkBoard).
+   */
+  function scan(readOnly = false) {
     work(async () => {
       if (!native || !stored) throw new Error('PROFILE_REQUIRED');
       setOwnerScanComplete(false);
@@ -501,42 +502,95 @@ export function WalletHome({rental, orders, permission, honorExistingRental, onP
       }
       setOwnerPermissionDenied(false);
       if(readOnly && (!stored.verified || profile?.device!==stored.verified.boardFingerprint)) throw new Error('PROFILE_REQUIRED');
-      const selected = scopedRecovery
-        ? recoveryBoard ?? importEnrollment(recoveryEnrollmentDraft.document,
-            recoveryEnrollmentDraft.device.trim(),recoveryEnrollmentDraft.fingerprint.trim())
-        : profile ?? importEnrollment(raw, board.trim(), pin.trim());
-      if (!scopedRecovery && fromInstall && (stored.installation?.state !== 'consumed' || selected.device !== stored.installation.claim.device))
-        throw new Error('INSTALL_BOARD_MISMATCH');
-      // Persist the mode and certificates before sending a mutation. A restart
-      // can resume with a fresh authenticated STATUS if the reply was lost.
-      const sameBoard = stored.enrollment?.device === selected.device;
-      if(scopedRecovery) {
-        setRecoveryEnrollment(selected);
-        setRecoveryEnrollmentDraft(emptyRecoveryEnrollment);
-      } else if(!readOnly) {
-        await save({...stored,mode:'personal',enrollment:selected,backupCheckpoint:sameBoard ? stored.backupCheckpoint : undefined,
-          evmRegistry:sameBoard ? stored.evmRegistry : undefined});
-        setProfile(selected);
-        setRaw('');
-      }
       setFound([]);
+      // A board the phone does not know yet advertises the owner service from a private address it changes every few
+      // seconds: one board, many addresses. It is listed once, under the address heard last; the connection rescans
+      // for the address on air (RenterBleModule connectOwner) and the board's signed document says which board it is.
+      const merged = recoveryOrigin ? !recoveryBoard : !profile;
+      const heard = new Set<string>();
+      const scanSeconds = 6, started = Date.now();
+      const left = () => Math.max(0, scanSeconds - Math.floor((Date.now() - started) / 1000));
+      setCheck({stage:'scanning',count:0,left:scanSeconds});
+      // The owner sees the search run down: the line counts the seconds that are left.
+      const ticking = setInterval(() => setCheck(previous => previous?.stage === 'scanning' ? {...previous, left:left()} : previous), 250);
       const listener = Ble.onScan(value => {
         try {
           const item = JSON.parse(value);
           if (typeof item.address !== 'string' || item.address.length > 64 || typeof item.name !== 'string') return;
-          setFound(previous => previous.some(entry => entry.address === item.address) ? previous : [...previous, item]);
+          // A board that names its ID suffix is one row whatever address it advertises from, under the address heard last.
+          const key = (entry: {address: string; name: string}) =>
+            boardNameSuffix(entry.name) ? 'name:' + entry.name : merged ? OWNER_GATT.service : 'address:' + entry.address;
+          heard.add(key(item));
+          setCheck({stage:'scanning',count:heard.size,left:left()});
+          const row = {address:item.address,name:item.name,window:boardWindowOpen(item.maker)};
+          setFound(previous => previous.some(entry => key(entry) === key(row))
+            ? previous.map(entry => key(entry) === key(row) ? row : entry) : [...previous, row]);
         } catch {
           // Raw BLE advertisements cannot alter the wallet state.
         }
       });
       try {
-        await Ble.scanOwner(OWNER_GATT.service, 6);
+        await Ble.scanOwner(OWNER_GATT.service, scanSeconds);
       } finally {
+        clearInterval(ticking);
         listener.remove();
       }
       setOwnerScanComplete(true);
-      setMessage('기기 목록에서 선택하세요. 앱이 등록서에 지정된 기기인지 확인합니다.');
-    }, '등록 정보나 블루투스 권한을 확인하고 다시 검색하세요.');
+      setCheck({stage:'scanned',count:heard.size});
+      setMessage(profile ? '기기 목록에서 선택하세요. 앱이 등록서에 지정된 기기인지 확인합니다.'
+        : '기기 목록에서 보드를 선택하세요. 앱이 운영자가 발급한 보드인지 확인합니다.');
+    }, '블루투스 권한을 확인하고 다시 검색하세요.');
+  }
+
+  /**
+   * A board the phone does not know yet (board-held-enrollment.md 3.2 and 6): an unpinned session reads the board's
+   * status and its document, the operator's grant, and checks it with the authority keys of this build. The board
+   * the document names is kept as the phone's enrollment (or, in a recovery, as the board of that recovery) before
+   * anything is asked of it, as before. The checking session keeps the Bluetooth link: the pinned session that
+   * follows takes it over and gives the phone's Bluetooth its pause first (OwnerSession take).
+   */
+  async function checkBoard(handle: string, scoped: boolean): Promise<Enrollment> {
+    if (!native || !currentStorage.current) throw new Error('PROFILE_REQUIRED');
+    let at: BoardCheckStep = 'connecting';
+    const step = (next: BoardCheckStep) => { at = next; setCheck({stage:next}); };
+    step('connecting');
+    let session: OwnerSession | undefined;
+    try {
+      session = await OwnerSession.discovery(Ble, native);
+      connection.current = session;
+      let found;
+      try {
+        found = await session.discover(handle, enrollmentAuthorities(), scoped, step);
+      } catch (error) {
+        if (!session.permitRefused) throw error;
+        setPermitNeeded(true);
+        throw new Error('BOARD_PERMIT');
+      }
+      at = 'checked';
+      setCheck({stage:'checked',device:found.enrollment.device});
+      const {enrollment} = found;
+      const head = currentStorage.current;
+      if (!scoped && fromInstall && (head.installation?.state !== 'consumed' || enrollment.device !== head.installation.claim.device))
+        throw new Error('INSTALL_BOARD_MISMATCH');
+      if (scoped) {
+        setRecoveryEnrollment(enrollment);
+      } else {
+        // Persist the mode and certificates before sending a mutation. A restart
+        // can resume with a fresh authenticated STATUS if the reply was lost.
+        const sameBoard = head.enrollment?.device === enrollment.device;
+        await commit(current => ({...current,mode:'personal',enrollment,backupCheckpoint:sameBoard ? current.backupCheckpoint : undefined,
+          evmRegistry:sameBoard ? current.evmRegistry : undefined}));
+        setProfile(enrollment);
+      }
+      return enrollment;
+    } catch (error) {
+      setCheck({stage:'failed',at,reason:boardCheckReason(at,error)});
+      if (session) {
+        if (connection.current === session) connection.current = undefined;
+        session.close();
+      }
+      throw error;
+    }
   }
 
   async function maintenanceRequest<T>(handle:string, run:(session:OwnerSession)=>Promise<T>) {
@@ -625,15 +679,22 @@ export function WalletHome({rental, orders, permission, honorExistingRental, onP
   }
 
   function open(handle: string, action: 'register' | 'status' | 'revoke') {
+    let checking = false, refused = false;
     work(async () => {
-      if (!native || !profile) throw new Error('PROFILE_REQUIRED');
+      if (!native || (!profile && action === 'revoke')) throw new Error('PROFILE_REQUIRED');
       setStatus(undefined);
       setSpending(undefined);
       connection.current?.close();
-      const session = new OwnerSession(Ble, native, profile);
+      checking = !profile;
+      refused = false;
+      const board = profile ?? await checkBoard(handle, false);
+      checking = false;
+      let registered = false;
+      const session = new OwnerSession(Ble, native, board);
       connection.current = session;
       try {
         await connectBoard(session, handle);
+        setMine(handle);
         const identity = await session.identity();
         if (fromInstall && action === 'register') {
           const checkpoint=stored?.installation;
@@ -641,17 +702,34 @@ export function WalletHome({rental, orders, permission, honorExistingRental, onP
           if (!checkpoint || checkpoint.state !== 'consumed') throw new Error('INSTALL_PROOF_STALE');
           const now=installationTime(checkpoint.clock,readInstallClock(await native.installationClock()));
           if (now < checkpoint.expected.now ||
-              now >= checkpoint.claim.expiresAt || profile.device !== checkpoint.claim.device ||
+              now >= checkpoint.claim.expiresAt || board.device !== checkpoint.claim.device ||
               !((current.state === 'new' && current.generation === BigInt(checkpoint.claim.generation)) ||
                 (current.state === 'active' && current.generation === BigInt(checkpoint.claim.generation + 1))))
             throw new Error('INSTALL_PROOF_STALE');
         }
-        const confirm = () => waitOnBoard({flow:'register',step:'approve',note:'길게 누르면 승인으로 처리되지 않습니다. 이어서 보드 버튼으로 PIN을 정합니다.'},'보드 버튼으로 이 휴대전화의 등록을 승인하거나 거절하세요.');
+        const confirm = () => waitOnBoard({flow:'register',step:'approve',note:'길게 누르면 승인으로 처리되지 않습니다. 이어서 보드 버튼으로 PIN을 정합니다.'},'보드에서 SW1을 눌러 등록을 승인하세요.');
+        // The board says when SW1 was taken (firmware 0b83272b); a board that does not say so keeps the approval step.
+        const pinStarted = () => waitOnBoard({flow:'register',step:'pin',title:'보드에서 PIN을 정하세요',
+          substeps:['처음 입력','같은 PIN 한 번 더(확인)'],
+          note:'앱은 보드가 몇 번째 입력을 기다리는지 볼 수 없습니다. 보드가 두 번째 입력을 기다리면 같은 PIN을 다시 입력하세요.'},'보드에서 PIN을 정하세요');
+        // A board that reports the PIN entry (firmware 4ce7a320) says which entry and how many digits are kept, never a digit.
+        const pinProgress = (pin: {entry: 1 | 2; kept: number}) => waitOnBoard({flow:'register',step:'pin',title:'보드에서 PIN을 정하세요',
+          substeps:['처음 입력','같은 PIN 한 번 더(확인)'],pin,
+          note:pin.entry === 2 || pin.kept === 4 ? '같은 PIN을 한 번 더 입력하세요' : 'PIN 4자리를 입력하세요. 앱에는 입력한 자리 수만 보이고 숫자는 보이지 않습니다.'},'보드에서 PIN을 정하세요');
         const before = action === 'register' ? await session.status() : undefined;
         const starting = before?.state === 'new' || before?.state === 'released';
         if (starting && (currentStorage.current?.verified || currentStorage.current?.spendingBoard)) await forgetBoardAccount();
-        const confirmed = action === 'register' ? await session.register(confirm)
-          : action === 'revoke' ? await session.revoke(confirm) : await session.status();
+        let confirmed: OwnerStatus;
+        try {
+          confirmed = action === 'register' ? await session.register(confirm, () => setCheck({stage:'clock'}), pinStarted, pinProgress)
+            : action === 'revoke' ? await session.revoke(confirm) : await session.status();
+        } catch (error) {
+          if (action === 'register' && session.registrationRefused) {
+            refused = true;
+            setCheck({stage:'failed',at:'register',reason:registrationWindowSentence});
+          }
+          throw error;
+        }
         if (confirmed.state === 'active' && confirmed.owner !== identity.fingerprint) throw new Error('OWNER_MISMATCH');
         const former = currentStorage.current?.verified;
         if (starting && former) await forgetBoardAccount(); // whatever was written while the board was asked
@@ -688,6 +766,9 @@ export function WalletHome({rental, orders, permission, honorExistingRental, onP
           setMessage('기기가 이 휴대전화의 관리 권한을 철회했습니다. 자산 키는 기기에 보존됩니다.');
           return;
         }
+        registered = action === 'register' && confirmed.state === 'active';
+        // The board took the phone's time with the registration, or kept its own.
+        if (registered && session.registrationClock !== undefined) setCheck({stage:session.registrationClock ? 'registered' : 'registered-late'});
         setMessage(forgotten ? '보드가 다시 등록되어 이전 보드 정보를 지웠습니다. 서명 시험을 다시 하세요.' : confirmed.state === 'active'
           ? '이 휴대전화의 소유자 등록을 기기에서 확인했습니다.'
           : '기기 상태를 확인했습니다. 새 기기라면 등록을 시작할 수 있습니다.');
@@ -698,7 +779,8 @@ export function WalletHome({rental, orders, permission, honorExistingRental, onP
           connection.current = undefined;
         }
       }
-    }, error => error instanceof Error && error.message === 'BOARD_PERMIT' ? boardFailure(error) : '기기 확인 결과를 받지 못했습니다. 다시 연결해 등록 상태를 확인하세요.');
+    }, error => checking ? boardCheckFailure(error) : refused ? registrationWindowSentence
+      : error instanceof Error && error.message === 'BOARD_PERMIT' ? boardFailure(error) : '기기 확인 결과를 받지 못했습니다. 다시 연결해 등록 상태를 확인하세요.');
   }
 
   function closeLostPhone() {
@@ -708,10 +790,14 @@ export function WalletHome({rental, orders, permission, honorExistingRental, onP
   }
 
   function startLostPhone(handle: string) {
+    let checking = false;
     work(async () => {
-      if (!native || !recoveryBoard) throw new Error('PROFILE_REQUIRED');
+      if (!native) throw new Error('PROFILE_REQUIRED');
       closeLostPhone();
-      const session = new OwnerSession(Ble,native,recoveryBoard);
+      checking = !recoveryBoard;
+      const board = recoveryBoard ?? await checkBoard(handle, true);
+      checking = false;
+      const session = new OwnerSession(Ble,native,board);
       connection.current = session;
       try {
         await session.connect(handle);
@@ -722,7 +808,7 @@ export function WalletHome({rental, orders, permission, honorExistingRental, onP
         closeLostPhone();
         throw error;
       }
-    },t('원래 보드에서 SW3을 길게 누른 뒤 다시 연결하세요.'));
+    },error => checking ? t(boardCheckFailure(error)) : t('원래 보드에서 SW3을 길게 누른 뒤 다시 연결하세요.'));
   }
 
   function submitLostPhone() {
@@ -1568,25 +1654,34 @@ export function WalletHome({rental, orders, permission, honorExistingRental, onP
   }
 
   function verifyRecoveryTarget(handle:string) {
+    let checking=false;
     work(async()=>{
-      if(!native||!recoveryBoard||!stored)throw new Error('PROFILE_REQUIRED');
+      if(!native||!stored||(!recoveryBoard&&!recoveryOrigin))throw new Error('PROFILE_REQUIRED');
       endRecovery();
+      checking=!recoveryBoard;
+      const board=recoveryBoard??await checkBoard(handle,true);
+      checking=false;
       const independentPins=pins.map(value=>value.trim());
-      const trust=importRecoveryTrust(trustDoc,independentPins,recoveryBoard.device);
-      if(independentPins[1]!==recoveryBoard.boardSPKI || stored.verified&&
-          ![trust.source,recoveryBoard.device].includes(stored.verified.boardFingerprint))throw new Error('RECOVERY_REGISTRATION');
-      const session=new OwnerSession(Ble,native,recoveryBoard);
+      try{
+        const trust=importRecoveryTrust(trustDoc,independentPins,board.device);
+        if(independentPins[1]!==board.boardSPKI || stored.verified&&
+            ![trust.source,board.device].includes(stored.verified.boardFingerprint))throw new Error('RECOVERY_REGISTRATION');
+      }catch(error){
+        endRecovery(); // the session that checked the board, if one did
+        throw error;
+      }
+      const session=new OwnerSession(Ble,native,board);
       connection.current=session;
       try{
         await session.connect(handle);
         const target=await session.maintenanceStatus();
-        if(target.state!=='active'||target.device!==recoveryBoard.device||connection.current!==session)throw new Error('RECOVERY_TARGET');
+        if(target.state!=='active'||target.device!==board.device||connection.current!==session)throw new Error('RECOVERY_TARGET');
         setRecoveryTarget(target);
       }catch(error){
         if(connection.current===session)endRecovery();
         throw error;
       }
-    },error=>error instanceof Error&&['RECOVERY_REGISTRATION','RECOVERY_EVIDENCE_REJECTED'].includes(error.message)
+    },error=>checking ? boardCheckFailure(error) : error instanceof Error&&['RECOVERY_REGISTRATION','RECOVERY_EVIDENCE_REJECTED'].includes(error.message)
       ? '복구 등록서와 독립 지문이 원래 등록 대상과 일치하는지 확인하세요.'
       : '선택한 후보가 등록된 복구 대상인지 확인하지 못했습니다. 복구 요청을 시작하지 않았습니다.');
   }
@@ -1715,22 +1810,34 @@ export function WalletHome({rental, orders, permission, honorExistingRental, onP
     }, language==='ko' ? '연습 기록을 저장할 수 없습니다.' : 'Could not save the practice result.');
   };
   const practiceOrder = practiceOrderText(language, stored?.practice?.scenario);
-  const routeEnrollmentForm = recoveryOrigin && !recoveryBoard && (screen==='replace-phone' || screen==='recovery') && <>
-    <Text style={styles.body}>{screen==='replace-phone'
-      ? (language==='ko'?'원래 보드의 발급 등록서와 독립 지문을 입력하세요.':'Enter the original board enrollment and its independently checked fingerprints.')
-      : (language==='ko'?'복구 대상인 새 보드의 발급 등록서와 독립 지문을 입력하세요.':'Enter the replacement board enrollment and its independently checked fingerprints.')}</Text>
-    {([
-      ['document','발급 등록서',8000],
-      ['device','기기 식별값',64],
-      ['fingerprint','발급 문서의 서버 공개키 지문',64],
-    ] as const).map(([field,label,maxLength]) => <TextInput placeholderTextColor={color.mute} key={field} testID={'w06-board-enrollment-'+field}
-      accessibilityLabel={t(label)} placeholder={t(label)} value={recoveryEnrollmentDraft[field]} maxLength={maxLength}
-      style={styles.input} multiline={field==='document'} autoCorrect={false} autoCapitalize="none" editable={!busy}
-      onChangeText={value=>setRecoveryEnrollmentDraft(previous=>({...previous,[field]:value}))} />)}
-  </>;
-  const routeReady = !!recoveryBoard || (!!recoveryOrigin &&
-    !!recoveryEnrollmentDraft.document && /^[0-9a-f]{64}$/i.test(recoveryEnrollmentDraft.device.trim()) &&
-    /^[0-9a-f]{64}$/i.test(recoveryEnrollmentDraft.fingerprint.trim()));
+  // Nothing to type: the app reads the board's own document when the owner picks the board from the list.
+  const routeEnrollmentForm = recoveryOrigin && !recoveryBoard && (screen==='replace-phone' || screen==='recovery') &&
+    <Text style={styles.body} testID="w06-board-check-guide">{screen==='replace-phone'
+      ? (language==='ko'?'원래 보드를 찾아 목록에서 고르세요. 앱이 운영자가 발급한 보드인지 확인합니다.':'Find the original board and pick it from the list. The app checks that the operator issued it.')
+      : (language==='ko'?'복구 대상인 새 보드를 찾아 목록에서 고르세요. 앱이 운영자가 발급한 보드인지 확인합니다.':'Find the replacement board and pick it from the list. The app checks that the operator issued it.')}</Text>;
+  const routeReady = !!recoveryBoard || !!recoveryOrigin;
+  // Where the search and the check of a board stand, under the button that started them (W04, W06).
+  const checkLine = check && <View style={styles.checkLine}>
+          {boardCheckBusy(check) && <ActivityIndicator testID="board-check-busy" accessibilityLabel={t('진행 중')} color={color.ink} />}
+          <Text style={[styles.body, styles.checkText]} testID="board-check-status" accessibilityLiveRegion="polite">{boardCheckLine(check)}</Text>
+        </View>;
+  // A row of a board search: the board's name until a pinned session shows it is the board this phone keeps.
+  const boardRow = (item: {address: string; name: string}, index?: number) => <View style={styles.boardRow}>
+    <WalletGlyph />
+    <Text style={[styles.body, styles.checkText]} testID={index === undefined ? undefined : `board-row-${index + 1}`}>
+      {profile && mine === item.address ? '내 보드 · 확인됨'
+        // The name only hints at the board: nothing is done on it until a pinned session reaches the stored board.
+        : profile && boardNameSuffix(item.name) === boardIdSuffix(profile.device) ? `내 보드 · ID 끝 ${boardIdSuffix(profile.device)}`
+        : `${boardName(item.name)} · 확인 전`}</Text>
+  </View>;
+  // The board this phone keeps, above the search: its name, its ID suffix and how far its registration went.
+  const myBoardCard = profile && <View style={styles.device} testID="my-board-card">
+    <View style={styles.boardRow}><WalletGlyph /><Text accessibilityRole="header" style={[styles.sectionTitle, styles.checkText]}>내 보드</Text></View>
+    <Text style={styles.body}>NU54 하드월렛</Text>
+    <Text style={styles.body}>{`ID 끝 6자리 ${boardIdSuffix(profile.device)}`}</Text>
+    <Text style={styles.body}>{stored?.verified?.boardFingerprint === profile.device ? '등록됨 · 계정 확인됨'
+      : status?.state === 'active' && status.device === profile.device ? '등록됨' : '등록 상태 확인 전'}</Text>
+  </View>;
   const backToRecovery = language==='ko'?'복구 방법으로 돌아가기':'Back to recovery choices';
   // The personal wallet home carries the bottom tabs of the design book (지갑 · 결제 · 둘러보기 · 설정).
   const homeTabs = screen === 'owner' && isPersonal && !!stored?.verified && !boardWait;
@@ -1752,6 +1859,10 @@ export function WalletHome({rental, orders, permission, honorExistingRental, onP
       }} /></View>}
       {!!message && <Text style={styles.body} accessibilityLiveRegion="polite">{t(message)}</Text>}
       {boardWait && <BoardStepPanel wait={boardWait} t={t} />}
+      {/* The board has no screen: its label carries the last six digits of its ID (board-held-enrollment.md 11). */}
+      {isOwner && profile && !stored?.verified && <Text style={styles.body} testID="board-id-suffix">
+        {t('보드 ID 끝자리')} {boardIdSuffix(profile.device)}. {t('보드 라벨의 끝 6자리와 같은지 확인하세요. 다르면 보드에서 SW2를 눌러 거절하세요.')}
+      </Text>}
       {displayBinding && <View>
         <Action title={showDisplayBinding ? (language==='ko'?'요청 정보 숨기기':'Hide private request') :
           (language==='ko'?'독립 표시 요청 정보 보기':'Show private request for independent display')}
@@ -1963,13 +2074,12 @@ export function WalletHome({rental, orders, permission, honorExistingRental, onP
         {demoAllowed && !stored.verified && <Action title={t('시연용 지갑 화면 보기')} variant="row" disabled={busy} run={() => setScreen('demo')} />}
         {!stored.verified && (tabbed ? <Card>
           <Text accessibilityRole="header" style={styles.sectionTitle}>{t('보드 연결하기')}</Text>
-          {['이 휴대전화의 등록 공개키를 발급 담당자에게 보여 주고 등록서를 받으세요.',
-            '등록서와 설치 기록의 기기 식별값·서버 공개키 지문을 입력하세요.',
-            '아래 하드월렛 단계에 따라 보드를 준비한 뒤 개인 기기를 찾아 등록하세요.'].map((step, index) =>
+          {['보드의 SW4를 1초 이상 길게 누르세요.',
+            '하드월렛 기기 찾기를 누르고 목록에서 보드를 고르세요. 입력할 것은 없습니다. 앱이 운영자가 발급한 보드인지 확인합니다.',
+            '보드 ID 끝 6자리가 보드 라벨과 같은지 보고, 보드에서 SW1을 누른 뒤 PIN을 두 번 입력하세요.'].map((step, index) =>
             <Text key={step} style={styles.body}>{`${index + 1}. ${t(step)}`}</Text>)}
         </Card> : <>
-        {!stored.verified && <Text style={styles.body}>{language === 'ko' ? '독립 설치 기록에서 보드 지문을 확인한 뒤 Bluetooth 권한을 허용하세요. 이 보드에는 화면이 없습니다. 보드 버튼으로 승인하고 PIN을 입력합니다.' : 'Check the board fingerprint against independent installation records before allowing Bluetooth. The board has no screen. Approve and enter the PIN with the board buttons.'}</Text>}
-        {!stored.verified && <Text style={styles.body}>{t('발급 담당자에게 휴대전화 공개키를 건네세요. 독립 확인이 가능한 공급·설치 기록에서 기기 식별값과 서버 공개키 지문을 대조하세요.')}</Text>}
+        {!stored.verified && <Text style={styles.body}>{language === 'ko' ? '입력할 것은 없습니다. 앱이 운영자 서명으로 보드를 스스로 확인하므로 독립 설치 기록의 값을 옮겨 적지 않습니다. 보드의 SW4를 길게 누른 뒤 아래에서 보드를 찾으세요. 이 보드에는 화면이 없습니다. 보드 버튼으로 승인하고 PIN을 입력합니다.' : 'There is nothing to type. The app itself checks the board by the operator signature, so no values are copied from the independent installation records. Hold SW4 on the board, then find it below. The board has no screen. Approve and enter the PIN with the board buttons.'}</Text>}
         </>)}
         <Action title={t('휴대전화의 등록 공개키 보기')} variant="row" disabled={!native || busy} run={() => work(async () => {
           if (!native) throw new Error('SECURE_IDENTITY_REQUIRED');
@@ -1978,34 +2088,32 @@ export function WalletHome({rental, orders, permission, honorExistingRental, onP
         {!!publicKey && <Text selectable style={styles.mono}>{publicKey}</Text>}
         {!profile && <>
           {commissioningPins && <>
-            <Text style={styles.body}>{language === 'ko' ? '케이블로 확인한 독립 설치 QR의 지문을 대조하세요.' : 'Compare both fingerprints with the independent cabled installation record.'}</Text>
+            {/* The installation record for the operator's own comparison; the app checks the board from its signed document. */}
+            <Text style={styles.body}>{language === 'ko' ? '케이블로 확인한 독립 설치 QR의 지문입니다. 앱은 보드가 주는 운영자 서명 등록서로 보드를 확인합니다.' : 'The fingerprints of the cabled installation QR. The app checks the board with the operator-signed document the board gives.'}</Text>
             <Text selectable style={styles.mono}>{t('기기 식별값')}: {commissioningPins.device}</Text>
             <Text selectable style={styles.mono}>{t('발급 문서의 서버 공개키 지문')}: {commissioningPins.boardSPKI}</Text>
-            <Action title={language === 'ko' ? '대조한 설치 지문 사용' : 'Use compared installation fingerprints'} disabled={busy} run={() => {
-              setBoard(commissioningPins.device);
-              setPin(commissioningPins.boardSPKI);
-              dismissCommissioningPins?.();
-            }} />
             <Action title={language === 'ko' ? '설치 QR 닫기' : 'Dismiss installation QR'} run={() => dismissCommissioningPins?.()} />
           </>}
-          <TextInput placeholderTextColor={color.mute} style={styles.input} accessibilityLabel={t('발급 등록서')} placeholder={t('발급 등록서')} value={raw} onChangeText={setRaw} maxLength={8000} multiline autoCorrect={false} autoCapitalize="none" />
-          <TextInput placeholderTextColor={color.mute} style={styles.input} accessibilityLabel={t('기기 식별값')} placeholder={t('기기 식별값')} value={board} onChangeText={setBoard} maxLength={64} autoCorrect={false} autoCapitalize="none" />
-          <TextInput placeholderTextColor={color.mute} style={styles.input} accessibilityLabel={t('발급 문서의 서버 공개키 지문')} placeholder={t('발급 문서의 서버 공개키 지문')} value={pin} onChangeText={setPin} maxLength={64} autoCorrect={false} autoCapitalize="none" />
         </>}
-        {/* The board step comes after the enrollment inputs, right before the scan it prepares. */}
+        {/* The board step comes right before the scan it prepares. */}
         {!stored?.verified && status?.state !== 'active' && !boardWait && <BoardStepPanel wait={{flow:'register',step:'window'}} t={t} />}
-        <Action title={t('개인 기기 찾기')} disabled={!native || busy} run={()=>scan()} />
+        <Action title={t('하드월렛 기기 찾기')} disabled={!native || busy} run={()=>scan()} />
+        {checkLine}
+        {myBoardCard}
         {ownerScanComplete && !found.length && <Text style={styles.body} accessibilityLiveRegion="polite">
           {t('기기 검색을 마쳤습니다. 주변에서 개인 보드를 찾지 못했습니다.')}
         </Text>}
         {found.map((item, index) => <View key={item.address} style={styles.device}>
-          <Text style={styles.body}>{item.name || t('이름이 표시되지 않는 기기')} · {language === 'ko' ? '검색 후보' : 'Candidate'} {index + 1} · {item.address.slice(-6)}</Text>
+          {boardRow(item, index)}
           <Text style={styles.body}>{language === 'ko' ? '검색 이름과 끝자리는 지문이 아닙니다. 독립 기록과 인증 연결로 확인하세요.' : 'The scan name and suffix are not a fingerprint. Verify using independent records and an authenticated connection.'}</Text>
           <Action title={t('등록 상태 확인')} disabled={busy} run={() => open(item.address, 'status')} />
           {isPersonal && stored.verified && <Action title={language === 'ko' ? '보호 정책 읽기' : 'Read device policy'} disabled={busy}
             run={() => refreshPolicy(item.address)} />}
           {retiring && <Action title={t('기기에서 이 휴대전화 권한 철회')} disabled={busy} run={() => open(item.address,'revoke')} />}
-          <Action title={t('기기 등록 시작')}  disabled={busy || status?.state === 'active'} run={() => open(item.address, 'register')} />
+          {item.window !== undefined && <Text style={styles.body} testID={`board-window-${index + 1}`}>
+            {t(item.window ? '연결 창 열림' : '보드의 SW4를 1초 이상 누르세요 (연결 창이 닫혀 있음)')}</Text>}
+          {/* A board that says its SW4 window is closed takes no registration: the owner opens it first. */}
+          <Action title={t('기기 등록 시작')}  disabled={busy || status?.state === 'active' || item.window === false} run={() => open(item.address, 'register')} />
         </View>)}
         {status?.state === 'active' && stored.verified?.boardFingerprint === status.device &&
           BigInt(stored.verified.generation) === status.generation && <>
@@ -2123,7 +2231,7 @@ export function WalletHome({rental, orders, permission, honorExistingRental, onP
       {stored && screen === 'receipts' && <>
         <TextInput placeholderTextColor={color.mute} style={styles.input} accessibilityLabel={t('발급자가 서명한 정산 결과')} value={reclaimWire}
           onChangeText={setReclaimWire} maxLength={1510} multiline autoCorrect={false} autoCapitalize="none" />
-        <Action title={t('개인 기기 찾기')} disabled={!profile || busy} run={()=>scan()} />
+        <Action title={t('하드월렛 기기 찾기')} disabled={!profile || busy} run={()=>scan()} />
         {found.map(item => <Action key={item.address} title={t('확정된 지급 기록 회수')} disabled={!reclaimWire || busy}
           run={() => reclaimReceipt(item.address)} />)}
         <Action title={t('등록 상태로 돌아가기')} disabled={busy} run={() => setScreen('owner')} />
@@ -2239,7 +2347,7 @@ export function WalletHome({rental, orders, permission, honorExistingRental, onP
           editable={!busy} onChangeText={setRegistryEndpoint} maxLength={320} autoCorrect={false} autoCapitalize="none" />
         <TextInput placeholderTextColor={color.mute} style={styles.input} accessibilityLabel={t('서비스 접근 코드')} value={registryToken}
           editable={!busy} onChangeText={setRegistryToken} maxLength={64} secureTextEntry autoCorrect={false} autoCapitalize="none" />
-        <Action title={t('개인 기기 찾기')} disabled={!profile || busy || !registryEndpoint || !registryToken} run={()=>scan()} />
+        <Action title={t('하드월렛 기기 찾기')} disabled={!profile || busy || !registryEndpoint || !registryToken} run={()=>scan()} />
         {found.map(item=><Action key={item.address} title={t('보드로 설정 검증')} disabled={busy || !registryEndpoint || !registryToken} run={()=>enrollEvmRegistry(item.address)} />)}
         {visibleEvmNetworks.map(network=><View key={network.chain} style={styles.device}>
           <Text style={styles.body}>{evmProfiles[network.chain].label} · {network.assets.map(asset=>asset.symbol).join(', ')}</Text>
@@ -2273,7 +2381,7 @@ export function WalletHome({rental, orders, permission, honorExistingRental, onP
             setReceiveChain(network.chain);
             setReceiveAddress(''); setEvmReceiveBalance(undefined);
           }} />)}
-          <Action title={t('개인 기기 찾기')} disabled={!profile || busy} run={()=>scan()} />
+          <Action title={t('하드월렛 기기 찾기')} disabled={!profile || busy} run={()=>scan()} />
           {found.map(item => <Action key={item.address} title={t('보드와 수신 주소 확인')}
             disabled={busy} run={() => confirmEvmReceive(item.address)} />)}
           {!!receiveAddress && <Text selectable style={styles.mono}>{receiveAddress}</Text>}
@@ -2372,7 +2480,7 @@ export function WalletHome({rental, orders, permission, honorExistingRental, onP
               setTransfer(undefined); setTransferWire('');
               setMessage(t('이 원문을 거절했습니다. 서명 0건 · 제출 0건'));
             }} />
-            <Action title={t('개인 기기 찾기')} disabled={!profile || busy} run={()=>scan()} />
+            <Action title={t('하드월렛 기기 찾기')} disabled={!profile || busy} run={()=>scan()} />
             {found.map(item => <Action key={item.address} title={t(transfer.revoke ? '기기에 토큰 권한 철회 승인 요청' : '기기에 전송 승인 요청')} disabled={busy}
               run={() => signTransfer(item.address)} />)}
           </>}
@@ -2471,9 +2579,9 @@ export function WalletHome({rental, orders, permission, honorExistingRental, onP
           <Action title={t('다시 확인')} disabled={busy} run={()=>setBackupBlocked(false)} />
         </>}
         {!backup && !backupBlocked && <>
-          <Action title={t('개인 기기 찾기')} disabled={busy || !native || !profile} run={()=>scan()} />
+          <Action title={t('하드월렛 기기 찾기')} disabled={busy || !native || !profile} run={()=>scan()} />
           {found.map(item => <View key={item.address} style={styles.device}>
-            <Text style={styles.body}>{item.name || t('이름이 표시되지 않는 기기')}</Text>
+            {boardRow(item)}
             <Action title={t('원본 기기에 백업 요청')} disabled={busy} run={() => startBackup(item.address)} />
           </View>)}
         </>}
@@ -2489,9 +2597,10 @@ export function WalletHome({rental, orders, permission, honorExistingRental, onP
         {!lostPhone && !boardWait && <BoardStepPanel wait={{flow:'replace',step:'recovery'}} t={t} />}
         {!lostPhone && <>
           {routeEnrollmentForm}
-          <Action title={t('개인 기기 찾기')} disabled={!native || !routeReady || busy} run={()=>scan(false,!!recoveryOrigin)} />
+          <Action title={t('하드월렛 기기 찾기')} disabled={!native || !routeReady || busy} run={()=>scan()} />
+          {checkLine}
           {found.map(item => <View key={item.address} style={styles.device}>
-            <Text style={styles.body}>{item.name || t('이름이 표시되지 않는 기기')}</Text>
+            {boardRow(item)}
             {stored.phoneReplacement
               ? <Action title={t('교체 후 보드 상태 확인')} disabled={busy} run={() => verifyLostPhone(item.address)} />
               : <Action title={t('분실한 휴대전화 교체 요청')} disabled={busy} run={() => startLostPhone(item.address)} />}
@@ -2532,9 +2641,10 @@ export function WalletHome({rental, orders, permission, honorExistingRental, onP
             setScreen('owner');
           }} />}
           <Action title={t('새 기기 찾기')} disabled={!native || !routeReady || busy}
-            run={()=>{if(!recoveryOrigin || recoveryTarget)endRecovery();scan(false,!!recoveryOrigin);}} />
+            run={()=>{if(!recoveryOrigin || recoveryTarget)endRecovery();scan();}} />
+          {checkLine}
           {found.map((item,index) => <View key={item.address} style={styles.device}>
-            <Text style={styles.body}>{item.name || t('이름이 표시되지 않는 기기')}</Text>
+            {boardRow(item)}
             <Action testID={`w06-recover-candidate-${index+1}`}
               title={t('등록 대상 확인')+' · '+(language==='ko'?'검색 후보':'Candidate')+' '+(index+1)}
               disabled={busy} run={() => verifyRecoveryTarget(item.address)} />
@@ -2589,6 +2699,9 @@ export function WalletHome({rental, orders, permission, honorExistingRental, onP
 const styles = StyleSheet.create({
   ownerDisplayQr:{width:220,height:220},
   recoveryScreen:{flex:1,gap:8},
+  checkLine:{flexDirection:'row',alignItems:'center',gap:10},
+  boardRow:{flexDirection:'row',alignItems:'center',gap:10},
+  checkText:{flex:1},
   recoveryDocument:{minHeight:80,maxHeight:160,textAlignVertical:'top'},
   content: {paddingBottom: 24, gap: 12},
   tabbed: {flex: 1},

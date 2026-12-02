@@ -266,7 +266,7 @@ export const english: Record<string,string> = {
   '발급 등록서':'Enrollment document',
   '기기 식별값':'Board identity',
   '발급 문서의 서버 공개키 지문':'Board public key fingerprint on the issuance record',
-  '개인 기기 찾기':'Find personal boards',
+  '하드월렛 기기 찾기':'Find hardware wallets',
   '이름이 표시되지 않는 기기':'Unnamed board',
   '등록 상태 확인':'Check enrollment status',
   '기기에서 이 휴대전화 권한 철회':'Revoke this phone on the board',
@@ -608,4 +608,47 @@ export const english: Record<string,string> = {
   '이 지갑에 WalletConnect 연결 설정이 없습니다.':'This wallet has no WalletConnect setup.',
   '반납 주소 저장':'Save return address',
   '보드 초기화':'Reset board',
+  // Board-held enrollment (board-held-enrollment.md 6): nothing to type, the board's own document is checked.
+  '하드월렛 기기 찾기를 누르고 목록에서 보드를 고르세요. 입력할 것은 없습니다. 앱이 운영자가 발급한 보드인지 확인합니다.':
+    'Tap Find hardware wallets and pick the board from the list. There is nothing to type. The app checks that the operator issued the board.',
+  '보드 ID 끝 6자리가 보드 라벨과 같은지 보고, 보드에서 SW1을 누른 뒤 PIN을 두 번 입력하세요.':
+    'Check that the last 6 digits of the board ID match the board label, then press SW1 on the board and enter the PIN twice.',
+  '보드 ID 끝자리':'Board ID ends in',
+  '진행 중':'In progress',
+  '보드에서 SW1을 눌러 등록을 승인하세요.':'Press SW1 on the board to approve the registration.',
+  '보드에서 PIN을 정하세요':'Set the PIN on the board',
+  '처음 입력':'First entry',
+  '같은 PIN 한 번 더(확인)':'The same PIN once more (confirmation)',
+  '앱은 보드가 몇 번째 입력을 기다리는지 볼 수 없습니다. 보드가 두 번째 입력을 기다리면 같은 PIN을 다시 입력하세요.':
+    'The app cannot see which entry the board waits for. When the board waits for the second entry, enter the same PIN again.',
+  'PIN 입력 중':'Entering the PIN',
+  'LED 하나씩 차례로':'One LED at a time',
+  '확인 입력':'Confirmation entry',
+  '4자리 중':'of 4 digits,',
+  '자리 입력':'entered',
+  '같은 PIN을 한 번 더 입력하세요':'Enter the same PIN once more',
+  'PIN 4자리를 입력하세요. 앱에는 입력한 자리 수만 보이고 숫자는 보이지 않습니다.':'Enter the 4-digit PIN. The app sees how many digits are entered, never the digits.',
+  '보드의 SW4를 1초 이상 누르세요 (연결 창이 닫혀 있음)':'Hold SW4 on the board for at least 1 second (the connection window is closed)',
+  '시작할 때 두 번, 입력하는 동안 LED 하나씩 차례로(1→2→3→4, 0.3초씩), 누를 때마다 짧게, 다음 자리로 넘어갈 때 0.5초, SW2로 지우면 짧게 한 번 뒤 0.3초':
+    'Two blinks at the start, one LED at a time while entering (1→2→3→4, 0.3 s each), a short flash per press, 0.5 s when moving to the next digit, a short flash then 0.3 s when SW2 clears',
+  '보드 라벨의 끝 6자리와 같은지 확인하세요. 다르면 보드에서 SW2를 눌러 거절하세요.':
+    'Check that it matches the last 6 digits on the board label. If it does not, press SW2 on the board to refuse.',
+  '기기 목록에서 보드를 선택하세요. 앱이 운영자가 발급한 보드인지 확인합니다.':'Choose your board. The app checks that the operator issued it.',
+  '블루투스 권한을 확인하고 다시 검색하세요.':'Check the Bluetooth permission, then scan again.',
+  '이 앱 빌드에는 운영자 공개키가 없어 보드를 확인할 수 없습니다. 보드를 등록하지 않았습니다.':
+    'This app build has no operator key, so it cannot check the board. The board was not registered.',
+  '이 보드는 이 앱이 아는 운영자가 발급하지 않았습니다. 보드를 등록하지 않았습니다.':
+    'No operator this app knows issued this board. The board was not registered.',
+  '보드가 보낸 등록서를 읽을 수 없습니다. 보드를 등록하지 않았습니다.':'The board sent a document the app cannot read. The board was not registered.',
+  '이 보드의 운영자 허가는 소유자 등록용이 아닙니다. 운영자에게 확인하세요.':'The operator permit of this board is not for an owner. Ask the operator.',
+  '이 보드의 운영자 허가 기간이 끝났습니다. 운영자에게 새 허가를 받으세요.':'The operator permit of this board has ended. Ask the operator for a new one.',
+  '연결한 보드가 등록서에 적힌 보드와 다릅니다. 이 보드를 등록하지 않았습니다.':
+    'The connected board is not the board its document names. This board was not registered.',
+  '보드의 등록서가 지금 보드 상태와 맞지 않습니다. 운영자에게 허가를 다시 받으세요.':
+    'The board document does not fit the board state now. Ask the operator for the permit again.',
+  '다른 휴대전화에 등록된 보드입니다.':'This board is registered to another phone.',
+  '보드가 연결을 받지 않았습니다. 운영자가 보드를 아직 준비하지 않았거나, 보드 펌웨어를 업데이트해야 합니다.':
+    'The board did not accept the connection. The operator has not prepared it yet, or its firmware needs an update.',
+  '보드를 확인하지 못했습니다. 보드의 SW4를 다시 길게 누르고 하드월렛 기기 찾기부터 다시 하세요.':
+    'The board could not be checked. Hold SW4 on the board again and start again from Find hardware wallets.',
 };

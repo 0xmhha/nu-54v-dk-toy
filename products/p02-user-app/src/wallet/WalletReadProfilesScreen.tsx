@@ -503,7 +503,7 @@ export function WalletReadProfilesScreen({verified, value, save, found, scan, ba
     {endpointCheck && <Text accessibilityLiveRegion="polite" style={styles.label}>{t(endpointCheck === 'checking' ?
       '기존 설정을 유지하며 새 서버의 지문을 확인하는 중입니다.' : endpointCheck === 'passed' ?
         '네트워크 지문을 확인하고 서버를 저장했습니다.' : '서버를 등록하지 못했습니다. 기존 네트워크 설정을 유지합니다.')}</Text>}
-    <Button text={t('개인 기기 찾기')} disabled={busy} click={scan} />
+    <Button text={t('하드월렛 기기 찾기')} disabled={busy} click={scan} />
     {found.map(item => <Button key={'receive-' + item.address} text={t('보드와 수신 주소 확인') + ' · ' + item.name}
       disabled={busy || !enabled} click={() => verifyReceive(item.address)} />)}
     {value.endpoints[selection.id] && <Text style={styles.label}>
