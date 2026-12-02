@@ -1,0 +1,80 @@
+{
+  "timestamp": "2026-12-02T17:55:00Z",
+  "stableNet": {
+    "chainId": 8283,
+    "wonReturnVault": {
+      "address": "0x105d94e2690E5d672Fbff63C2fc11117527885Ba",
+      "deployTx": "0x8880d7dedb58c40019590ada246f799d302ec7e6c22a00ab01e0013a7365e6cf",
+      "block": 26561012,
+      "gasUsed": 4769382,
+      "codehash": "0x3cdea4fe2238316fdc29dd9ab0c94de8109241809f4e0c3b1661cf413bed6e92",
+      "deployer": "0xbD42FfcB4badc6fCbf316Ea032BB2d7186d3f5c8",
+      "asset": "0x6cc9a40694b62D37708C498F4f767F13807765eA",
+      "reserveSink": "0xfEe0cc1e688F06707810915FC7F946375F5bB0F9",
+      "treasury": "0x6a3407AA4C6fF4DC56bD7C68aC5e83B09B5E0b86",
+      "minWon": "100000",
+      "maxWon": "100000000",
+      "minRate": "140000",
+      "maxRate": "140000"
+    },
+    "settlementV2Merchant": {
+      "contract": "0xDcD7f913463070D5Fc468F29b19c514cFc0F16d1",
+      "merchantId": "0x7ef13728fef3b9f4711608b2ce07fcc3daa43e8b6c56d49e44e16fff051f1638",
+      "merchantIdPreimage": "nu54-testnet-settlementv2-merchant-v31",
+      "signer": "0xDD6FF7beF8e96896f7a64E7eC4375B4aAE9Bdcd4",
+      "beneficiary": "0xDD6FF7beF8e96896f7a64E7eC4375B4aAE9Bdcd4",
+      "refundSigner": "0xF62B0bF2c5e411456b4cc5bAEEad2B337D597Aa7",
+      "txHash": "0x0c3efcd596cc79ea50c3f6a3c695cc0bc48fd5f3b6c769f7b756164d203c7648",
+      "block": 26561036,
+      "gasUsed": 123682,
+      "governor": "0xab66c042163b6cE866c509A915A10Ba7a3D5BAD2",
+      "active": true,
+      "keyVersion": 1,
+      "beneficiaryVersion": 1,
+      "refundKeyVersion": 1
+    }
+  },
+  "sepolia": {
+    "chainId": 11155111,
+    "wonRedeem": {
+      "address": "0x8270890C8F2B84785F42a41cCdD695aaC3fb1053",
+      "deployTx": "0x5d030bb27665c6c0036ea1936c5dc9fc87a262acb1f79c372b87a5364b9ffeab",
+      "block": 12258152,
+      "gasUsed": 29257861,
+      "estimatedGas": 29491234,
+      "chosenGas": 45000000,
+      "codehash": "0xee763103e5a90cf2acbf53bdb6e884fd36a0a1f40755583420a1009e9a401033",
+      "deployer": "0x11baADF139ac31c93f18116737471406a85d2e59",
+      "chargeDeposit": "0x5987011531B99084b1ff099Be55fC53833bF704b",
+      "sourceVault": "0x105d94e2690E5d672Fbff63C2fc11117527885Ba",
+      "sourceChainId": 8283,
+      "treasury": "0x6a3407AA4C6fF4DC56bD7C68aC5e83B09B5E0b86",
+      "minRate": "140000",
+      "maxRate": "140000",
+      "perTxMaxUsdc": "1000000000",
+      "accountDailyUsdc": "5000000000",
+      "totalDailyUsdc": "50000000000"
+    },
+    "setSpenderProposal": {
+      "chargeDeposit": "0x5987011531B99084b1ff099Be55fC53833bF704b",
+      "action": "0x6f5b18b876bfaa885b64171dc3e54c14d5e3ebb356d85bdd64ace13ca02d4ce1",
+      "kind": "0x22119077dc87a1c0773e3b9b8f3b862b182607466e4d450d915342711d6d191e",
+      "salt": "0xa62b6314fc629b6ceda5b9f37b0e743802903ff10b748cf2c2ef0c3c054ca489",
+      "saltPreimage": "nu54-sepolia-wonredeem-v31-2026-12-03",
+      "round": "0",
+      "until": 1796237688,
+      "readyAt": 1796320500,
+      "lapsesAt": 1796579700,
+      "status": 1,
+      "statusName": "Waiting",
+      "txHash": "0x71dbb457ea3cc7fe438b435408bc1ad904674ed974600b08916e394af8395d3e",
+      "block": 12258153,
+      "gasUsed": 164702,
+      "relayer": "0x7bDD277B9eEf89F686C69BCb90362eC5E95D4f97",
+      "signer0": "0x051B7dAC2558BE7AF10b2E284B33CC7c228c1B2d",
+      "signer1": "0x7605E351c4dB79DBb695e4A54F2266B16d1a782D",
+      "spenderTarget": "0x8270890C8F2B84785F42a41cCdD695aaC3fb1053",
+      "spenderCodehash": "0xee763103e5a90cf2acbf53bdb6e884fd36a0a1f40755583420a1009e9a401033"
+    }
+  }
+}

@@ -64,6 +64,20 @@
 | B.6 `OrderEscrow tKRW.release` (`+20,000 tKRW` 즉시 정산) | `8283` | `sponsor-stablenet` | `0x39c3620a973d06b309c6ec15546127c9c276bf1ceb793242f1817fe7d2894273` | `26556634` | `85,520` | `status=1` (`OrderReleased`) |
 | B.7 P07 `test-chainview-testnet` | `8283` | 읽기 전용 | `NU54_TESTNET_SMOKE=1 make -C products/p07-indexer test-chainview-testnet` | `26466649..26556636` | — | **PASS (`3/3` 결제·주문 로그 디코딩)** |
 
+### 3.3 Flow C — 공개 시험망 역환전 계약 배포 · `setSpender` 24h 타임락 제안 · `SettlementV2` 가맹점 · 라이브 P07 듀얼체인 인덱서
+- **배포 기록 파일**: `products/p06-stablenet-contracts/deployments/redeem-8283-v2.json`
+
+| 단계 | 체인 | 실행 계정 | 배포 주소 / 식별자 | 트랜잭션 해시 | 블록 | 가스 | 결과 |
+| :--- | :---: | :--- | :--- | :--- | :---: | :---: | :---: |
+| C.1 `WonReturnVault` 신규 배포 | `8283` | `deploy-stablenet` | `0x105d94e2690E5d672Fbff63C2fc11117527885Ba`<br>(`codehash=0x3cdea4...6e92`) | `0x8880d7dedb58c40019590ada246f799d302ec7e6c22a00ab01e0013a7365e6cf` | `26561012` | `4,769,382` | `status=1` (온체인 키·`reserveSink=WonPool` 일치) |
+| C.2 `WonRedeem` 신규 배포 | `11155111` | `deploy-base` | `0x8270890C8F2B84785F42a41cCdD695aaC3fb1053`<br>(`codehash=0xee7631...1033`) | `0x5d030bb27665c6c0036ea1936c5dc9fc87a262acb1f79c372b87a5364b9ffeab` | `12258152` | `29,257,861` | `status=1` (EIP-8037 적용, `sourceVault` 일치) |
+| C.3 `ChargeDeposit.propose(setSpender)` | `11155111` | `charge-signer-0`/`1` 서명 + `sponsor-base` 대납 | `action=0x6f5b18...4ce1`<br>`salt=0xa62b63...a489`<br>`readyAt=1796320500` (`lapsesAt=1796579700`) | `0x71dbb457ea3cc7fe438b435408bc1ad904674ed974600b08916e394af8395d3e` | `12258153` | `164,702` | `status=1` (`Waiting`, 24h 타임락 등록 완료) |
+| C.4 `SettlementV2.registerMerchant` | `8283` | `v2-governor-stablenet` | `merchantId=0x7ef137...1638` (`active=true, keyVer=1`) | `0x0c3efcd596cc79ea50c3f6a3c695cc0bc48fd5f3b6c769f7b756164d203c7648` | `26561036` | `123,682` | `status=1` (`MerchantConfigured`) |
+| C.5 라이브 P07 `charge-exchange` 공개 RPC 동기화 | `8283` + `11155111` | 읽기 전용 (`nu54_p07_ingest` / `nu54_p07_public`) | 워터마크 `8283@26561283`, `11155111@12258102` | `GET/OPTIONS /v2/explorer/exchange` (`200`/`204` + `Access-Control-Allow-Origin`) | `12257837..26556609` | — | **PASS** (Flow A 실예치 `0x0f89...def8` `wonPaid=true`, `state=completed` 두 체인 병합 조회) |
+
+> **24시간 타임락 경과 후 실행 방법 (`2026-12-04 02:55:00 KST` 이후 ~ `2026-12-07 02:55:00 KST` 이전)**:
+> 누구나 Sepolia `ChargeDeposit`(`0x5987011531B99084b1ff099Be55fC53833bF704b`)의 `setSpender(0x8270890C8F2B84785F42a41cCdD695aaC3fb1053, 0xee763103e5a90cf2acbf53bdb6e884fd36a0a1f40755583420a1009e9a401033, 0xa62b6314fc629b6ceda5b9f37b0e743802903ff10b748cf2c2ef0c3c054ca489)`를 호출하면 `WonRedeem`이 `ChargeDeposit`의 공식 spender로 활성화됩니다.
+
 ---
 
 ## 4. 잔여 관찰 사항 및 최종 단계(실물 기기·선택 사항)
