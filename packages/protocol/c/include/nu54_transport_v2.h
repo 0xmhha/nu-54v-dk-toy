@@ -96,6 +96,8 @@ typedef struct {
     uint64_t pending_expiry, approval_generation;
     nu54_v2_command pending_command;
     bool pending_fresh, pending_reported, pending_rental_review;
+    /* Off unless the owner of the link turns it on (nu54_v2_link_allow_late_clock). */
+    bool late_clock;
     uint8_t pending_review_challenge[32], pending_review_quote_hash[32];
     uint8_t body[NU54_V2_BODY_MAX];
 } nu54_v2_link;
@@ -108,6 +110,11 @@ nu54_v2_role nu54_v2_peer_role(nu54_v2_profile profile, nu54_v2_role local);
 int nu54_v2_link_init(nu54_v2_link *link, nu54_v2_profile profile, nu54_v2_role local,
                       const uint8_t epoch[NU54_V2_EPOCH_SIZE], const uint8_t peer[NU54_V2_PEER_SIZE],
                       nu54_v2_journal *journal);
+/* The local clock may be behind the peer's (a board restarted from a saved time): a request is not
+ * refused for an expiry more than the usual five minutes ahead. It must still lie ahead, and its
+ * journal record is kept no longer than any other's, as for the time command. Off by default; the
+ * caller turns it on for one link and only where it has decided that the peer may do so. */
+void nu54_v2_link_allow_late_clock(nu54_v2_link *link);
 /* Call after authenticated, idle opt-in confirming the current owner generation. */
 int nu54_v2_link_enable_approval_progress(nu54_v2_link *link, uint64_t generation);
 int nu54_v2_link_send(nu54_v2_link *link, const nu54_v2_request *request,

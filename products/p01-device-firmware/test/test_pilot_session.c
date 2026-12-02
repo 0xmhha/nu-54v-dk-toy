@@ -36,6 +36,17 @@ struct bt_gatt_attr;
 #define BT_GATT_ERR(error) (-(error))
 static struct bt_conn *bt_conn_ref(struct bt_conn *conn) { ++conn->references; return conn; }
 static void bt_conn_unref(struct bt_conn *conn) { --conn->references; }
+/* The radio links the board ended, and the last one (poll_tls, a refused management message). */
+#define BT_HCI_ERR_REMOTE_USER_TERM_CONN 0x13
+static unsigned disconnects;
+static struct bt_conn *disconnected;
+static int bt_conn_disconnect(struct bt_conn *conn, uint8_t reason)
+{
+	assert(reason == BT_HCI_ERR_REMOTE_USER_TERM_CONN && conn->references > 0);
+	++disconnects;
+	disconnected = conn;
+	return 0;
+}
 
 static struct {uint8_t bytes[8192]; size_t used;} pilot_rx;
 #define ring_buf_reset(ring) ((ring)->used = 0)
@@ -547,9 +558,77 @@ static void test_the_window_is_taken_at_the_bind(void)
 	fresh();
 }
 
+/* A message the board refuses ends a management session's radio link as well, so that the phone
+ * learns it at once; a payment session's link is left as before. A refused message is one frame()
+ * answers with -1. */
+static void test_a_refused_message_ends_the_radio_link(void)
+{
+	fresh();
+	handshake = 0;
+	frames.result = -1;
+	disconnects = 0;
+	open_and_send(NU54_V2_MANAGEMENT, 40);
+	run(100);
+	assert(frames.count == 1 && !connection && disconnects == 1 && disconnected == &phone);
+	assert(phone.references == 0); /* the reference poll_tls took is given back */
+	fresh();
+	handshake = 0;
+	frames.result = -1;
+	memcpy(presented.key, policy.terminal, 32);
+	open_and_send(NU54_V2_PAYMENT, 40);
+	run(100);
+	assert(frames.count == 1 && !connection && disconnects == 1);
+	/* A message that is taken ends nothing. */
+	fresh();
+	handshake = 0;
+	frames.result = 0;
+	open_and_send(NU54_V2_MANAGEMENT, 40);
+	run(100);
+	assert(frames.count == 1 && connection && disconnects == 1);
+	fresh();
+}
+
+/* A board without an owner may be behind the phone (decision of 2026-12-02): its management session
+ * does not refuse a request for an expiry far ahead (nu54_v2_link_allow_late_clock). An owner's
+ * session and a payment session keep the five minutes. */
+static void test_a_board_without_an_owner_takes_late_requests(void)
+{
+	fresh();
+	vault.record.generation = 0;
+	memcpy(presented.key, policy.owner, 32);
+	handshake = 0;
+	open_and_send(NU54_V2_MANAGEMENT, 40);
+	run(100);
+	assert(bound && link.late_clock);
+	fresh();
+	vault.record.generation = 3;
+	vault.record.flags = NU54_VAULT_REVOKED | NU54_VAULT_RELEASED;
+	memset(vault.record.owner, 0, 32);
+	memcpy(presented.key, policy.owner, 32);
+	handshake = 0;
+	open_and_send(NU54_V2_MANAGEMENT, 40);
+	run(100);
+	assert(bound && link.late_clock); /* released by a reset */
+	fresh();
+	handshake = 0;
+	open_and_send(NU54_V2_MANAGEMENT, 40);
+	run(100);
+	assert(bound && !link.late_clock); /* the owner's */
+	fresh();
+	vault.record.generation = 0;
+	memcpy(presented.key, policy.terminal, 32);
+	handshake = 0;
+	open_and_send(NU54_V2_PAYMENT, 40);
+	run(100);
+	assert(bound && !link.late_clock);
+	fresh();
+}
+
 int main(void)
 {
 	test_the_window_is_taken_at_the_bind();
+	test_a_refused_message_ends_the_radio_link();
+	test_a_board_without_an_owner_takes_late_requests();
 	test_the_start();
 	test_the_first_write_opens_the_session();
 	test_the_work_item_binds_and_feeds_it();

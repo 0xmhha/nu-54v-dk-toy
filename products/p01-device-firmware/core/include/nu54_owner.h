@@ -11,6 +11,9 @@
 #define NU54_OWNER_REVOKE 3
 #define NU54_OWNER_RECOVER 4
 #define NU54_OWNER_REPLACE_LOST 5
+/* The longest a registration (or replacement) waits for its proof, SW1 and the PIN, by the board's
+ * own clock. The phone's request may end later by the phone's clock when the board is behind it. */
+#define NU54_OWNER_ENROLLMENT_SECONDS 300
 
 typedef struct {
 	int (*random)(uint8_t *, size_t);

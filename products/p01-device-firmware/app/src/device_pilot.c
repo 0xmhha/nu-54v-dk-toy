@@ -1840,12 +1840,20 @@ static int bind_session(const nu54_vault *vault, const uint8_t *pin, uint64_t no
 #endif
 	if (device_tls_v2_bind(&tls, &link, profile, pin, &journal, now, early)) return -1;
 	clock_only = early && nu54_install_certificate_window(early->from, early->until, now) != NU54_CERTIFICATE_CURRENT;
+#if defined(CONFIG_NU54_SPENDING_PROFILE)
+	/* A board without an owner may be behind the phone after a restart, and only the owner tells it
+	 * the time (after the registration). Until then its requests are not refused for an expiry far
+	 * ahead of the board's clock; they must still lie ahead (decision of 2026-12-02). */
+	if (profile == NU54_V2_MANAGEMENT && (!vault->record.generation || (vault->record.flags & NU54_VAULT_RELEASED)))
+		nu54_v2_link_allow_late_clock(&link);
+#endif
 	return 0;
 }
 
 static void poll_tls(struct k_work *ignored)
 {
 	(void)ignored;
+	struct bt_conn *refused = NULL; /* the radio link of a management session whose message was refused */
 	k_mutex_lock(&pilot_lock, K_FOREVER);
 	if (!connection) goto done;
 	if (install_phase != INSTALL_IDLE) {
@@ -1900,7 +1908,13 @@ static void poll_tls(struct k_work *ignored)
 		uint8_t bytes[256];
 		int result = mbedtls_ssl_read(&tls, bytes, sizeof(bytes));
 		if (result == MBEDTLS_ERR_SSL_WANT_READ || result == MBEDTLS_ERR_SSL_WANT_WRITE) goto wait;
-		if (result <= 0 || stream(bytes, (size_t)result)) goto failed;
+		if (result <= 0) goto failed;
+		if (stream(bytes, (size_t)result)) {
+			/* reset_link leaves the radio link up, and the phone would wait for an answer that does
+			 * not come. A refused management message ends the link, so the phone learns it at once. */
+			if (profile == NU54_V2_MANAGEMENT) refused = bt_conn_ref(connection);
+			goto failed;
+		}
 	}
 wait:
 	k_work_reschedule(&worker, K_MSEC(25));
@@ -1909,6 +1923,10 @@ failed:
 	reset_link();
 done:
 	k_mutex_unlock(&pilot_lock);
+	if (refused) {
+		bt_conn_disconnect(refused, BT_HCI_ERR_REMOTE_USER_TERM_CONN);
+		bt_conn_unref(refused);
+	}
 }
 
 static int sign(void *context, const uint8_t digest[32], uint8_t signature[64])

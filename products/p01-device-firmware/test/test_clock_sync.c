@@ -1782,6 +1782,51 @@ static void test_a_stranger_asks_only_the_list(void)
 	end_session();
 }
 
+/* A board without an owner that restarted behind the phone (decision of 2026-12-02): its session
+ * takes the phone's requests although they end further ahead of the board's clock than five
+ * minutes, but not ones that have ended, and not the time. After the registration the owner's own
+ * session tells the time; a move past the day the phone may make alone asks for SW1. */
+static void board_behind_without_owner(uint64_t late)
+{
+	uint8_t record[GRANT_SIZE];
+	const uint64_t granted = calendar - late - 600;
+	wipe(0, 0);
+	end_session();
+	real = granted;
+	make_grant(record, 1, 1, granted, granted + 31 * DAY);
+	assert(!install(record));
+	on_for(600);
+	real += late;
+	assert(board_restart() == 0 && device_install_earliest() == calendar - late);
+}
+
+static void test_registration_on_a_board_that_is_behind(void)
+{
+	static const uint64_t behind[] = {600, DAY + 3600};
+	for (size_t i = 0; i < sizeof(behind) / sizeof(behind[0]); ++i) {
+		board_behind_without_owner(behind[i]);
+		assert(!connect_as(policy.owner, 1, UINT64_MAX) && link.late_clock); /* no owner: a late board */
+		const unsigned before = managed;
+		assert(!status() && managed == before + 1 && !link.closed); /* ends 90 s ahead by the phone's clock */
+		assert(phone_asks(NU54_V2_MANAGE, (const uint8_t[]){3}, 1, device_install_earliest()) == -1 && link.closed);
+		assert(!connect_as(policy.owner, 1, UINT64_MAX));
+		assert(tell_time(real) == -1 && link.closed); /* the time is the owner's to tell */
+		/* The registration completes (the owner and its generation; test_owner_unnamed.c runs it). */
+		vault.record.generation = 1;
+		memcpy(vault.record.owner, phone_key, 32);
+		end_session();
+		assert(!connect_as(phone_key, 1, UINT64_MAX) && !link.late_clock); /* an owner's session is not late */
+		const int result = tell_time(real);
+		if (behind[i] < DAY) {
+			assert(!result && told().result == NU54_CLOCK_MOVED && device_install_earliest() == real);
+		} else {
+			assert(!result && told().result == NU54_CLOCK_BUTTON && device_install_earliest() == calendar - behind[i]);
+			assert(button(true) == 0 && device_install_earliest() > calendar - behind[i]);
+		}
+		end_session();
+	}
+}
+
 /* The audit's eighth finding named tests that were missing. Here: a write the storage refuses with
  * the power on. */
 #define ORDER_RECORD 0x5550 /* ORDER_RECORD_UID of device_order.c */
@@ -2197,6 +2242,7 @@ int main(int argc, char **argv)
 	test_the_phone_alone_moves_a_day();
 	test_a_session_from_before_the_owner();
 	test_a_stranger_asks_only_the_list();
+	test_registration_on_a_board_that_is_behind();
 	test_a_write_that_fails();
 	test_orders_approved_after_the_clock_moved();
 	test_an_approval_that_cannot_be_saved();

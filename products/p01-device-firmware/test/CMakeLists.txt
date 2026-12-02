@@ -145,7 +145,8 @@ add_test(NAME pin_attempt_durability COMMAND test_pin_attempt)
 
 # Board-held enrollment (docs/content/commercial/architecture/board-held-enrollment.md): who may ask
 # what while the board has no owner, and registration when the grant names no phone.
-add_executable(test_owner_unnamed test_owner_unnamed.c ../core/src/nu54_owner.c ../core/src/nu54_vault.c)
+add_executable(test_owner_unnamed test_owner_unnamed.c ../core/src/nu54_owner.c ../core/src/nu54_vault.c
+  ../../../packages/protocol/c/src/nu54_transport_v2.c)
 target_include_directories(test_owner_unnamed PRIVATE ../core/include ../../../packages/protocol/c/include)
 target_link_libraries(test_owner_unnamed PRIVATE OpenSSL::Crypto)
 target_compile_options(test_owner_unnamed PRIVATE -Wall -Wextra -Werror)

@@ -4,6 +4,7 @@
  * owner. A second phone at the same time gets nowhere. The board's own core code with OpenSSL keys. */
 #include "nu54_owner.h"
 #include "nu54_spending.h"
+#include "nu54_install.h"
 
 #include <assert.h>
 #include <openssl/evp.h>
@@ -212,8 +213,98 @@ static void test_first_phone_registers_and_a_second_gets_nowhere(void)
 	EVP_PKEY_free(second.key);
 }
 
+/* ---- a board that is behind the phone (decision of 2026-12-02) ---- */
+static struct {
+	uint8_t bytes[NU54_V2_FRAGMENT_MAX][NU54_V2_FRAME_MAX];
+	size_t length[NU54_V2_FRAGMENT_MAX], count;
+} air;
+static int to_air(void *context, const uint8_t *bytes, size_t length)
+{
+	(void)context;
+	assert(air.count < NU54_V2_FRAGMENT_MAX);
+	memcpy(air.bytes[air.count], bytes, length);
+	air.length[air.count++] = length;
+	return 0;
+}
+
+/* One request from a phone to a fresh board link, received at board time `now`. */
+static int board_takes(nu54_v2_command command, uint64_t expires, uint64_t now, bool late, nu54_v2_journal_entry *kept)
+{
+	static const uint8_t epoch[16] = {3}, phone_key[32] = {4}, board_key[32] = {5};
+	nu54_v2_journal_entry board_slots[2] = {0}, phone_slots[2] = {0};
+	nu54_v2_journal board_journal = {board_slots, 2, hash, 0}, phone_journal = {phone_slots, 2, hash, 0};
+	nu54_v2_link board, phone;
+	assert(!nu54_v2_link_init(&board, NU54_V2_MANAGEMENT, NU54_V2_BOARD, epoch, phone_key, &board_journal));
+	assert(!nu54_v2_link_init(&phone, NU54_V2_MANAGEMENT, NU54_V2_OWNER, epoch, board_key, &phone_journal));
+	assert(!board.late_clock); /* off unless turned on */
+	if (late) nu54_v2_link_allow_late_clock(&board);
+	const uint8_t body[NU54_CLOCK_SET_REQUEST_SIZE] = {command == NU54_V2_CLOCK ? NU54_CLOCK_SET_OP : 3};
+	nu54_v2_request request = {.command = command, .expires = expires, .payload = body,
+		.payload_length = command == NU54_V2_CLOCK ? sizeof(body) : 1, .id = {9, 9}};
+	air.count = 0;
+	assert(!nu54_v2_link_send(&phone, &request, to_air, NULL));
+	int result = NU54_V2_ERROR;
+	nu54_v2_request out;
+	for (size_t i = 0; i < air.count; ++i) result = nu54_v2_link_receive(&board, air.bytes[i], air.length[i], now, &out);
+	if (kept) *kept = board_slots[0];
+	return result;
+}
+
+static void test_a_late_board_link(void)
+{
+	const uint64_t now = 1800000000;
+	nu54_v2_journal_entry kept;
+	/* Ten minutes and a day ahead of the board: refused as before, taken where the link allows it. */
+	for (uint64_t ahead = 600; ahead <= 86400 + 600; ahead += 86400) {
+		assert(board_takes(NU54_V2_MANAGE, now + ahead, now, false, NULL) == NU54_V2_ERROR);
+		assert(board_takes(NU54_V2_MANAGE, now + ahead, now, true, &kept) == NU54_V2_NEW);
+		assert(kept.retain_until == now + 600); /* kept no longer than any other request can be */
+	}
+	/* An ended request stays refused, and a near one is kept as before. */
+	assert(board_takes(NU54_V2_MANAGE, now, now, true, NULL) == NU54_V2_ERROR);
+	assert(board_takes(NU54_V2_MANAGE, now + 60, now, true, &kept) == NU54_V2_NEW && kept.retain_until == now + 360);
+	assert(board_takes(NU54_V2_MANAGE, now + 60, now, false, &kept) == NU54_V2_NEW && kept.retain_until == now + 360);
+	/* The time command was taken far ahead before; it is unchanged. */
+	assert(board_takes(NU54_V2_CLOCK, now + 3600, now, false, &kept) == NU54_V2_NEW && kept.retain_until == now + 600);
+}
+
+/* A registration whose request ends a day ahead of the board's clock: the challenge repeats the
+ * phone's expiry, and the board waits by its own clock for NU54_OWNER_ENROLLMENT_SECONDS at most. */
+static void test_a_registration_on_a_late_board(void)
+{
+	nu54_vault vault = {.enabled = true, .storage.write = save, .record.identity = {42}};
+	struct phone phone;
+	phone_new(&phone, 7);
+	nu54_owner_enrollment enrollment = {0};
+	const uint64_t now = 1800000000, phone_expires = now + 86400 + 90;
+	uint8_t body[34] = {1, NU54_OWNER_REGISTER};
+	memcpy(body + 2, phone.link.peer_identity, 32);
+	const nu54_v2_request request = {.command = NU54_V2_MANAGE, .expires = phone_expires, .payload = body,
+		.payload_length = sizeof(body), .id = {1}};
+	assert(nu54_owner_begin(&enrollment, &vault, &crypto, &phone.link, &request, now, NULL) == 0);
+	uint64_t said = 0;
+	for (int i = 0; i < 8; ++i) said = (said << 8) | enrollment.record[122 + i];
+	assert(said == phone_expires && enrollment.expiry == now + NU54_OWNER_ENROLLMENT_SECONDS);
+	uint8_t challenge[NU54_OWNER_CHALLENGE_SIZE];
+	memcpy(challenge, enrollment.record, sizeof(challenge));
+	/* Past the board's own limit the proof is refused, although the phone's expiry is far away. */
+	assert(prove(&enrollment, &vault, &phone, challenge, now + NU54_OWNER_ENROLLMENT_SECONDS) < 0);
+	/* Within it the registration completes by the board's clock. */
+	assert(prove(&enrollment, &vault, &phone, challenge, now + 30) == 0);
+	assert(nu54_owner_confirm(&enrollment, &vault, &phone.link, now + 60, 9, true) == 0 && vault.record.generation == 1);
+	/* A request within the limit keeps its own expiry. */
+	nu54_vault fresh = {.enabled = true, .storage.write = save, .record.identity = {42}};
+	const nu54_v2_request near = {.command = NU54_V2_MANAGE, .expires = now + 90, .payload = body,
+		.payload_length = sizeof(body), .id = {2}};
+	nu54_owner_cancel(&enrollment);
+	assert(nu54_owner_begin(&enrollment, &fresh, &crypto, &phone.link, &near, now, NULL) == 0 && enrollment.expiry == now + 90);
+	EVP_PKEY_free(phone.key);
+}
+
 int main(void)
 {
+	test_a_late_board_link();
+	test_a_registration_on_a_late_board();
 	test_who_may_ask_what();
 	test_the_session_is_pinned_to_no_phone();
 	test_first_phone_registers_and_a_second_gets_nowhere();

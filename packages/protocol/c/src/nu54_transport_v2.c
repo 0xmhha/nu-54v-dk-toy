@@ -128,6 +128,11 @@ int nu54_v2_link_init(nu54_v2_link *link, nu54_v2_profile profile, nu54_v2_role 
     return 0;
 }
 
+void nu54_v2_link_allow_late_clock(nu54_v2_link *link)
+{
+    if (link) link->late_clock = true;
+}
+
 void nu54_v2_link_close(nu54_v2_link *link)
 {
     memset(link->body, 0, sizeof(link->body));
@@ -256,7 +261,7 @@ static nu54_v2_result journal_record(nu54_v2_link *link, const nu54_v2_request *
     available->retain_until = request->expires > UINT64_MAX - MAX_TTL ? UINT64_MAX : request->expires + MAX_TTL;
     /* The time command may end any time ahead. Its record is kept no longer than the record of any
      * other request can be, so that it cannot hold a place in the journal for ever. */
-    if (request->command == NU54_V2_CLOCK && available->retain_until - now > 2 * MAX_TTL)
+    if ((request->command == NU54_V2_CLOCK || link->late_clock) && available->retain_until - now > 2 * MAX_TTL)
         available->retain_until = now + 2 * MAX_TTL;
     available->profile = link->profile;
     memcpy(available->id, request->id, sizeof(available->id));
@@ -294,7 +299,8 @@ nu54_v2_result nu54_v2_link_receive(nu54_v2_link *link, const uint8_t *frame, si
     memcpy(out->id, link->body + 1, sizeof(out->id));
     out->expires = read_be(link->body + 17, 8);
     /* The time command comes from a peer whose clock is ahead of a board that was without power. */
-    if (out->expires <= now || (out->command != NU54_V2_CLOCK && out->expires - now > MAX_TTL)) return fail(link);
+    if (out->expires <= now ||
+        (out->command != NU54_V2_CLOCK && !link->late_clock && out->expires - now > MAX_TTL)) return fail(link);
     out->payload = link->body + BODY_HEADER;
     out->payload_length = link->size - BODY_HEADER;
     if (!matches_outstanding(link, out)) return fail(link);

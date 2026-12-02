@@ -119,6 +119,10 @@ static int begin(nu54_owner_enrollment *enrollment, const nu54_vault *vault, con
 	memcpy(next.record + 42, target, 32);
 	memcpy(next.record + 106, request->id, 16);
 	put64(next.record + 122, next.expiry);
+	/* The challenge repeats the expiry the phone asked for. The board waits by its own clock, and
+	 * never longer than NU54_OWNER_ENROLLMENT_SECONDS: a board that is behind the phone would
+	 * otherwise stretch the wait by however far it is behind. */
+	if (next.expiry - now > NU54_OWNER_ENROLLMENT_SECONDS) next.expiry = now + NU54_OWNER_ENROLLMENT_SECONDS;
 	memcpy(next.epoch, link->epoch, sizeof(next.epoch));
 	memcpy(next.peer, peer, sizeof(next.peer));
 	*enrollment = next;
