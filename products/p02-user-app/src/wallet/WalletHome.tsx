@@ -1910,7 +1910,10 @@ export function WalletHome({rental, orders, permission, honorExistingRental, onP
           {label: t('보드 연결·상태 확인'), detail: t('가까이 있는 내 보드를 찾아 상태를 읽습니다'), run: () => setScreen('owner')},
           ...(isPersonal ? [
             {label: t('받기'), detail: t('보드 계정의 주소와 QR을 봅니다'), run: () => openLife('deposit')},
+            {label: t('USDC → KRWC 충전'), detail: t('Sepolia USDC를 보드 KRWC로 수수료 없이 환전합니다'), run: () => openLife('charge-swap')},
+            {label: t('하드웨어 4-SW/4-LED 미러'), detail: t('보드의 4개 버튼·LED 패턴과 PIN 잠금 상태를 실시간 확인합니다'), run: () => openLife('hw-mirror')},
             {label: t('체인과 계정'), detail: t('보드가 만든 체인별 계정을 열고 주소를 확인합니다'), run: () => openLife('accounts')},
+            {label: t('출국 전액 반납·역환전'), detail: t('남은 KRWC를 원래 Sepolia USDC로 역환전하고 대여 기기를 초기화합니다'), run: () => openLife('trip-return')},
             {label: t('반납'), detail: t('남은 돈을 원래 지갑으로 보내고 초기화합니다'), run: () => openLife('return')},
             {label: t('공장 초기화'), detail: t('PIN을 잊었을 때의 운영자 초기화도 여기 있습니다'), run: () => openLife('reset')},
             {label: t('PIN 바꾸기'), detail: t('보드에서 지금 PIN과 새 PIN을 입력합니다'), run: () => openLife('pin')},

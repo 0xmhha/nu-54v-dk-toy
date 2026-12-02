@@ -27,6 +27,11 @@ import {boardTurn} from './boardTurn.ts';
 import {normalizeEvmAddress, readEvmReceiveBalance} from './evmTransfer.ts';
 import type {OwnerSession} from './ownerSession.ts';
 import {pinIsLocked, type SpendingStatus} from './ownerWire.ts';
+import {BoardHardwareMirror} from './BoardHardwareMirror.tsx';
+import {ChargeSwapScreen} from './ChargeSwapScreen.tsx';
+import {ExchangeClient} from './exchangeClient.ts';
+import {DEVICE_MODE, MODE_SUBOP, type HwTelemetrySnapshot} from './hwV2Wire.ts';
+import {TripEndReturnScreen} from './TripEndReturnScreen.tsx';
 import {SendPage} from './SendPage.tsx';
 import {AccountsPage} from './BoardAccounts.tsx';
 import {testedBoard, withoutBoardAccount, type WalletStorage} from './profile.ts';
@@ -39,7 +44,19 @@ import {readToken, sameStore, shownUnits, storeOf, storeToken, tokensOf, unknown
 // Setting up, filling, returning and resetting a spending board. WalletHome owns the board link,
 // the protected profile and the busy state; these pages only run one step at a time over them.
 
-export type BoardLifeScreen = 'setup' | 'return-address' | 'deposit' | 'send' | 'return' | 'reset' | 'operator-reset' | 'pin' | 'accounts';
+export type BoardLifeScreen =
+  | 'setup'
+  | 'return-address'
+  | 'deposit'
+  | 'send'
+  | 'return'
+  | 'reset'
+  | 'operator-reset'
+  | 'pin'
+  | 'accounts'
+  | 'hw-mirror'
+  | 'charge-swap'
+  | 'trip-return';
 export type BoardLifeProps = {
   screen: BoardLifeScreen; stored: WalletStorage; native: NativeWallet | null | undefined; hasEnrollment: boolean; registered?: boolean; spending?: SpendingStatus;
   found: {address: string; name: string}[]; busy: boolean;
@@ -851,8 +868,93 @@ function PinPage(props: BoardLifeProps) {
 
 const remainingTime = (seconds: number) => seconds >= 60 ? `${Math.floor(seconds / 60)}분 ${seconds % 60}초` : `${seconds}초`;
 
+function HwMirrorPage(props: BoardLifeProps) {
+  const [telemetry, setTelemetry] = useState<HwTelemetrySnapshot>();
+  const readTelemetry = (handle: string) =>
+    props.work(async () => {
+      const snap = await props.withBoard(handle, session => session.hardwareTelemetry());
+      setTelemetry(snap);
+      props.say('보드의 실시간 4-SW/4-LED 텔레메트리를 불러왔습니다.');
+    }, boardFailure);
+  return <>
+    <BoardHardwareMirror telemetry={telemetry} spending={props.spending} busy={props.busy} />
+    <Chooser props={props} label="보드 텔레메트리 읽기" run={readTelemetry} />
+  </>;
+}
+
+function ChargeSwapLifePage(props: BoardLifeProps) {
+  const board = testedBoard(props.stored);
+  const client = useMemo(() => new ExchangeClient('https://exchange.nu54.local'), []);
+  if (!board) return <Notice body="먼저 서명 시험을 마친 뒤 USDC → KRWC 충전을 시작하세요." />;
+  return (
+    <ChargeSwapScreen
+      boardAddress={board.account}
+      defaultPayerAddress={board.returnAddress ?? ''}
+      client={client}
+      signForwardAuthorization={async () => {
+        throw new Error('Sepolia 지갑 EIP-3009 서명 연동을 확인하세요.');
+      }}
+    />
+  );
+}
+
+function TripReturnLifePage(props: BoardLifeProps) {
+  const board = testedBoard(props.stored);
+  const {balance} = useBalance(props);
+  const {block} = useResetBlock(props);
+  const client = useMemo(() => new ExchangeClient('https://exchange.nu54.local'), []);
+  if (!board) return <Notice body="먼저 서명 시험을 마치세요." />;
+  if (!board.returnAddress) {
+    return (
+      <Notice title="반납받을 주소가 필요합니다" body="출국 역환전을 진행하려면 먼저 원래 Sepolia 지갑 주소를 등록하세요.">
+        <KitButton label="반납받을 주소 등록" run={() => props.go('return-address')} variant="secondary" />
+      </Notice>
+    );
+  }
+  const handle = props.found[0]?.address;
+  return (
+    <TripEndReturnScreen
+      boardAddress={board.account}
+      returnBeneficiaryAddress={board.returnAddress}
+      remainingWonHundredths={balance?.units ?? 0n}
+      openOrderCount={block?.orders ?? 0}
+      deviceMode={props.spending?.deviceMode ?? DEVICE_MODE.PERSONAL}
+      pinWait={props.spending?.pinWait ?? 0}
+      client={client}
+      onOpenOrders={props.orders}
+      signReturnV2={async req => {
+        if (!handle) throw new Error('BOARD_NOT_FOUND');
+        const sig = await props.withBoard(handle, session =>
+          session.signReturnV2(BigInt(board.generation), board.account, req, () =>
+            props.wait({flow: 'return', step: 'approve', note: locked(props) ? lockedReturnNote : pinNote}),
+          ),
+        );
+        return {
+          validAfter: Number(req.validAfter),
+          validBefore: Number(req.validBefore),
+          authNonce: bytesToHex(req.nonce, true),
+          authSig: bytesToHex(sig, true),
+        };
+      }}
+      performRentalWipe={
+        (props.spending?.deviceMode ?? DEVICE_MODE.PERSONAL) === DEVICE_MODE.RENTAL
+          ? async () => {
+              if (!handle) throw new Error('BOARD_NOT_FOUND');
+              return props.withBoard(handle, session =>
+                session.modeLifecycle(MODE_SUBOP.ZEROIZE_FACTORY_RESET, undefined, () =>
+                  props.wait({flow: 'reset', step: 'approve', note: pinNote}),
+                ),
+              );
+            }
+          : undefined
+      }
+    />
+  );
+}
+
 export const boardLifeTitles: Record<BoardLifeScreen, string> = {
   setup: '보드 설정', 'return-address': '반납받을 주소', deposit: '받기', send: '보내기', return: '반납', reset: '공장 초기화', 'operator-reset': '운영자 초기화', pin: 'PIN 바꾸기', accounts: '체인과 계정',
+  'hw-mirror': '하드웨어 4-SW/4-LED 미러', 'charge-swap': 'USDC → KRWC 충전', 'trip-return': '출국 전액 반납·역환전',
 };
 
 /** Read when these pages open, and again on request. `undefined` while it is read, without one, or when it cannot be read. */
@@ -890,7 +992,11 @@ export function BoardLife(given: BoardLifeProps) {
   // Every session of these pages takes its turn with the open-order question (boardTurn.ts).
   const withBoard: BoardLifeProps['withBoard'] = (handle, run) => boardTurn(() => claimBoardSessions(sessions, () => given.withBoard(handle, run)));
   const props = {...given, ...useStore(given.store), withBoard, sessions};
-  const Page = {setup: SetupPage, 'return-address': ReturnAddressPage, deposit: DepositPage, send: SendPage, return: ReturnPage, reset: ResetPage, 'operator-reset': OperatorResetPage, pin: PinPage, accounts: AccountsPage}[props.screen];
+  const Page = {
+    setup: SetupPage, 'return-address': ReturnAddressPage, deposit: DepositPage, send: SendPage, return: ReturnPage,
+    reset: ResetPage, 'operator-reset': OperatorResetPage, pin: PinPage, accounts: AccountsPage,
+    'hw-mirror': HwMirrorPage, 'charge-swap': ChargeSwapLifePage, 'trip-return': TripReturnLifePage,
+  }[props.screen];
   return <View style={styles.page} testID={'board-life-' + props.screen}>
     <BoardClockNotice key={props.screen} place="wallet" host={'board-' + props.screen} />
     <Page {...props} />

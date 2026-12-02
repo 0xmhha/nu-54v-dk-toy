@@ -16,6 +16,7 @@ type Erasure = {request: string; state: string; localDeviceAck: boolean; localDe
 const labels: Record<Purpose, string> = {
   location: '위치 기록 공유', voice: '음성 공유', transcription: '전사·요약',
   recommendation: '여행 추천과 일정', review: '후기 공개', challenge: '방문 챌린지',
+  profile: '맞춤 여행 프로필', concierge: 'AI 실시간 상담', memories: '여행 동선·기억',
 };
 const recordDate = (timestamp: string) => new Intl.DateTimeFormat('ko-KR', {
   month: 'long', day: 'numeric', hour: 'numeric', minute: 'numeric',

@@ -4,6 +4,7 @@ import {keccak_256} from '@noble/hashes/sha3';
 import {sha256} from '@noble/hashes/sha256';
 import {accountProofDigestOn, bigToBytes, bytesToHex, concat, equalBytes, hexToBytes, recoverSigner, utf8Encode} from '@nu54/protocol';
 import {doubleSha256, hash160, segwitAddress} from './chainAccounts.ts';
+import {SPEND_CAPS} from './hwV2Wire.ts';
 import type {SeedChainCode, SeedChainInfo, SeedEntry} from './ownerWire.ts';
 
 // The app's own table of the board's seed chains (firmware core/src/nu54_spend_accounts.c). What the board reports
@@ -23,11 +24,30 @@ export const seedAccountsPerChain = 8;
 
 /**
  * The accounts the board signs from, by chain: the number of indices from 0. Only these are offered for deposits
- * (owner decision 2026-12-01). Today the board signs orders and returns with StableNet account 0 alone
- * (spending-wallet.md); widen this table when the firmware signs for more.
+ * (owner decision 2026-12-01). Legacy boards (capabilities undefined) sign orders and returns with StableNet account 0
+ * alone; V2 boards advertise multi-account / multi-chain return capabilities via 0x7f byte[71].
  */
 const signedFrom: Record<SeedChainCode, number> = {1: 1, 2: 0, 3: 0};
-export const boardSignsFrom = (code: SeedChainCode, index: number) => index < signedFrom[code];
+export function boardSignsFrom(code: SeedChainCode, index: number, capabilities?: number): boolean {
+  if (!Number.isInteger(index) || index < 0 || index >= seedAccountsPerChain) return false;
+  if (capabilities === undefined) return index < signedFrom[code];
+  if (code === 1) return (capabilities & SPEND_CAPS.RETURN_V2) !== 0 ? true : index < 1;
+  if (code === 2) return (capabilities & (SPEND_CAPS.RETURN_V2 | SPEND_CAPS.RETURN_EVM)) !== 0;
+  if (code === 3) return (capabilities & SPEND_CAPS.RETURN_BTC) !== 0;
+  return false;
+}
+export function boardReturnCapabilities(capabilities = 0) {
+  return {
+    send: (capabilities & SPEND_CAPS.SEND) !== 0,
+    returnV2: (capabilities & SPEND_CAPS.RETURN_V2) !== 0,
+    returnEvm: (capabilities & SPEND_CAPS.RETURN_EVM) !== 0,
+    returnBtc: (capabilities & SPEND_CAPS.RETURN_BTC) !== 0,
+    hwTelemetry: (capabilities & SPEND_CAPS.HW_TELEMETRY) !== 0,
+    modeLifecycle: (capabilities & SPEND_CAPS.MODE_LIFECYCLE) !== 0,
+    btcReturnSet: (capabilities & SPEND_CAPS.BTC_RETURN_SET) !== 0,
+    extendedV2: (capabilities & SPEND_CAPS.EXTENDED_75) !== 0,
+  };
+}
 export const isSeedChain = (code: number): code is SeedChainCode => code === 1 || code === 2 || code === 3;
 const hardened = 0x80000000;
 

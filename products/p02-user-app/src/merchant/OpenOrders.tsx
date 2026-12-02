@@ -191,6 +191,11 @@ export function OrderDetail({order, amount, money, token, fresh, mine = true, fo
         <Text style={styles.noticeText}>{`'${answers[given].label}' 답을 보냈지만 결과를 아직 받지 못했습니다. 같은 답만 다시 보낼 수 있습니다.`}</Text>
         <KitButton label="같은 답 다시 보내기" run={() => actions.answer(given)} disabled={busy || !fresh} variant="secondary" />
       </View>)}
+    {order.stage === 'delivered' && offered.includes('receipt') && (
+      <View style={styles.instantReleaseBanner} testID="order-detail-delivered-release">
+        <Text style={styles.instantReleaseText}>매장이 전달을 완료했습니다. 아래 &quot;받았어요&quot;를 눌러 수령 확인 시 에스크로 대금이 즉시 정산됩니다.</Text>
+      </View>
+    )}
     {asking && offered.includes(asking) ? <View style={styles.notice}>
       <Text style={styles.noticeText}>{answers[asking].warn}</Text>
       <KitButton label={answers[asking].confirm!} run={() => actions.answer(asking)} disabled={busy} />
@@ -254,6 +259,8 @@ const styles = StyleSheet.create({
   stepText: {fontFamily: font, fontSize: 12, color: color.mute}, stepNow: {color: color.ink, fontWeight: '700'},
   notice: {gap: 10, borderRadius: radius.m, padding: 14, backgroundColor: color.amberBg},
   noticeText: {fontFamily: font, fontSize: 15, lineHeight: 22, color: '#5a3b05'},
+  instantReleaseBanner: {borderRadius: radius.m, padding: 12, backgroundColor: color.mintSoft, borderWidth: 1, borderColor: color.green},
+  instantReleaseText: {fontFamily: font, fontSize: 14, fontWeight: '700', lineHeight: 20, color: color.deep},
 });
 
 /** What was bought, line by line: the price, and the supply value and tax inside it when the store said them. */

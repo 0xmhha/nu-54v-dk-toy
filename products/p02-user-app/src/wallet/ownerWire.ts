@@ -1,6 +1,7 @@
 import {p256} from '@noble/curves/p256';
 import {sha256} from '@noble/hashes/sha256';
 import {accountProofDigest, bigToBytes, bytesToBig, bytesToHex, concat, equalBytes, hexToBytes, recoverSigner, toBase64} from '@nu54/protocol';
+import {decodeSpendingStatusV2, HW_V2_OPCODES, SPEND_CAPS, type DeviceMode} from './hwV2Wire.ts';
 
 export const OWNER_GATT = {
   service: '41ba05a0-e0dd-4fd7-901c-4c25d5010000',
@@ -198,6 +199,17 @@ export type SpendingStatus = {
   leftToday: bigint;
   /** The firmware signs transfers to an address the owner chose. */
   sends: boolean;
+  /** Present only on V2 extended 75-byte 0x7f replies (bit 7 = 0x80 set). */
+  capabilities?: number;
+  deviceMode?: DeviceMode;
+  pinFailCount?: number;
+  btcReturnScriptLen?: number;
+  returnV2?: boolean;
+  returnEvm?: boolean;
+  returnBtc?: boolean;
+  hwTelemetry?: boolean;
+  modeLifecycle?: boolean;
+  btcReturnSet?: boolean;
 };
 export const spendingStatusOperation = 0x7f;
 export const accountProofOperation = 0x79;
@@ -206,6 +218,13 @@ export const setReturnOperation = 0x7a, returnOperation = 0x7b, resetOperation =
 export const sendOperation = 0x80;
 /** op: SW1, the old PIN, then the new PIN twice on the board. The board refuses a weak new PIN (0000, 1234, 9876). */
 export const pinChangeOperation = 0x8a;
+/** V2 non-colliding opcodes (Design v3 Section 3.1; 0x86 and 0x8a remain reserved for document & PIN change). */
+export const returnV2Operation = HW_V2_OPCODES.RETURN_V2;
+export const returnEvmOperation = HW_V2_OPCODES.RETURN_EVM;
+export const returnBtcOperation = HW_V2_OPCODES.RETURN_BTC;
+export const setBtcReturnOperation = HW_V2_OPCODES.SET_BTC_RETURN;
+export const hwTelemetryOperation = HW_V2_OPCODES.HW_TELEMETRY;
+export const modeLifecycleOperation = HW_V2_OPCODES.MODE_LIFECYCLE;
 /**
  * `pinWait` of a board whose PIN is locked for good after ten wrong PINs (firmware DEVICE_PIN_LOCKED), and of one
  * that has since signed the return (DEVICE_PIN_LOCKED_RETURNED). A locked board takes no PIN: it only sends what it
@@ -215,7 +234,31 @@ export const pinLocked = 0x7fffffff, pinLockedReturned = 0x7ffffffe;
 export const pinIsLocked = (wait: number) => wait >= pinLockedReturned;
 
 export function readSpendingStatus(payload: Uint8Array): SpendingStatus {
-  // One more byte of capabilities, when the firmware has any: 1 is sending.
+  // Legacy 71B and 72B (payload[71] === 1) preserve exact shape & strict validation; V2 extended 75B carries bitmask + mode.
+  if (payload.length === 75) {
+    const v2 = decodeSpendingStatusV2(payload);
+    const caps = v2.capabilities;
+    return {
+      account: v2.primaryAccount,
+      ...(v2.evmReturnSet ? {returnAddress: v2.evmReturnAddress} : {}),
+      perPayment: v2.perPayment,
+      daily: v2.daily,
+      pinWait: v2.pinWait,
+      orderOpen: v2.orderOpen,
+      leftToday: v2.leftToday,
+      sends: (caps & SPEND_CAPS.SEND) !== 0,
+      capabilities: caps,
+      deviceMode: v2.deviceMode,
+      pinFailCount: v2.pinFailCount,
+      btcReturnScriptLen: v2.btcReturnScriptLen,
+      returnV2: (caps & SPEND_CAPS.RETURN_V2) !== 0,
+      returnEvm: (caps & SPEND_CAPS.RETURN_EVM) !== 0,
+      returnBtc: (caps & SPEND_CAPS.RETURN_BTC) !== 0,
+      hwTelemetry: (caps & SPEND_CAPS.HW_TELEMETRY) !== 0,
+      modeLifecycle: (caps & SPEND_CAPS.MODE_LIFECYCLE) !== 0,
+      btcReturnSet: (caps & SPEND_CAPS.BTC_RETURN_SET) !== 0,
+    };
+  }
   if ((payload.length !== 71 && payload.length !== 72) || (payload.length === 72 && payload[71] !== 1) || payload[0] !== spendingStatusOperation || payload[1] > 1 || payload[62] > 1 ||
       !payload.subarray(2, 22).some(Boolean) || payload.subarray(22, 42).some(Boolean) !== (payload[1] === 1))
     throw new Error('SPENDING_STATUS');

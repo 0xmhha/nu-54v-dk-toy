@@ -1,18 +1,45 @@
 import {useMemo, useRef, useState} from 'react';
 import {Image, PanResponder, Pressable, StyleSheet, Text, View} from 'react-native';
-import {geographicPoint, type MapInfo, type Place} from './catalog.ts';
+import {actionBranch, geographicPoint, type MapInfo, type Place} from './catalog.ts';
+import {formatDistanceKm, haversineKm} from './travelV3Client.ts';
 
 const tileSize = 256;
 const wrap = (x: number, width: number) => ((x % width) + width) % width;
 
-export function TravelMap({origin, info, places, select, fallback, disabled}: {
+export type MapAnchor = {
+  latitude: number;
+  longitude: number;
+  label?: string;
+};
+
+export function TravelMap({origin, info, places, select, fallback, disabled, anchor, taxFreeBranches}: {
   origin: string; info: MapInfo; places: Place[]; select: (place: Place) => void;
   fallback: () => void; disabled: boolean;
+  anchor?: MapAnchor;
+  taxFreeBranches?: ReadonlySet<string>;
 }) {
   const markers = places.flatMap(place => {
     const point = geographicPoint(place);
     return point ? [{place, ...point}] : [];
   });
+  const nearby = useMemo(() => {
+    if (!anchor) return [];
+    return markers
+      .flatMap(m => {
+        if (typeof m.place.latitude !== 'number' || typeof m.place.longitude !== 'number') return [];
+        const distanceKm = haversineKm(anchor.latitude, anchor.longitude, m.place.latitude, m.place.longitude);
+        const bookingBranch = actionBranch(m.place, 'booking');
+        const pickupBranch = actionBranch(m.place, 'pickup');
+        const taxFree = Boolean(
+          taxFreeBranches &&
+            ((bookingBranch && taxFreeBranches.has(bookingBranch)) ||
+              (pickupBranch && taxFreeBranches.has(pickupBranch))),
+        );
+        return [{place: m.place, distanceKm, krwcReady: Boolean(bookingBranch || pickupBranch), taxFree}];
+      })
+      .sort((a, b) => a.distanceKm - b.distanceKm)
+      .slice(0, 3);
+  }, [anchor, markers, taxFreeBranches]);
   const first = markers[0];
   const [center, setCenter] = useState<{x: number; y: number}>(first ?? {x: 0.5, y: 0.5});
   const [zoom, setZoom] = useState(Math.min(info.maxZoom, Math.max(info.minZoom, 12)));
@@ -69,6 +96,32 @@ export function TravelMap({origin, info, places, select, fallback, disabled}: {
       <Pressable style={styles.control} accessibilityRole="button" accessibilityLabel="지도 확대" disabled={zoom === info.maxZoom} onPress={() => setZoom(zoom + 1)}><Text>+</Text></Pressable>
       <Pressable style={styles.control} accessibilityRole="button" onPress={() => setCenter(first)}><Text>검색 위치로</Text></Pressable>
     </View>
+    {nearby.length > 0 && (
+      <View style={styles.nearbyBox} testID="travel-map-nearby">
+        <Text style={styles.nearbyHeading}>
+          {anchor?.label ? `${anchor.label} 기준 가까운 관광지` : '기준 위치에서 가까운 관광지'}
+        </Text>
+        {nearby.map(item => (
+          <Pressable
+            key={item.place.id}
+            accessibilityRole="button"
+            accessibilityLabel={`${item.place.name} ${formatDistanceKm(item.distanceKm)}`}
+            disabled={disabled}
+            onPress={() => select(item.place)}
+            style={styles.nearbyRow}
+          >
+            <Text style={styles.nearbyName}>{item.place.name}</Text>
+            <Text style={styles.nearbyMeta}>
+              {[
+                formatDistanceKm(item.distanceKm),
+                item.krwcReady ? 'KRWC 선결제' : '',
+                item.taxFree ? '즉시 Tax-Free' : '',
+              ].filter(Boolean).join(' · ')}
+            </Text>
+          </Pressable>
+        ))}
+      </View>
+    )}
     <Text>{info.attribution}</Text>
   </View>;
 }
@@ -80,4 +133,9 @@ const styles = StyleSheet.create({
   scale: {position: 'absolute', right: 10, bottom: 8, width: 64, borderBottomWidth: 2, alignItems: 'center', backgroundColor: '#fffdf8'},
   row: {flexDirection: 'row', gap: 8},
   control: {backgroundColor: '#e5ede9', padding: 12, marginVertical: 5, borderRadius: 5},
+  nearbyBox: {backgroundColor: '#f1f6f3', borderRadius: 8, padding: 10, marginVertical: 6, gap: 6, borderWidth: 1, borderColor: '#cfe0d6'},
+  nearbyHeading: {fontSize: 13, fontWeight: '700', color: '#174b38'},
+  nearbyRow: {flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', paddingVertical: 6, borderTopWidth: 1, borderTopColor: '#dce6df'},
+  nearbyName: {fontSize: 14, fontWeight: '700', color: '#182d25', flexShrink: 1},
+  nearbyMeta: {fontSize: 12, fontWeight: '600', color: '#4f655a'},
 });

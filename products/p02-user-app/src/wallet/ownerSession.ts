@@ -28,6 +28,12 @@ import {checkLoginSignature,readIssuedLogin} from './dapp/loginWire.ts';
 import type {DappScope} from './dapp/gate.ts';
 import {readRunningFirmware,runningFirmwareRequest,type RunningFirmware} from './firmwareStatusWire.ts';
 import {firmwarePowerRequest,readFirmwareInputPower,type FirmwareInputPower} from './firmwarePowerWire.ts';
+import {
+  decodeModeAttestation, decodeReturnBtcReply, decodeReturnEvmReply, decodeReturnV2Reply, decodeSetBtcReturnReply, decodeTelemetryFrame,
+  encodeModeLifecycleRequest, encodeReturnBtcRequest, encodeReturnEvmRequest, encodeReturnV2Request, encodeSetBtcReturnRequest, encodeTelemetryRequest,
+  MODE_SUBOP, TELEMETRY_SUBOP,
+  type HwTelemetrySnapshot, type ModeAttestation, type ModeSubOp, type ReturnEvmRequest, type ReturnV2Request, type TelemetrySubOp,
+} from './hwV2Wire.ts';
 
 /** `leaf`: the board's certificate (DER, base64), which the native side reports only in a session it did not pin. */
 type TLSNotice = {out: string; clear: string; epoch: string; peer: string; leaf?: string; closed?: boolean};
@@ -812,6 +818,64 @@ export class OwnerSession {
     if(reply.length!==86||bytesToHex(reply.subarray(1,21),true)!==transfer.to||
         signerOf(digest,reply.subarray(21))!==transfer.payer) throw new Error('RETURN_SIGNATURE');
     return bytesToHex(reply.subarray(21),false);
+  }
+
+  /** V2 multi-account uint256 EIP-3009 return (0x87) to registered return address or authorized WonReturnVault. */
+  async signReturnV2(generation: bigint, account: string, req: ReturnV2Request, onBoard: () => void): Promise<Uint8Array> {
+    const board = await this.readyForAction(generation, account, true);
+    if (board.orderOpen) throw new Error('BOARD_ORDER_OPEN');
+    const ttl = Math.min(returnTtl, Math.max(1, Number(req.validBefore - time())));
+    const reply = await this.spendingAction(encodeReturnV2Request(req), onBoard, ttl);
+    const decoded = decodeReturnV2Reply(reply);
+    if (decoded.status !== 0) throw new Error('RETURN_V2_REJECTED');
+    return decoded.signature;
+  }
+
+  /** V2 Sepolia / EVM EIP-1559 return transaction signing (0x88). */
+  async signReturnEvm(generation: bigint, account: string, req: ReturnEvmRequest, onBoard: () => void): Promise<Uint8Array> {
+    const board = await this.readyForAction(generation, account, true);
+    if (board.orderOpen) throw new Error('BOARD_ORDER_OPEN');
+    const reply = await this.spendingAction(encodeReturnEvmRequest(req), onBoard);
+    return decodeReturnEvmReply(reply);
+  }
+
+  /** Queries the registered Bitcoin P2WPKH/P2TR return script (0x8b action=0). */
+  async queryBtcReturnScript(generation: bigint): Promise<{isSet: boolean; script: Uint8Array}> {
+    await this.seedOwner(generation);
+    const {reply} = await this.invoke(encodeSetBtcReturnRequest(0), ownerTtl, 8);
+    return decodeSetBtcReturnReply(reply.payload);
+  }
+
+  /** Registers the Bitcoin P2WPKH/P2TR return script on SW1 + PIN (0x8b action=1). */
+  async setBtcReturnScript(generation: bigint, account: string, script: Uint8Array, onBoard: () => void): Promise<{isSet: boolean; script: Uint8Array}> {
+    await this.readyForAction(generation, account);
+    const reply = await this.spendingAction(encodeSetBtcReturnRequest(1, script), onBoard);
+    return decodeSetBtcReturnReply(reply);
+  }
+
+  /** Signs a Bitcoin Testnet/Signet PSBT return sweep to the registered 0x8b return script (0x89). */
+  async signReturnBtc(generation: bigint, account: string, accountIndex: number, psbt: Uint8Array, onBoard: () => void): Promise<Uint8Array> {
+    const board = await this.readyForAction(generation, account, true);
+    if (board.orderOpen) throw new Error('BOARD_ORDER_OPEN');
+    const reply = await this.spendingAction(encodeReturnBtcRequest(accountIndex, psbt), onBoard);
+    return decodeReturnBtcReply(reply);
+  }
+
+  /** Reads or subscribes to live 24-byte 4-SW/4-LED hardware telemetry frames (0x8c). */
+  async hardwareTelemetry(subOp: TelemetrySubOp = TELEMETRY_SUBOP.SNAPSHOT): Promise<HwTelemetrySnapshot> {
+    const {reply} = await this.invoke(encodeTelemetryRequest(subOp), ownerTtl, 8);
+    return decodeTelemetryFrame(reply.payload);
+  }
+
+  /** Requests a signed 128-byte mode attestation or executes mode lifecycle transition (0x8d). */
+  async modeLifecycle(subOp: ModeSubOp, payload?: Uint8Array, onBoard?: () => void): Promise<ModeAttestation> {
+    const wire = encodeModeLifecycleRequest(subOp, payload);
+    if (subOp === MODE_SUBOP.GET_MODE_ATTESTATION) {
+      const {reply} = await this.invoke(wire, ownerTtl, 8);
+      return decodeModeAttestation(reply.payload);
+    }
+    const reply = await this.spendingAction(wire, onBoard ?? (() => {}));
+    return decodeModeAttestation(reply);
   }
 
   /** Erases the wallet key, the PIN, the owner and every record on the board. */
