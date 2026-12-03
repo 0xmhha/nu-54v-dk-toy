@@ -1,0 +1,66 @@
+# ~/.pg_service.conf (export PGSERVICEFILE="$HOME/.pg_service.conf")
+#
+# CRITICAL SUPABASE FREE TIER NOTES:
+# 1. Use Supavisor Session Mode Pooler on port 5432 (IPv4 compatible + supports
+#    advisory locks, SET LOCAL, psql \gset, and pgx prepared statements).
+#    - DO NOT use Direct Connection (db.<ref>.supabase.co:5432): IPv6-only on Free Tier.
+#    - DO NOT use Transaction Pooler (:6543): breaks migrate.py (\gset, pg_advisory_xact_lock) & pgx.
+# 2. On Supavisor Pooler, EVERY username MUST include the `.<PROJECT_REF>` suffix!
+# 3. Replace `<REGION>` (e.g., ap-northeast-2) and `<PROJECT_REF>` (20-char Supabase ref).
+# 4. Passwords live ONLY in ~/.pgpass (chmod 0600) — NEVER embed passwords in DSNs or service files.
+
+[nu54-supabase-migrator]
+host=aws-0-<REGION>.pooler.supabase.com
+port=5432
+dbname=postgres
+user=postgres.<PROJECT_REF>
+sslmode=require
+
+[nu54-supabase-p05]
+host=aws-0-<REGION>.pooler.supabase.com
+port=5432
+dbname=postgres
+user=nu54_p05_app.<PROJECT_REF>
+sslmode=require
+
+[nu54-supabase-p07-ingest]
+host=aws-0-<REGION>.pooler.supabase.com
+port=5432
+dbname=postgres
+user=nu54_p07_ingest_app.<PROJECT_REF>
+sslmode=require
+
+[nu54-supabase-p07-public]
+host=aws-0-<REGION>.pooler.supabase.com
+port=5432
+dbname=postgres
+user=nu54_p07_public_app.<PROJECT_REF>
+sslmode=require
+
+[nu54-supabase-p09]
+host=aws-0-<REGION>.pooler.supabase.com
+port=5432
+dbname=postgres
+user=nu54_p09_app.<PROJECT_REF>
+sslmode=require
+
+[nu54-supabase-p03]
+host=aws-0-<REGION>.pooler.supabase.com
+port=5432
+dbname=postgres
+user=nu54_p03_app.<PROJECT_REF>
+sslmode=require
+
+[nu54-supabase-p08-keeper]
+host=aws-0-<REGION>.pooler.supabase.com
+port=5432
+dbname=postgres
+user=nu54_p08_keeper_app.<PROJECT_REF>
+sslmode=require
+
+[nu54-supabase-p08-inspector]
+host=aws-0-<REGION>.pooler.supabase.com
+port=5432
+dbname=postgres
+user=nu54_p08_inspector_app.<PROJECT_REF>
+sslmode=require

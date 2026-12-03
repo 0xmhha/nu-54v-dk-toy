@@ -1,0 +1,69 @@
+# Render Free-Tier Blueprint Template (Alternative Hosting Option B)
+#
+# IMPORTANT HONEST LIMITATIONS FOR 09:00 AM KST LIVE DEMO:
+# 1. Free-tier Render web services SPIN DOWN after 15 minutes of inactivity and suffer
+#    50+ second cold starts on the first demo request.
+# 2. `opsd --dev` and `recordsd --dev` intentionally REFUSE non-loopback `0.0.0.0:$PORT`
+#    bindings (`errDevModeUnsafeHost`), so external PaaS hosting requires full mTLS
+#    (`serveCommerce` + operator PKCS#12 client cert + full Supabase DB DSNs).
+# 3. `p01-device-simulator` (:8092) runs locally for adb reverse / C-HAL USB parity.
+#
+# THEREFORE: Option A (Mac Host + `deploy/demo/start-demo-stack.sh` + `cloudflared`)
+# is STRONGLY RECOMMENDED for tomorrow's 09:00 AM live demo (0 ms cold start).
+# Use this Render Blueprint only for standalone read-only `p07-indexer` or full mTLS staging.
+
+services:
+  - type: web
+    name: nu54-p07-charge-exchange
+    runtime: go
+    plan: free
+    region: singapore
+    buildCommand: go build -o ./bin/indexer ./products/p07-indexer/cmd/indexer
+    startCommand: ./bin/indexer charge-exchange
+    healthCheckPath: /v2/explorer/exchange
+    envVars:
+      - key: P07_PUBLIC_HTTP_ADDR
+        value: 0.0.0.0:10000
+      - key: P07_CHAINVIEW_DATABASE_URL
+        sync: false # Set in Render Dashboard: postgresql://nu54_p07_ingest_app.<REF>:<PASS>@aws-0-<REGION>.pooler.supabase.com:5432/postgres?sslmode=require&pool_max_conns=3
+      - key: P07_PUBLIC_DATABASE_URL
+        sync: false # Set in Render Dashboard: postgresql://nu54_p07_public_app.<REF>:<PASS>@aws-0-<REGION>.pooler.supabase.com:5432/postgres?sslmode=require&pool_max_conns=2
+      - key: P07_EXCHANGE_8283_RPC
+        value: https://api.test.stablenet.network/
+      - key: P07_EXCHANGE_11155111_RPC
+        value: https://ethereum-sepolia-rpc.publicnode.com
+      - key: P07_EXCHANGE_8283_START_BLOCK
+        value: "26468631"
+      - key: P07_EXCHANGE_11155111_START_BLOCK
+        value: "12251274"
+      - key: P07_WON_POOL_ADDR
+        value: "0xfee0cc1e688f06707810915fc7f946375f5bb0f9"
+      - key: P07_WON_RETURN_VAULT_ADDR
+        value: "0x105d94e2690E5d672Fbff63C2fc11117527885Ba"
+      - key: P07_CHARGE_DEPOSIT_ADDR
+        value: "0x5987011531b99084b1ff099be55fc53833bf704b"
+      - key: P07_WON_REDEEM_ADDR
+        value: "0x8270890C8F2B84785F42a41cCdD695aaC3fb1053"
+      - key: P07_CORS_ORIGIN
+        sync: false # Set to https://YOUR-VERCEL-APP.vercel.app
+
+  # Full mTLS production mode only (--dev refuses 0.0.0.0:$PORT by design)
+  - type: web
+    name: nu54-opsd-mtls
+    runtime: go
+    plan: free
+    region: singapore
+    buildCommand: go build -o ./bin/opsd ./products/p05-operations-backoffice/cmd/opsd
+    startCommand: ./bin/opsd
+    healthCheckPath: /healthz
+    envVars:
+      - key: P05_HTTP_ADDR
+        value: 0.0.0.0:10000
+      - key: P05_COMMERCE_DATABASE_URL
+        sync: false # Supavisor Session Mode :5432 with pool_max_conns=4
+      - key: P05_OPERATOR_ORIGIN
+        sync: false # Must be https://YOUR-VERCEL-APP.vercel.app
+      - key: P05_STABLENET_RPC_URL
+        value: https://api.test.stablenet.network/
+      - key: P05_SEPOLIA_RPC_URL
+        value: https://ethereum-sepolia-rpc.publicnode.com

@@ -1,0 +1,43 @@
+{
+  "$schema": "https://openapi.vercel.sh/vercel.json",
+  "redirects": [
+    {
+      "source": "/",
+      "destination": "/ops/",
+      "permanent": false
+    }
+  ],
+  "rewrites": [
+    {
+      "source": "/ops/assets/:path*",
+      "destination": "/assets/:path*"
+    },
+    {
+      "source": "/ops",
+      "destination": "/index.html"
+    },
+    {
+      "source": "/ops/:path*",
+      "destination": "/index.html"
+    }
+  ],
+  "headers": [
+    {
+      "source": "/(.*)",
+      "headers": [
+        {
+          "key": "X-Content-Type-Options",
+          "value": "nosniff"
+        },
+        {
+          "key": "Referrer-Policy",
+          "value": "no-referrer"
+        },
+        {
+          "key": "X-Frame-Options",
+          "value": "DENY"
+        }
+      ]
+    }
+  ]
+}
