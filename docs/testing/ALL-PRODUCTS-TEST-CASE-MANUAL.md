@@ -35,7 +35,7 @@
 모든 테스트 케이스는 아래 7개 항목을 빠짐없이 포함한다.
 1. **TC-ID & 제목** 및 **대상 범위 (`Product/Scope`)**
 2. **사전 조건 (`Preconditions`)**: 필요한 서비스, 환경변수, 빌드 산출물, 포트 상태
-3. **실행 절차 (`Exact Steps / Commands / UI Clicks`)**: 저장소 루트(`/Users/kevin/work/github/0xmhha/nu-54v-dk-toy`) 기준 복붙 실행 가능한 명령 또는 UI 클릭 경로
+3. **실행 절차 (`Exact Steps / Commands / UI Clicks`)**: 저장소 루트(`<REPO_ROOT>`) 기준 복붙 실행 가능한 명령 또는 UI 클릭 경로
 4. **기대 관측 결과 (`Expected Observable Output`)**: HTTP 상태 코드, JSON/Hex 프레임, 종료 코드(`0`), UI 텍스트/노드
 5. **합격/불합격 판정 기준 (`Pass/Fail Criteria`)**: 수치적·결정론적 임계값 (`test.skip` / 완화 단언 금지)
 6. **보안·장애 네거티브 검증 (`Security / Failure-Mode Check`)**: Fail-Closed, 위변조 서명, 리플레이, 권한 차단, 타임아웃/전원 차단 확인
@@ -46,7 +46,7 @@
 > [!CAUTION]
 > **절대 준수 5대 안전 규칙**:
 > 1. **22:00 KST 이전 물리 보드 플래싱 금지**: 실물 NU-54V-DK 보드 수령·인수 시간(22:00 KST) 전에는 `fw.py flash` / `make flash`를 절대 실행하지 않고 `products/p01-device-simulator`(`127.0.0.1:8092`) 또는 호스트 CTest로만 검증한다. 22:00 이후 플래싱 시에도 J-Link/pyOCD에 **대상 보드 1대만 단독 연결**한다.
-> 2. **ADB 기기 명시적 타겟팅 강제**: 모든 Android 명령은 `adb devices` 출력 확인 후 반드시 `adb -s <SERIAL>`을 명시한다. 에뮬레이터(`emulator-5580`) 테스트 중 실물 기기(`R83X20CJ5WT` 등 비인가 단말)에 `install`, `pm clear`, `reverse`를 실행하지 않는다.
+> 2. **ADB 기기 명시적 타겟팅 강제**: 모든 Android 명령은 `adb devices` 출력 확인 후 반드시 `adb -s <SERIAL>`을 명시한다. 에뮬레이터(`emulator-5580`) 테스트 중 실물 기기(`<PHYSICAL_TABLET_SERIAL>` 등 비인가 단말)에 `install`, `pm clear`, `reverse`를 실행하지 않는다.
 > 3. **비밀 정보 무노출 (`Zero Secrets in Logs/Repo`)**: 실제 개인키(`Private Key`), 24단어 니모닉 시드, DB 비밀번호, HMAC 운영 시크릿, `NU54_SIGNING_KEY` 원문을 터미널 로그·리포트·환경설정 커밋에 출력하거나 저장하지 않는다. PostgreSQL 마이그레이션은 반드시 `PGSERVICE` + `chmod 0600 ~/.pgpass`를 사용한다.
 > 4. **루프백 `--dev` Fail-Closed 불변식**: `opsd --dev` 및 `recordsd --dev`는 `127.0.0.1` / `localhost` 이외 주소(`0.0.0.0` 등) 바인딩과 프로덕션 DB 환경변수 동시 설정을 금지한다. 외부 공개 시에는 반드시 `cloudflared` HTTPS/WSS 터널을 경유한다.
 > 5. **테스트 후 포트·프로세스 클린업**: 각 테스트 묶음 종료 후 `:8081`, `:8090`, `:8091`, `:8092`, `:5173`, `:8283..8286` 점유 프로세스와 임시 에뮬레이터를 정리하여 `lsof -iTCP:8081,8090,8091,8092 -sTCP:LISTEN` 결과가 비어 있음을 확인한다.
@@ -310,7 +310,7 @@
     -destination 'generic/platform=iOS Simulator' CODE_SIGNING_ALLOWED=NO build
   ```
 - **Expected Observable Output**: Android `BUILD SUCCESSFUL`, Xcode `** BUILD SUCCEEDED **`, 에뮬레이터 첫 화면(`시작하기 전에` 약관 동의) 27개 노드 정상 렌더링 및 `fatal/RN-crash = 0`.
-- **Pass/Fail Criteria**: 양 플랫폼 빌드 경고/오류 0건, 크래시 0건, 타 기기(`R83X20CJ5WT` 등) 무접촉.
+- **Pass/Fail Criteria**: 양 플랫폼 빌드 경고/오류 0건, 크래시 0건, 타 기기(`<PHYSICAL_TABLET_SERIAL>` 등) 무접촉.
 - **Security / Failure-Mode Check**: 필수 약관 미체크 상태에서 `시작하기` 진행 버튼 차단 확인; `pm clear` 후 잔존 로컬 디버그 엔드포인트(`localhost:8785` 등) 없음 확인.
 
 ---

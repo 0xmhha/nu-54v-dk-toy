@@ -1,11 +1,27 @@
 .DS_Store
 .ouroboros/
 .playwright-mcp/
+.claude/
+.impeccable/
 __pycache__/
 *.py[cod]
 .env
 .env.*
 !.env.example
+*.env
+!*.env.example
+
+# Local credential files & private keys (public repo protection)
+*.key
+*.p12
+*.jks
+.pgpass
+pgpass
+pg_service.conf
+deploy/demo/cloudflared-config.yml
+deploy/demo/Caddyfile
+flash.bin
+flash*.bin
 
 # Build outputs and dependencies ([N25] workspaces)
 node_modules/
