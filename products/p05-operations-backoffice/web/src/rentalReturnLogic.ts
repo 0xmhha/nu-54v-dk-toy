@@ -133,7 +133,7 @@ export function buildRedeemWipePayload(input: RentalRedeemWipeInput): {
   const generation = Number(input.generation.trim());
   const boardAddr = input.boardAddr.trim();
   const returnEvmAddr = input.returnEvmAddr.trim();
-  const residual = input.residualWonAmount.trim() || "0";
+  const residualRaw = input.residualWonAmount.trim();
 
   if (!uuidV4.test(branchId)) return { error: "지점 참조(UUID v4)를 확인하세요." };
   if (!deviceId || deviceId.length > 120) return { error: "기기 ID를 입력하세요." };
@@ -143,40 +143,51 @@ export function buildRedeemWipePayload(input: RentalRedeemWipeInput): {
   if (returnEvmAddr && (!evmAddr.test(returnEvmAddr) || /^0x0{40}$/i.test(returnEvmAddr))) {
     return { error: "반환 목적지 Sepolia 주소(0x...)를 확인하세요." };
   }
-  if (!nonNegDigits.test(residual)) return { error: "잔여 KRWC 금액은 0 이상의 정수(0.01원 단위)로 입력하세요." };
+  if (residualRaw !== "" && !nonNegDigits.test(residualRaw)) {
+    return { error: "잔여 KRWC 금액은 0 이상의 정수(0.01원 단위)로 입력하세요." };
+  }
 
-  const residualBig = BigInt(residual);
+  const residualBig = residualRaw ? BigInt(residualRaw) : 0n;
   const payload: Record<string, unknown> = {
     assignmentId,
     generation,
     boardAddr: boardAddr.toLowerCase(),
     returnEvmAddr: returnEvmAddr ? returnEvmAddr.toLowerCase() : "",
-    residualWonAmount: residual,
   };
+  if (residualRaw !== "") {
+    payload.residualWonAmount = residualRaw;
+  }
 
-  if (residualBig > 0n) {
-    if (!returnEvmAddr) {
-      return { error: "잔여 KRWC가 있을 때는 반환 목적지 Sepolia 주소를 입력해야 합니다." };
+  const nonce = input.authNonce?.trim() ?? "";
+  const sig = input.eip3009AuthSig?.trim() ?? "";
+  const dep = input.originDepositId?.trim() ?? "";
+  const validAfterRaw = input.validAfter?.trim() ?? "";
+  const validBeforeRaw = input.validBefore?.trim() ?? "";
+  const hasAuthPair = nonce !== "" || sig !== "";
+  const hasAnyReverseField = hasAuthPair || dep !== "" || validAfterRaw !== "" || validBeforeRaw !== "";
+
+  if (residualBig > 0n || hasAnyReverseField) {
+    if (residualBig > 0n || hasAuthPair) {
+      if (!returnEvmAddr) {
+        return { error: "잔여 KRWC가 있을 때는 반환 목적지 Sepolia 주소를 입력해야 합니다." };
+      }
+      if (!hex32.test(nonce) || !hexSig65.test(sig)) {
+        return { error: "잔여 KRWC 역환전에는 0x87 EIP-3009 authNonce(32B)와 서명(65B)이 필요합니다." };
+      }
+      payload.authNonce = nonce.toLowerCase();
+      payload.eip3009AuthSig = sig.toLowerCase();
     }
-    const nonce = input.authNonce?.trim() ?? "";
-    const sig = input.eip3009AuthSig?.trim() ?? "";
-    if (!hex32.test(nonce) || !hexSig65.test(sig)) {
-      return { error: "잔여 KRWC 역환전에는 0x87 EIP-3009 authNonce(32B)와 서명(65B)이 필요합니다." };
-    }
-    payload.authNonce = nonce.toLowerCase();
-    payload.eip3009AuthSig = sig.toLowerCase();
-    const dep = input.originDepositId?.trim();
     if (dep) {
       if (!hex32.test(dep)) return { error: "원본 예치 ID(originDepositId)는 32바이트 0x hex여야 합니다." };
       payload.originDepositId = dep.toLowerCase();
     }
-    if (input.validAfter?.trim()) {
-      const va = Number(input.validAfter.trim());
+    if (validAfterRaw) {
+      const va = Number(validAfterRaw);
       if (!Number.isSafeInteger(va) || va < 0) return { error: "validAfter는 0 이상의 유닉스 초여야 합니다." };
       payload.validAfter = va;
     }
-    if (input.validBefore?.trim()) {
-      const vb = Number(input.validBefore.trim());
+    if (validBeforeRaw) {
+      const vb = Number(validBeforeRaw);
       if (!Number.isSafeInteger(vb) || vb <= 0) return { error: "validBefore는 양의 유닉스 초여야 합니다." };
       payload.validBefore = vb;
     }

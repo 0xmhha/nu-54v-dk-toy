@@ -41,6 +41,7 @@ import {
   modeAttestationPreimage,
   type HwTelemetrySnapshot,
   type ModeAttestation,
+  type ReturnV2Request,
 } from '../src/wallet/hwV2Wire';
 import {
   SimV2BridgeClient,
@@ -592,6 +593,199 @@ describe('Hardware Wallet V2 Wire, Simulator Bridge & BoardLife V3 Screens (P02)
     } finally {
       global.fetch = originalFetch;
       await Renderer.act(async () => { rentalTree?.unmount(); });
+    }
+  });
+
+  test('TripReturnLifePage scales 18-dec KRWC, 2-dec TestKRW3009, 6-dec won without double-scaling, blocks non-won tokens, and handles dust balances', async () => {
+    const runReverseReturnFlow = async (params: {
+      token: {name: string; symbol: string; label: string; decimals: number; boardDecimals?: number};
+      balanceUnits: bigint;
+      balanceText: string;
+      expectedDisplay: string;
+      expectedQuoteWonAmount: string;
+      expectedSignedAssetAmount: bigint;
+    }) => {
+      const quoteRequests: {board: string; beneficiary: string; wonAmount: string}[] = [];
+      const signedRequests: ReturnV2Request[] = [];
+      const mockClient = {
+        quoteReverse: jest.fn(async (req: {board: string; beneficiary: string; wonAmount: string}) => {
+          quoteRequests.push(req);
+          return {
+            redeemId: '0x' + 'bb'.repeat(32),
+            quote: {
+              originDepositId: DEPOSIT_ID,
+              board: req.board,
+              beneficiary: req.beneficiary,
+              wonAmount: req.wonAmount,
+              usdcAmount: '10000000',
+              rate: '140000',
+              quoteExpiry: now + 600,
+              salt: '0x' + 'dd'.repeat(32),
+            },
+            quoterSig: '0x' + 'ee'.repeat(65),
+            returnVaultAddr: '0x' + '33'.repeat(20),
+            krwcAddr: mockPolicy.asset,
+            chargeDepositAddr: '0x' + '77'.repeat(20),
+            wonRedeemAddr: '0x' + '88'.repeat(20),
+            rate: '140000',
+            expiresAt: now + 600,
+          };
+        }),
+        submitReverse: jest.fn(async () => ({
+          redeemId: '0x' + 'bb'.repeat(32),
+          state: 'won_locked_8283' as const,
+          usdcAmount: '10000000',
+          wonAmount: params.expectedQuoteWonAmount,
+          txHash8283: '0x' + '3c'.repeat(32),
+        })),
+        getStatus: jest.fn(async () => ({
+          state: 'usdc_redeemed_11155111' as const,
+          depositId: DEPOSIT_ID,
+          redeemId: '0x' + 'bb'.repeat(32),
+          usdcAmount: '10000000',
+          wonAmount: params.expectedQuoteWonAmount,
+          rate: '140000',
+        })),
+      } as unknown as ExchangeClient;
+
+      const withBoardMock = jest.fn(async (_handle: string, run: (session: OwnerSession) => Promise<unknown>) => {
+        const fakeSession = {
+          signReturnV2: async (_generation: bigint, _account: string, req: ReturnV2Request) => {
+            signedRequests.push(req);
+            return new Uint8Array(65).fill(0x77);
+          },
+        } as unknown as OwnerSession;
+        return run(fakeSession);
+      });
+
+      let tree!: Renderer.ReactTestRenderer;
+      try {
+        await Renderer.act(async () => {
+          tree = Renderer.create(
+            <BoardLife
+              {...makeBaseBoardLifeProps({
+                screen: 'trip-return',
+                fixture: {balance: {units: params.balanceUnits, latest: params.balanceUnits, text: params.balanceText}, open: 0},
+                store: {branch: 'branch-1', asset: mockPolicy.asset, token: params.token},
+                exchangeClient: mockClient,
+                withBoard: withBoardMock as BoardLifeProps['withBoard'],
+              })}
+            />,
+          );
+        });
+        await flushMicrotasks();
+
+        expect(treeText(tree)).toContain(params.expectedDisplay);
+        await pressControl(tree, '잔액 전액 역환전 견적 받기');
+        await flushMicrotasks();
+        expect(quoteRequests).toHaveLength(1);
+        expect(quoteRequests[0]?.wonAmount).toBe(params.expectedQuoteWonAmount);
+
+        await pressControl(tree, '보드 0x87 반납 서명 및 역환전 실행');
+        await flushMicrotasks();
+        expect(signedRequests).toHaveLength(1);
+        expect(signedRequests[0]?.amount).toBe(params.expectedSignedAssetAmount);
+        expect(signedRequests[0]?.tokenName).toBe(params.token.name);
+      } finally {
+        await Renderer.act(async () => { tree?.unmount(); });
+      }
+    };
+
+    // 1. 18-decimal KRWC (WKRC, decimals: 18, boardDecimals: 2): 10,000 KRW = 10_000n * 10n**18n wei
+    await runReverseReturnFlow({
+      token: {name: 'WKRC', symbol: 'WKRC', label: 'KRWC', decimals: 18, boardDecimals: 2},
+      balanceUnits: 10_000n * 10n ** 18n,
+      balanceText: '10,000원',
+      expectedDisplay: '10,000원',
+      expectedQuoteWonAmount: '1000000',
+      expectedSignedAssetAmount: 10_000n * 10n ** 18n,
+    });
+
+    // 2. 18-decimal KRWC (14,000 KRW = 1_400_000n * 10n**16n wei)
+    await runReverseReturnFlow({
+      token: {name: 'WKRC', symbol: 'WKRC', label: 'KRWC', decimals: 18, boardDecimals: 2},
+      balanceUnits: 1_400_000n * 10n ** 16n,
+      balanceText: '14,000원',
+      expectedDisplay: '14,000원',
+      expectedQuoteWonAmount: '1400000',
+      expectedSignedAssetAmount: 1_400_000n * 10n ** 16n,
+    });
+
+    // 3. 2-decimal TestKRW3009 (decimals: 2, wonUnitScale: 1n): 20,000 KRW = 2_000_000n
+    await runReverseReturnFlow({
+      token: {name: 'TestKRW3009', symbol: 'tKRW', label: 'tKRW', decimals: 2},
+      balanceUnits: 2_000_000n,
+      balanceText: '20,000원',
+      expectedDisplay: '20,000원',
+      expectedQuoteWonAmount: '2000000',
+      expectedSignedAssetAmount: 2_000_000n,
+    });
+
+    // 4. 6-decimal won token (decimals: 6, wonUnitScale: 10_000n): 10,000 KRW = 10_000n * 10n**6n
+    await runReverseReturnFlow({
+      token: {name: 'NU54 KRW 6', symbol: 'tKRW', label: 'KRWC', decimals: 6},
+      balanceUnits: 10_000n * 10n ** 6n,
+      balanceText: '10,000원',
+      expectedDisplay: '10,000원',
+      expectedQuoteWonAmount: '1000000',
+      expectedSignedAssetAmount: 10_000n * 10n ** 6n,
+    });
+
+    // 5. Non-won token (tUSDC) is blocked from reverse-won swap even with non-zero balance
+    const quoteReverseSpy = jest.fn();
+    const nonWonClient = {quoteReverse: quoteReverseSpy} as unknown as ExchangeClient;
+    let nonWonTree!: Renderer.ReactTestRenderer;
+    try {
+      await Renderer.act(async () => {
+        nonWonTree = Renderer.create(
+          <BoardLife
+            {...makeBaseBoardLifeProps({
+              screen: 'trip-return',
+              fixture: {balance: {units: 25_000_000n, latest: 25_000_000n, text: '25.00 TestUSDC'}, open: 0},
+              store: {
+                branch: 'branch-1',
+                asset: mockPolicy.asset,
+                token: {name: 'NU54 Test USDC', symbol: 'tUSDC', label: 'TestUSDC', decimals: 6},
+              },
+              exchangeClient: nonWonClient,
+            })}
+          />,
+        );
+      });
+      await flushMicrotasks();
+      expect(treeText(nonWonTree)).toContain('0원');
+      expect(treeText(nonWonTree)).toContain('KRWC 역환전 미지원 토큰');
+      expect(findControl(nonWonTree, '잔액 전액 역환전 견적 받기')).toBeUndefined();
+      expect(quoteReverseSpy).not.toHaveBeenCalled();
+    } finally {
+      await Renderer.act(async () => { nonWonTree?.unmount(); });
+    }
+
+    // 6. Dust balance (< wonUnitScale on 18-dec KRWC and < 1 won = 0.50 KRWC) handled without underflow or crash
+    for (const dustUnits of [0n, 10n ** 15n, 50n * 10n ** 16n]) {
+      let dustTree!: Renderer.ReactTestRenderer;
+      try {
+        await Renderer.act(async () => {
+          dustTree = Renderer.create(
+            <BoardLife
+              {...makeBaseBoardLifeProps({
+                screen: 'trip-return',
+                fixture: {balance: {units: dustUnits, latest: dustUnits, text: '0원'}, open: 0},
+                store: {
+                  branch: 'branch-1',
+                  asset: mockPolicy.asset,
+                  token: {name: 'WKRC', symbol: 'WKRC', label: 'KRWC', decimals: 18, boardDecimals: 2},
+                },
+                exchangeClient: nonWonClient,
+              })}
+            />,
+          );
+        });
+        await flushMicrotasks();
+        expect(treeText(dustTree)).toContain('0원');
+      } finally {
+        await Renderer.act(async () => { dustTree?.unmount(); });
+      }
     }
   });
 

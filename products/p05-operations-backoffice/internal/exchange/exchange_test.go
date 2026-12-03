@@ -1051,3 +1051,47 @@ func TestReconcilerNonOverlappingGuard(t *testing.T) {
 	close(bs.release)
 	wg.Wait()
 }
+
+func TestDefaultDeploymentConfigAndProductionValidation(t *testing.T) {
+	cfg := DefaultDeploymentConfig()
+
+	wantReturnVault := common.HexToAddress("0x105d94e2690E5d672Fbff63C2fc11117527885Ba")
+	wantWonRedeem := common.HexToAddress("0x8270890C8F2B84785F42a41cCdD695aaC3fb1053")
+	if cfg.ReturnVaultAddr != wantReturnVault {
+		t.Fatalf("ReturnVaultAddr = %s, want %s", cfg.ReturnVaultAddr.Hex(), wantReturnVault.Hex())
+	}
+	if cfg.WonRedeemAddr != wantWonRedeem {
+		t.Fatalf("WonRedeemAddr = %s, want %s", cfg.WonRedeemAddr.Hex(), wantWonRedeem.Hex())
+	}
+	if err := ValidateProductionDeploymentConfig(cfg); err != nil {
+		t.Fatalf("DefaultDeploymentConfig failed ValidateProductionDeploymentConfig: %v", err)
+	}
+
+	placeholderVault := common.HexToAddress("0x0000000000000000000000000000000000008283")
+	placeholderRedeem := common.HexToAddress("0x0000000000000000000000000000000000011155")
+
+	cases := []struct {
+		name   string
+		mutate func(*DeploymentConfig)
+	}{
+		{"zero_charge_deposit", func(c *DeploymentConfig) { c.ChargeDepositAddr = common.Address{} }},
+		{"zero_sepolia_usdc", func(c *DeploymentConfig) { c.SepoliaUSDCAddr = common.Address{} }},
+		{"zero_won_pool", func(c *DeploymentConfig) { c.WonPoolAddr = common.Address{} }},
+		{"zero_won_asset", func(c *DeploymentConfig) { c.WonAssetAddr = common.Address{} }},
+		{"zero_return_vault", func(c *DeploymentConfig) { c.ReturnVaultAddr = common.Address{} }},
+		{"zero_won_redeem", func(c *DeploymentConfig) { c.WonRedeemAddr = common.Address{} }},
+		{"zero_rate_provider", func(c *DeploymentConfig) { c.RateProviderAddr = common.Address{} }},
+		{"placeholder_return_vault", func(c *DeploymentConfig) { c.ReturnVaultAddr = placeholderVault }},
+		{"placeholder_won_redeem", func(c *DeploymentConfig) { c.WonRedeemAddr = placeholderRedeem }},
+		{"placeholder_charge_deposit", func(c *DeploymentConfig) { c.ChargeDepositAddr = placeholderVault }},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			bad := cfg
+			tc.mutate(&bad)
+			if err := ValidateProductionDeploymentConfig(bad); err == nil {
+				t.Fatalf("expected error for %s, got nil", tc.name)
+			}
+		})
+	}
+}

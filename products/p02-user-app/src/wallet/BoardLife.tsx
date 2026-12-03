@@ -3,7 +3,7 @@ import {Image, Platform, StyleSheet, Text, TextInput, View} from 'react-native';
 import {secp256k1} from '@noble/curves/secp256k1';
 import {keccak_256} from '@noble/hashes/sha3';
 import {
-  bigToBytes, boardUnit, bytesToHex, concat, dollarToken, fromBase64, hexToBytes, payerEnrollChallenge, paymentProfile, paymentToken, paysThroughEscrow, stableNetCoin, tokenAmount, utf8Encode, type PayerEnrollment, type PaymentToken,
+  bigToBytes, boardUnit, bytesToHex, concat, dollarToken, fromBase64, hexToBytes, isWon, payerEnrollChallenge, paymentProfile, paymentToken, paysThroughEscrow, stableNetCoin, tokenAmount, utf8Encode, type PayerEnrollment, type PaymentToken,
 } from '@nu54/protocol';
 import Http from '../specs/NativeCommerceHttp.ts';
 import ShopQr from '../specs/NativeShopQr.ts';
@@ -1297,11 +1297,22 @@ function TripReturnLifePage(props: BoardLifeProps) {
     (selectedHandle && props.found.some(item => item.address === selectedHandle) ? selectedHandle : props.found[0]?.address) ??
     undefined;
   const deviceMode = props.spending?.deviceMode ?? DEVICE_MODE.PERSONAL;
-  const wonTokenName = props.store?.token.name ?? 'KRWC';
-  const wonUnitScale = 10n ** BigInt(Math.max(0, (props.store?.token.decimals ?? 2) - 2));
+  const activeToken = props.store?.token;
+  const wonSupported = !activeToken || isWon(activeToken);
+  const wonTokenName = wonSupported ? (activeToken?.name ?? 'KRWC') : 'KRWC';
+  const wonDecimals = wonSupported ? (activeToken?.decimals ?? 2) : 2;
+  const wonUnitScale = 10n ** BigInt(Math.max(0, wonDecimals - 2));
+  const remainingWonBaseUnits = wonSupported && balance && balance.units > 0n ? balance.units : 0n;
+  const remainingWonHundredths = remainingWonBaseUnits / wonUnitScale;
 
   return (
     <>
+      {!wonSupported && (
+        <Notice
+          title="KRWC 역환전 미지원 토큰"
+          body="현재 매장의 결제 토큰은 KRWC가 아니므로 KRWC 역환전은 진행하지 않습니다."
+        />
+      )}
       {props.found.length === 0 ? (
         <Notice
           title="연결할 보드를 찾아 주세요"
@@ -1326,7 +1337,8 @@ function TripReturnLifePage(props: BoardLifeProps) {
       <TripEndReturnScreen
         boardAddress={board.account}
         returnBeneficiaryAddress={board.returnAddress}
-        remainingWonHundredths={balance?.units ?? 0n}
+        remainingWonHundredths={remainingWonHundredths}
+        remainingWonBaseUnits={remainingWonBaseUnits}
         openOrderCount={block?.orders ?? 0}
         deviceMode={deviceMode}
         pinWait={props.spending?.pinWait ?? 0}

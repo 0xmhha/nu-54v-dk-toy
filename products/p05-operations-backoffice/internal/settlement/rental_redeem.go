@@ -39,11 +39,12 @@ const (
 var (
 	uuidV4Regexp = regexp.MustCompile(`^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$`)
 
-	ErrOpenOrdersRemaining    = errors.New("rental redeem-wipe: device board still has open orders")
-	ErrInvalidWipeAttestation = errors.New("rental redeem-wipe: invalid 0x8d wipe attestation")
-	ErrWipeAttestationReplay  = errors.New("rental redeem-wipe: wipe attestation or nonce already consumed")
-	ErrInvalidRedeemWipeInput = errors.New("rental redeem-wipe: invalid request")
-	ErrRedeemRecordNotFound   = errors.New("rental redeem-wipe: record not found")
+	ErrOpenOrdersRemaining     = errors.New("rental redeem-wipe: device board still has open orders")
+	ErrInvalidWipeAttestation  = errors.New("rental redeem-wipe: invalid 0x8d wipe attestation")
+	ErrWipeAttestationReplay   = errors.New("rental redeem-wipe: wipe attestation or nonce already consumed")
+	ErrInvalidRedeemWipeInput  = errors.New("rental redeem-wipe: invalid request")
+	ErrRedeemRecordNotFound    = errors.New("rental redeem-wipe: record not found")
+	ErrResidualBalanceMismatch = errors.New("rental redeem: client residualWonAmount does not match authoritative on-chain balance")
 )
 
 // ParsedWipeAttestation decodes the 128-byte 0x8d NU54_MODE_LIFECYCLE_OP reply (Design v3 §3.2).
@@ -854,22 +855,39 @@ func (o *RentalRedeemOrchestrator) Execute(ctx context.Context, branch, device s
 		}
 	}
 
-	// Step 2: Determine residual KRWC balance (in 0.01 won).
-	residual := new(big.Int)
-	if req.ResidualWonAmount != "" {
-		parsed, ok := new(big.Int).SetString(req.ResidualWonAmount, 10)
+	// Step 2: Determine authoritative residual KRWC balance (in 0.01 won).
+	var clientExpected *big.Int
+	if trimmed := strings.TrimSpace(req.ResidualWonAmount); trimmed != "" {
+		parsed, ok := new(big.Int).SetString(trimmed, 10)
 		if !ok || parsed.Sign() < 0 {
 			return RentalRedeemRecord{}, ErrInvalidRedeemWipeInput
 		}
-		residual = parsed
-	} else if o.Balances != nil {
+		clientExpected = parsed
+	}
+	residual := new(big.Int)
+	if o.Balances != nil {
 		bal, err := o.Balances.ResidualWon(ctx, board)
 		if err != nil {
 			return RentalRedeemRecord{}, err
 		}
 		if bal != nil && bal.Sign() > 0 {
-			residual = bal
+			residual = new(big.Int).Set(bal)
 		}
+		if clientExpected != nil && clientExpected.Cmp(residual) != 0 {
+			return RentalRedeemRecord{
+				AssignmentID:  req.AssignmentID,
+				BranchID:      branch,
+				DeviceID:      device,
+				Generation:    req.Generation,
+				BoardAddr:     strings.ToLower(board.Hex()),
+				ReturnEvmAddr: strings.ToLower(req.ReturnEvmAddr),
+				RemainingKRWC: residual.String(),
+				USDCRedeemed:  "0",
+				State:         "pending_sweep",
+			}, fmt.Errorf("%w: client=%s onchain=%s", ErrResidualBalanceMismatch, clientExpected.String(), residual.String())
+		}
+	} else if clientExpected != nil {
+		residual = clientExpected
 	}
 
 	// Pre-validate 0x8d wipe attestation & replay-bound wipeNonce fail-closed BEFORE any on-chain swap
@@ -1116,6 +1134,9 @@ func (o *RentalRedeemOrchestrator) HandleRedeemWipe(w http.ResponseWriter, r *ht
 		case errors.Is(err, ErrOpenOrdersRemaining):
 			status = http.StatusConflict
 			code = "OPEN_ORDERS_REMAINING"
+		case errors.Is(err, ErrResidualBalanceMismatch):
+			status = http.StatusConflict
+			code = "RESIDUAL_BALANCE_MISMATCH"
 		case errors.Is(err, ErrWipeAttestationReplay):
 			status = http.StatusConflict
 			code = "WIPE_ATTESTATION_REPLAY"

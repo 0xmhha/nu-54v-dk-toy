@@ -6,7 +6,7 @@ global PATH setup is needed. The vendored board package is passed as BOARD_ROOT
 because sysbuild resolves the board before the application CMakeLists runs.
 
 Usage:
-    python3 -B scripts/fw.py build [--pristine] [--test-capability-cache] [--rental | --release [--spending [--secure-key] [--standby]] [--approtect] [--security-counter=N] [--official]]
+    python3 -B scripts/fw.py build [--pristine] [--test-capability-cache] [--rental | --release [--spending [--secure-key] [--standby] [--return-vault-hex=HEX] [--operator-pub-hex=HEX] [--require-hw-v2-pins]] [--approtect] [--security-counter=N] [--official]]
     python3 scripts/fw.py keygen PATH
     python3 scripts/fw.py reject-images OUT_DIR
     python3 scripts/fw.py flash
@@ -48,6 +48,8 @@ Environment:
     NU54_SIGNING_KEY  release signing key (PEM), outside the repository
     NU54_MBEDTLS_ARCHIVE  optional offline copy of the pinned Mbed TLS release archive
     NU54_INSTALL_AUTHORITY_HEX  pinned P-256 public point for board enrollment
+    NU54_HW_V2_RETURN_VAULT_HEX  commissioned 40-hex StableNet WonReturnVault address (optional)
+    NU54_HW_V2_OPERATOR_PUB_HEX  commissioned 64-hex Ed25519 operator public key (optional)
     NU54_RECOVERY_OVERLAY  public devicetree overlay mapping a dedicated accessory UART
     NU54_COMMISSIONED_WALLET_CHAINS=1  enable commissioned testnet signing on an enrolled custom image
     NU54_LAB_WALLET_CHAINS=1  enable the bounded multichain profiles on a custom laboratory image
@@ -115,6 +117,52 @@ def build_directory(raw: str | None) -> Path:
 
 BUILD_DIR = build_directory(os.environ.get("P01_BUILD_DIR"))
 RELEASE_POLICY = HERE / "release-policy.json"
+HW_V2_PLACEHOLDER_RETURN_VAULT_HEX = "0000000000000000000000000000000000008283"
+
+
+def validate_hw_v2_pins(return_vault_raw: str | None, operator_pub_raw: str | None, *,
+                        spending: bool, official: bool, rental: bool,
+                        require_pins: bool) -> tuple[str | None, str | None]:
+    """Validate optional/required HW V2 commissioning pins and normalize to lowercase hex without 0x."""
+    vault_str = (return_vault_raw or "").strip()
+    op_str = (operator_pub_raw or "").strip()
+    if not vault_str and not op_str:
+        if not require_pins:
+            return None, None
+        if not spending or official or rental:
+            sys.exit("HW V2 pins require --release --spending without --official or --rental")
+        sys.exit("HW V2 commissioning pins required (--return-vault-hex / --operator-pub-hex)")
+    if not spending or official or rental:
+        sys.exit("HW V2 pins require --release --spending without --official or --rental")
+    if bool(vault_str) != bool(op_str):
+        sys.exit("Provide both --return-vault-hex and --operator-pub-hex together")
+    vault_hex = vault_str[2:].lower() if vault_str[:2] in ("0x", "0X") else vault_str.lower()
+    op_hex = op_str[2:].lower() if op_str[:2] in ("0x", "0X") else op_str.lower()
+    if not re.fullmatch(r"[0-9a-f]{40}", vault_hex):
+        sys.exit("--return-vault-hex must be a 40-hex EVM address (optional 0x prefix)")
+    if vault_hex == "0" * 40 or vault_hex == HW_V2_PLACEHOLDER_RETURN_VAULT_HEX:
+        sys.exit("--return-vault-hex must not be a zero or placeholder address")
+    if not re.fullmatch(r"[0-9a-f]{64}", op_hex):
+        sys.exit("--operator-pub-hex must be a 64-hex Ed25519 public key (optional 0x prefix)")
+    if op_hex == "0" * 64:
+        sys.exit("--operator-pub-hex must not be the all-zero key")
+    return vault_hex, op_hex
+
+
+def hw_v2_evidence(return_vault_hex: str, operator_pub_hex: str) -> None:
+    """Verify commissioned HW V2 Kconfig pins took effect in the generated application .config."""
+    config_path = BUILD_DIR / "app/zephyr/.config"
+    if not config_path.is_file():
+        sys.exit("Built application .config missing; cannot verify HW V2 commissioning pins")
+    config = set(config_path.read_text().splitlines())
+    required = {
+        "CONFIG_NU54_HW_V2=y",
+        f'CONFIG_NU54_HW_V2_RETURN_VAULT_HEX="{return_vault_hex}"',
+        f'CONFIG_NU54_HW_V2_OPERATOR_PUB_HEX="{operator_pub_hex}"',
+    }
+    missing = sorted(required - config)
+    if missing:
+        sys.exit("Built configuration does not match commissioned HW V2 pins: " + ", ".join(missing))
 
 
 def nrfutil() -> str:
@@ -195,7 +243,8 @@ def release_debug_configuration(configs: dict[str, Path], approtect: bool) -> di
 
 
 def release_manifest(official: bool, approtect: bool, public: Path, fingerprint: str, counter: int | None,
-                     enrollment_pin: str | None, mbedtls: Path, mcuboot: Path) -> None:
+                     enrollment_pin: str | None, mbedtls: Path, mcuboot: Path,
+                     hw_v2_vault_hex: str | None = None, hw_v2_op_pub_hex: str | None = None) -> None:
     boot = BUILD_DIR / "mcuboot/zephyr"
     app = BUILD_DIR / "app/zephyr"
     debug_configuration = release_debug_configuration({"app": app / ".config", "mcuboot": boot / ".config"}, approtect)
@@ -203,6 +252,8 @@ def release_manifest(official: bool, approtect: bool, public: Path, fingerprint:
     compiled_pin = re.search(r'^CONFIG_NU54_INSTALL_AUTHORITY_HEX="(.*?)"$', app_config, re.MULTILINE)
     if not compiled_pin or compiled_pin[1] != (enrollment_pin or "").lower():
         sys.exit("Built P01 enrollment pin does not match the release configuration")
+    if hw_v2_vault_hex and hw_v2_op_pub_hex:
+        hw_v2_evidence(hw_v2_vault_hex, hw_v2_op_pub_hex)
     boot_bytes = bytes(int(value, 16) for value in re.findall(r"0x([a-fA-F0-9]{2})\b", (boot / "autogen-pubkey.c").read_text()))
     if hashlib.sha256(boot_bytes).hexdigest() != fingerprint:
         sys.exit("Built MCUboot trust key does not match the selected signer")
@@ -270,6 +321,9 @@ def release_manifest(official: bool, approtect: bool, public: Path, fingerprint:
         },
         "mcubootPublicKeySha256": fingerprint,
         "enrollmentAuthorityPointSha256": hashlib.sha256(bytes.fromhex(enrollment_pin)).hexdigest() if enrollment_pin else None,
+        "hwV2ReturnVaultHex": hw_v2_vault_hex,
+        "hwV2OperatorPubHex": hw_v2_op_pub_hex,
+        "hwV2OperatorPubSha256": hashlib.sha256(bytes.fromhex(hw_v2_op_pub_hex)).hexdigest() if hw_v2_op_pub_hex else None,
         "artifacts": {str(path.relative_to(BUILD_DIR)): digest(path) for path in artifacts},
     }
     manifest = BUILD_DIR / "release-manifest.json"
@@ -279,7 +333,9 @@ def release_manifest(official: bool, approtect: bool, public: Path, fingerprint:
 
 def build(pristine: bool, rental: bool, release: bool, approtect: bool, official: bool = False,
           counter: int | None = None, spending: bool = False, *, secure_key: bool = False, standby: bool = False,
-          test_cache: Path | None = None, runner=None) -> int:
+          test_cache: Path | None = None, runner=None,
+          return_vault_hex: str | None = None, operator_pub_hex: str | None = None,
+          require_hw_v2_pins: bool = False) -> int:
     if approtect and not release:
         sys.exit("--approtect only goes with --release")
     if official and not release:
@@ -308,6 +364,11 @@ def build(pristine: bool, rental: bool, release: bool, approtect: bool, official
     if spending and not secure_key and not standby and (not approtect or counter is None):
         sys.exit("--release --spending is the shipping image: it requires --approtect and --security-counter=N "
                  "(debug lock and rollback protection, dual-slot swap). --standby and --secure-key are not shipped")
+    vault_raw = return_vault_hex if return_vault_hex is not None else os.environ.get("NU54_HW_V2_RETURN_VAULT_HEX")
+    op_pub_raw = operator_pub_hex if operator_pub_hex is not None else os.environ.get("NU54_HW_V2_OPERATOR_PUB_HEX")
+    hw_v2_vault_hex, hw_v2_op_pub_hex = validate_hw_v2_pins(
+        vault_raw, op_pub_raw, spending=spending, official=official, rental=rental, require_pins=require_hw_v2_pins,
+    )
     args = ["west", "build", "-b", SECURE_BOARD if secure_key else BOARD, str(APP), "-d", str(BUILD_DIR)]
     if pristine:
         args += ["-p", "always"]
@@ -359,11 +420,17 @@ def build(pristine: bool, rental: bool, release: bool, approtect: bool, official
         enrollment_pin = policy.get("officialEnrollmentAuthorityPoint") if official else os.environ.get("NU54_INSTALL_AUTHORITY_HEX")
         if official and not enrollment_pin:
             sys.exit("Official board enrollment authority is not enrolled")
+        pin_lines: list[str] = []
         if enrollment_pin:
             if not re.fullmatch(r"04[0-9a-fA-F]{128}", enrollment_pin):
                 sys.exit("NU54_INSTALL_AUTHORITY_HEX must be an uncompressed P-256 public point")
+            pin_lines.append(f'CONFIG_NU54_INSTALL_AUTHORITY_HEX="{enrollment_pin.lower()}"')
+        if hw_v2_vault_hex and hw_v2_op_pub_hex:
+            pin_lines.append(f'CONFIG_NU54_HW_V2_RETURN_VAULT_HEX="{hw_v2_vault_hex}"')
+            pin_lines.append(f'CONFIG_NU54_HW_V2_OPERATOR_PUB_HEX="{hw_v2_op_pub_hex}"')
+        if pin_lines:
             pin_conf = Path(tmp) / "enrollment-pin.conf"
-            pin_conf.write_text(f'CONFIG_NU54_INSTALL_AUTHORITY_HEX="{enrollment_pin.lower()}"\n')
+            pin_conf.write_text("\n".join(pin_lines) + "\n")
             app_conf.append(pin_conf)
         if counter is not None:
             app_conf.append(APP / "counted-update.conf")
@@ -398,6 +465,8 @@ def build(pristine: bool, rental: bool, release: bool, approtect: bool, official
                 boot_conf.append(APP / "approtect.conf")
             cmake.append("-Dmcuboot_EXTRA_CONF_FILE=" + ";".join(str(p) for p in boot_conf))
         rc = west_build(mcuboot)
+        if rc == 0 and hw_v2_vault_hex and hw_v2_op_pub_hex:
+            hw_v2_evidence(hw_v2_vault_hex, hw_v2_op_pub_hex)
         if rc == 0 and standby:
             standby_evidence()
         if rc == 0 and secure_key:
@@ -405,7 +474,8 @@ def build(pristine: bool, rental: bool, release: bool, approtect: bool, official
         if rc == 0 and standby:
             return standby_measurement_image(public)
         if rc == 0:
-            release_manifest(official, approtect, public, fingerprint, counter, enrollment_pin, mbedtls, mcuboot)
+            release_manifest(official, approtect, public, fingerprint, counter, enrollment_pin, mbedtls, mcuboot,
+                             hw_v2_vault_hex=hw_v2_vault_hex, hw_v2_op_pub_hex=hw_v2_op_pub_hex)
         return rc
 
 
@@ -696,6 +766,28 @@ def reject_images(out_dir: str) -> int:
     return rc
 
 
+def _extract_cli_option(args: list[str], flag: str) -> str | None:
+    found: list[str] = []
+    i = 0
+    while i < len(args):
+        arg = args[i]
+        if arg == flag:
+            if i + 1 >= len(args) or args[i + 1].startswith("--"):
+                sys.exit(f"{flag} requires a value")
+            found.append(args[i + 1])
+            i += 2
+            continue
+        if arg.startswith(flag + "="):
+            value = arg.split("=", 1)[1]
+            if not value:
+                sys.exit(f"{flag} requires a value")
+            found.append(value)
+        i += 1
+    if len(found) > 1:
+        sys.exit(f"Specify {flag} at most once")
+    return found[0] if found else None
+
+
 def main(argv: list[str]) -> int:
     if not argv or argv[0] not in {"build", "flash", "reset", "keygen", "reject-images"}:
         print(__doc__)
@@ -704,6 +796,9 @@ def main(argv: list[str]) -> int:
         counter_flags = [arg.split("=", 1)[-1] for arg in argv[1:] if arg.startswith("--security-counter")]
         if counter_flags and (len(counter_flags) != 1 or not re.fullmatch(r"[0-9]{1,5}", counter_flags[0])):
             sys.exit("Use --security-counter=N for exactly one decimal counter")
+        return_vault_hex = _extract_cli_option(argv[1:], "--return-vault-hex")
+        operator_pub_hex = _extract_cli_option(argv[1:], "--operator-pub-hex")
+        require_hw_v2_pins = "--require-hw-v2-pins" in argv[1:]
         options = ("--pristine" in argv, "--rental" in argv, "--release" in argv,
                    "--approtect" in argv, "--official" in argv, int(counter_flags[0]) if counter_flags else None, "--spending" in argv)
         secure_key = "--secure-key" in argv
@@ -718,8 +813,12 @@ def main(argv: list[str]) -> int:
             finally:
                 sys.path.pop(0)
             with scoped_workspace("nu54-p01-capability-") as cache:
-                return build(*options, secure_key=secure_key, standby=standby, test_cache=cache, runner=run_command)
-        return build(*options, secure_key=secure_key, standby=standby)
+                return build(*options, secure_key=secure_key, standby=standby, test_cache=cache, runner=run_command,
+                             return_vault_hex=return_vault_hex, operator_pub_hex=operator_pub_hex,
+                             require_hw_v2_pins=require_hw_v2_pins)
+        return build(*options, secure_key=secure_key, standby=standby,
+                     return_vault_hex=return_vault_hex, operator_pub_hex=operator_pub_hex,
+                     require_hw_v2_pins=require_hw_v2_pins)
     if argv[0] in {"keygen", "reject-images"}:
         if len(argv) != 2:
             print(__doc__)

@@ -10,6 +10,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"math/big"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -18,8 +19,11 @@ import (
 	"testing"
 	"time"
 
+	"github.com/0xmhha/nu-54v-dk-toy/packages/protocol/go/charge"
 	"github.com/0xmhha/nu-54v-dk-toy/products/p05-operations-backoffice/internal/commerce"
 	"github.com/0xmhha/nu-54v-dk-toy/products/p05-operations-backoffice/internal/settlement"
+	"github.com/ethereum/go-ethereum/common"
+	"github.com/ethereum/go-ethereum/crypto"
 )
 
 func writeTestFile(path, content string) error {
@@ -446,10 +450,11 @@ func TestDevServerRedeemWipeAntiReplay(t *testing.T) {
 		return rec
 	}
 
+	zeroBalBoard := common.HexToAddress("0x000000000000000000000000000000000000beef").Hex()
 	baseReq := settlement.RentalRedeemWipeRequest{
 		AssignmentID:       assignmentA,
 		Generation:         1,
-		BoardAddr:          ds.DevBoardAddr.Hex(),
+		BoardAddr:          zeroBalBoard,
 		ReturnEvmAddr:      "0x1234567890abcdef1234567890abcdef12345678",
 		ResidualWonAmount:  "0",
 		WipeNonce:          "0x" + hex.EncodeToString(nonceA[:]),
@@ -537,5 +542,127 @@ func TestDevServerRedeemWipeAntiReplay(t *testing.T) {
 	tamperedReq.WipeAttestationHex = "0x" + hex.EncodeToString(rawAttest)
 	if rec := postWipe(tamperedReq); rec.Code != http.StatusBadRequest || !strings.Contains(rec.Body.String(), "INVALID_WIPE_ATTESTATION") {
 		t.Fatalf("tampered 1-byte sig expected 400 INVALID_WIPE_ATTESTATION, got %d: %s", rec.Code, rec.Body.String())
+	}
+}
+
+func TestDevServerRedeemWipeAuthoritativeResidualEnforcement(t *testing.T) {
+	ds, err := NewDevServer(context.Background(), "http://localhost:5173")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	postWipe := func(payload settlement.RentalRedeemWipeRequest) *httptest.ResponseRecorder {
+		raw, _ := json.Marshal(payload)
+		req := httptest.NewRequest(http.MethodPost, "/v2/operations/rental/"+devBranchID+"/"+devDeviceID+"/redeem-wipe", bytes.NewReader(raw))
+		req.Header.Set("Content-Type", "application/json")
+		rec := httptest.NewRecorder()
+		ds.Handler.ServeHTTP(rec, req)
+		return rec
+	}
+
+	nonce1 := sha256.Sum256([]byte("dev-authoritative-nonce-1"))
+	attest1 := makeDevWipeAttestation(t, ds.DevDevicePrivKey, nonce1[:], 1)
+
+	// a. Client sending ResidualWonAmount: "0" against ds.DevBoardAddr (seeded 1,400,000 KRWC) -> 409 RESIDUAL_BALANCE_MISMATCH.
+	mismatchReq := settlement.RentalRedeemWipeRequest{
+		AssignmentID:       "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbb1",
+		Generation:         1,
+		BoardAddr:          ds.DevBoardAddr.Hex(),
+		ReturnEvmAddr:      "0x1234567890abcdef1234567890abcdef12345678",
+		ResidualWonAmount:  "0",
+		WipeNonce:          "0x" + hex.EncodeToString(nonce1[:]),
+		WipeAttestationHex: attest1,
+	}
+	recMismatch := postWipe(mismatchReq)
+	if recMismatch.Code != http.StatusConflict {
+		t.Fatalf("client '0' against seeded DevBoardAddr expected 409, got %d: %s", recMismatch.Code, recMismatch.Body.String())
+	}
+	var mismatchBody struct {
+		Error      string                        `json:"error"`
+		Settlement settlement.RentalRedeemRecord `json:"settlement"`
+	}
+	if err := json.Unmarshal(recMismatch.Body.Bytes(), &mismatchBody); err != nil {
+		t.Fatal(err)
+	}
+	if mismatchBody.Error != "RESIDUAL_BALANCE_MISMATCH" || mismatchBody.Settlement.RemainingKRWC != "1400000" {
+		t.Fatalf("unexpected mismatch body: %+v", mismatchBody)
+	}
+
+	// b1. Client omitting ResidualWonAmount ("") against ds.DevBoardAddr without 0x87 auth -> 400.
+	omittedNoAuth := mismatchReq
+	omittedNoAuth.AssignmentID = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbb2"
+	omittedNoAuth.ResidualWonAmount = ""
+	recNoAuth := postWipe(omittedNoAuth)
+	if recNoAuth.Code != http.StatusBadRequest {
+		t.Fatalf("omitted residual without 0x87 auth expected 400, got %d: %s", recNoAuth.Code, recNoAuth.Body.String())
+	}
+
+	// b2. Client omitting ResidualWonAmount ("") against ds.DevBoardAddr WITH valid 0x87 EIP-3009 sig -> sweeps 1,400,000 and closes.
+	boardKey := devDeterministicKey("demo-board")
+	deploy := ds.Exchange.Deployment
+	authNonce := crypto.Keccak256Hash([]byte("dev-authoritative-0x87-nonce"))
+	validBefore := uint64(time.Now().Add(15 * time.Minute).Unix())
+	authDigest, err := charge.TransferWithAuthorizationDigest(
+		"NU54 Test KRW", "1",
+		big.NewInt(int64(deploy.WonChainID)),
+		deploy.WonAssetAddr,
+		ds.DevBoardAddr,
+		deploy.ReturnVaultAddr,
+		big.NewInt(1_400_000),
+		big.NewInt(0),
+		new(big.Int).SetUint64(validBefore),
+		authNonce,
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	authSig, err := charge.SignDigest(boardKey, authDigest)
+	if err != nil {
+		t.Fatal(err)
+	}
+	omittedWithAuth := omittedNoAuth
+	omittedWithAuth.ValidAfter = 0
+	omittedWithAuth.ValidBefore = validBefore
+	omittedWithAuth.AuthNonce = authNonce.Hex()
+	omittedWithAuth.EIP3009AuthSig = "0x" + hex.EncodeToString(authSig)
+	recSweepOK := postWipe(omittedWithAuth)
+	if recSweepOK.Code != http.StatusOK {
+		t.Fatalf("omitted residual with valid 0x87 auth expected 200, got %d: %s", recSweepOK.Code, recSweepOK.Body.String())
+	}
+	var sweepReply struct {
+		Settlement settlement.RentalRedeemRecord `json:"settlement"`
+	}
+	if err := json.Unmarshal(recSweepOK.Body.Bytes(), &sweepReply); err != nil {
+		t.Fatal(err)
+	}
+	if sweepReply.Settlement.RemainingKRWC != "1400000" || sweepReply.Settlement.State != "closed" ||
+		!sweepReply.Settlement.WipeVerified || sweepReply.Settlement.TxHash8283 == "" || sweepReply.Settlement.TxHash11155111 == "" {
+		t.Fatalf("unexpected sweep+wipe settlement: %+v", sweepReply.Settlement)
+	}
+
+	// c. Client omitting ResidualWonAmount ("") against a zero-balance board completes clean wipe (200 OK).
+	nonce2 := sha256.Sum256([]byte("dev-authoritative-nonce-2"))
+	attest2 := makeDevWipeAttestation(t, ds.DevDevicePrivKey, nonce2[:], 2)
+	zeroBoardReq := settlement.RentalRedeemWipeRequest{
+		AssignmentID:       "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbb3",
+		Generation:         2,
+		BoardAddr:          common.HexToAddress("0x000000000000000000000000000000000000beef").Hex(),
+		ReturnEvmAddr:      "0x1234567890abcdef1234567890abcdef12345678",
+		ResidualWonAmount:  "",
+		WipeNonce:          "0x" + hex.EncodeToString(nonce2[:]),
+		WipeAttestationHex: attest2,
+	}
+	recZeroOK := postWipe(zeroBoardReq)
+	if recZeroOK.Code != http.StatusOK {
+		t.Fatalf("omitted residual on zero-balance board expected 200, got %d: %s", recZeroOK.Code, recZeroOK.Body.String())
+	}
+	var zeroReply struct {
+		Settlement settlement.RentalRedeemRecord `json:"settlement"`
+	}
+	if err := json.Unmarshal(recZeroOK.Body.Bytes(), &zeroReply); err != nil {
+		t.Fatal(err)
+	}
+	if zeroReply.Settlement.RemainingKRWC != "0" || zeroReply.Settlement.State != "closed" || !zeroReply.Settlement.WipeVerified {
+		t.Fatalf("unexpected zero-balance clean wipe settlement: %+v", zeroReply.Settlement)
 	}
 }

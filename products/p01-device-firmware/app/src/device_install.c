@@ -19,10 +19,10 @@
 #define INSTALL_PAYER ((psa_key_id_t)0x54b1)
 #if defined(CONFIG_NU54_HW_V2)
 /* PSA key slot allocation:
- *   0x54b0 = INSTALL_ID (P-256 ECDSA: mTLS device cert, 0x79, W10 rental review)
+ *   0x54b0 = INSTALL_ID (P-256 ECDSA: mTLS device cert, 0x79, 0x85, W10 rental review)
  *   0x54b1 = INSTALL_PAYER (secp256k1 ECDSA: legacy rental payer)
  *   0x54b2 = SPEND_KEY (secp256k1 ECDSA: legacy spending key)
- *   0x54b3 = INSTALL_HW_V2_ED25519 (immutable non-exportable Ed25519 hardware identity for 0x85 & 0x8d)
+ *   0x54b3 = INSTALL_HW_V2_ED25519 (immutable non-exportable Ed25519 hardware identity for 0x8d)
  */
 #define INSTALL_HW_V2_ED25519 ((psa_key_id_t)0x54b3)
 #endif
@@ -948,13 +948,6 @@ int device_install_account_statement(const uint8_t *statement, size_t length, ui
 {
 	uint8_t digest[32];
 	if (!device_install_policy()) return -1;
-#if defined(CONFIG_NU54_HW_V2)
-	/* Unify 0x85 (203-byte NU54 account address v2) onto non-exportable Ed25519 identity (0x54b3),
-	 * while preserving legacy 0x79 (NU54_ACCOUNT_STATEMENT_SIZE) on P-256 INSTALL_ID (0x54b0). */
-	if (length == NU54_SPEND_STATEMENT_SIZE) {
-		return device_install_ed25519_sign(statement, length, signature);
-	}
-#endif
 	/* The first account (0x79) or any account of the seed (0x85); their domains differ. */
 	return (length == NU54_ACCOUNT_STATEMENT_SIZE || length == NU54_SPEND_STATEMENT_SIZE) &&
 	       !hash(statement, length, digest) ?
