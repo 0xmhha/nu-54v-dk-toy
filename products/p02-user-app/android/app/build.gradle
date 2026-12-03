@@ -172,6 +172,8 @@ apply from: new File(new File(nu54MobilePackage).parentFile, "android/nu54-mobil
 tasks.configureEach {
     if (name.startsWith("createBundle") && name.endsWith("JsAndAssets")) {
         inputs.property("nu54PublicTravelOrigin", providers.environmentVariable("NU54_P09_PUBLIC_ORIGIN").orElse(""))
+        inputs.property("nu54DevTravelOrigin", providers.environmentVariable("NU54_P09_DEV_ORIGIN").orElse(""))
+        inputs.property("nu54CustomerOrderBuild", providers.environmentVariable("NU54_CUSTOMER_ORDER_BUILD").orElse(""))
         // The enrollment authority keys the bundle trusts (build-tools/enrollment-authority.js).
         inputs.property("nu54InstallAuthority", providers.environmentVariable("NU54_INSTALL_AUTHORITY_HEX").orElse(""))
     }

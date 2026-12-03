@@ -1,6 +1,7 @@
 import {bytesToHex, encodePickupQr, hexToBytes} from '@nu54/protocol';
 import Http from '../specs/NativeCommerceHttp.ts';
 import {publicOrigin} from '../travel/catalog.ts';
+import {parseDevTravelOrigin} from '../travel/privateClient.ts';
 import type {OpenOrder} from './orderRecords.ts';
 import {approvedCustomerEntrance, type CustomerEntranceAnchor} from './customerEntranceDeployment.ts';
 
@@ -322,6 +323,58 @@ export async function accountOpenOrders(entrance: CustomerEntrance | undefined, 
   } finally {
     link.close();
   }
+}
+
+/**
+ * Dev/demo HTTP(S) transport for public store directory reads when `NU54_P09_DEV_ORIGIN` is configured
+ * (loopback/emulator HTTP or HTTPS only). Production release builds leave dev origin unset so strict
+ * SPKI-pinned native TLS 1.3 (`nativeEntrance`) stays fail-closed.
+ */
+export function devEntrance(
+  rawOrigin: string | undefined,
+  fetchImpl?: typeof fetch,
+): EntrancePost | undefined {
+  const origin = parseDevTravelOrigin(rawOrigin);
+  if (!origin) return undefined;
+  const doFetch = fetchImpl ?? fetch;
+  return async (path, body, session = '') => {
+    const kind = `${origin} ${waitKind(path)}`;
+    const left = (waits.get(kind) ?? 0) - Date.now();
+    if (left > 0) throw new EntranceError('BUSY', undefined, Math.ceil(left / 1000));
+    const method = body ? 'POST' : 'GET';
+    let res: Response;
+    try {
+      res = await doFetch(`${origin}${path}`, {
+        method,
+        credentials: 'omit',
+        headers: {
+          Accept: 'application/json',
+          ...(body ? {'Content-Type': 'application/json'} : {}),
+          ...(session ? {'X-NU54-Customer-Session': session} : {}),
+        },
+        ...(body ? {body} : {}),
+      });
+    } catch {
+      throw new EntranceError('UNAVAILABLE');
+    }
+    let answer: unknown = null;
+    try {
+      answer = await res.json();
+    } catch {
+      // Non-JSON response body (such as plain 404) stays null.
+    }
+    const retryHeader = res.headers?.get?.('Retry-After') ?? res.headers?.get?.('retry-after');
+    const retryNum = retryHeader ? Number.parseInt(retryHeader, 10) : Number.NaN;
+    const result: EntranceReply = {
+      status: res.status,
+      body: answer,
+      ...(Number.isSafeInteger(retryNum) && retryNum > 0 ? {retryAfter: Math.min(retryNum, longestWait)} : {}),
+    };
+    if (entranceBusy(result) && result.retryAfter !== undefined && (answer as {reason?: unknown} | null)?.reason === undefined) {
+      waits.set(kind, Date.now() + result.retryAfter * 1000);
+    }
+    return result;
+  };
 }
 
 /** The entrance of this build, or undefined while no trust anchor is bound (customerEntranceDeployment.ts). */

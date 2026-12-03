@@ -256,6 +256,16 @@ func run() error {
 			}
 			service.EnableLocalRanker(ranker)
 		}
+		openAIClient, err := records.OpenAIClientFromEnv()
+		if err != nil {
+			return err
+		}
+		if openAIClient != nil {
+			service.EnableOpenAI(openAIClient)
+			log.Printf("recordsd openai_enabled=true model=%s", openAIClient.Model())
+		} else {
+			log.Printf("recordsd openai_enabled=false mode=fallback")
+		}
 		if endpoint := os.Getenv("P09_BENEFIT_STATUS_ENDPOINT"); endpoint != "" {
 			err := service.EnableBenefitReader(endpoint, os.Getenv("P09_BENEFIT_STATUS_CA"),
 				os.Getenv("P09_BENEFIT_STATUS_CERT"), os.Getenv("P09_BENEFIT_STATUS_KEY"))

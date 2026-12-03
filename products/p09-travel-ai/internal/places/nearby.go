@@ -96,7 +96,8 @@ func ParseKRWCost(p Place) (uint64, bool) {
 }
 
 // IsTaxFreeEligible reports whether a published place supports KRWC instant Tax-Free
-// based on explicit opt-in branch configuration or Korea's 15,000 KRW threshold.
+// based on explicit opt-in branch configuration, published tax_free capabilities,
+// or Korea's 15,000 KRW threshold.
 func IsTaxFreeEligible(p Place, taxFreeBranches map[string]bool) bool {
 	if p.BranchRef == "" || len(p.Capabilities) == 0 {
 		return false
@@ -105,6 +106,9 @@ func IsTaxFreeEligible(p Place, taxFreeBranches map[string]bool) bool {
 		if allowed, exists := taxFreeBranches[p.BranchRef]; exists {
 			return allowed
 		}
+	}
+	if slices.Contains(p.Capabilities, "tax_free") || slices.Contains(p.Capabilities, "instant_tax_free") {
+		return true
 	}
 	if cost, ok := ParseKRWCost(p); ok && cost >= instantTaxFreeMinKRW {
 		return true
@@ -174,7 +178,7 @@ func (c Catalog) NearbyWithTaxFree(q NearbyQuery, taxFreeBranches map[string]boo
 	if q.Category != "" && q.Category != "all" && q.Category != "restaurant" && q.Category != "attraction" {
 		return nil, errors.New("invalid category filter")
 	}
-	if q.Capability != "" && q.Capability != "booking" && q.Capability != "pickup" {
+	if q.Capability != "" && !IsValidCapability(q.Capability) {
 		return nil, errors.New("invalid capability filter")
 	}
 	limit := q.Limit
@@ -190,7 +194,7 @@ func (c Catalog) NearbyWithTaxFree(q NearbyQuery, taxFreeBranches map[string]boo
 		if p.Latitude == nil || p.Longitude == nil || !IsValidCoord(*p.Latitude, *p.Longitude) {
 			continue
 		}
-		if q.Region != "" && p.Region != q.Region {
+		if q.Region != "" && !RegionMatches(q.Region, p.Region) {
 			continue
 		}
 		if q.Category != "" && q.Category != "all" && p.Category != q.Category {

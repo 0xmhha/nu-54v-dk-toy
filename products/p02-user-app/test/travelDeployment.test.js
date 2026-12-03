@@ -17,3 +17,31 @@ test('places deployment is bound at bundle time and rejects insecure origins',()
  expect(()=>compile('http://places.example')).toThrow('approved HTTPS public origin');
  expect(()=>compile('https://places.example/somepath')).toThrow('approved HTTPS public origin');
 });
+
+test('dev travel origin accepts HTTPS or loopback/emulator HTTP and rejects arbitrary cleartext origins',()=>{
+ const target=path.resolve(__dirname,'../src/travel/publicDeployment.ts');
+ const compileDev=origin=>{
+   const priorDev=process.env.NU54_P09_DEV_ORIGIN;
+   const priorPub=process.env.NU54_P09_PUBLIC_ORIGIN;
+   try{
+     delete process.env.NU54_P09_PUBLIC_ORIGIN;
+     if(origin===undefined) delete process.env.NU54_P09_DEV_ORIGIN;
+     else process.env.NU54_P09_DEV_ORIGIN=origin;
+     return transformFileSync(target,{configFile:path.resolve(__dirname,'../babel.config.js')}).code;
+   }finally{
+     if(priorDev===undefined) delete process.env.NU54_P09_DEV_ORIGIN;
+     else process.env.NU54_P09_DEV_ORIGIN=priorDev;
+     if(priorPub===undefined) delete process.env.NU54_P09_PUBLIC_ORIGIN;
+     else process.env.NU54_P09_PUBLIC_ORIGIN=priorPub;
+   }
+ };
+ expect(compileDev(undefined).replace(/\s/g,'')).toContain('devTravelOrigin=""');
+ expect(compileDev('http://10.0.2.2:8080')).toContain('http://10.0.2.2:8080');
+ expect(compileDev('http://127.0.0.1:8080/')).toContain('http://127.0.0.1:8080');
+ expect(compileDev('http://localhost:8080')).toContain('http://localhost:8080');
+ expect(compileDev('https://demo.example:8443')).toContain('https://demo.example:8443');
+ expect(()=>compileDev('http://evil.example:8080')).toThrow('NU54_P09_DEV_ORIGIN');
+ expect(()=>compileDev('http://192.168.1.50:8080')).toThrow('NU54_P09_DEV_ORIGIN');
+ expect(()=>compileDev('http://127.0.0.1:8080/somepath')).toThrow('NU54_P09_DEV_ORIGIN');
+ expect(()=>compileDev('http://user@127.0.0.1:8080')).toThrow('NU54_P09_DEV_ORIGIN');
+});

@@ -11,6 +11,12 @@
     <key>CFBundleURLName</key><string>com.nu54renter.merchant-order</string>
     <key>CFBundleURLSchemes</key><array><string>nu54</string></array>
   </dict></array>
+  <key>LSApplicationQueriesSchemes</key>
+  <array>
+    <string>nmap</string>
+    <string>kakaomap</string>
+    <string>comgooglemaps</string>
+  </array>
 	<key>CADisableMinimumFrameDurationOnPhone</key>
 	<true/>
 	<key>CFBundleDevelopmentRegion</key>

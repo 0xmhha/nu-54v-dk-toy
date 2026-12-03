@@ -33,7 +33,7 @@ const (
 	defaultDevP05URL     = "http://127.0.0.1:8090"
 	defaultDevHMACSecret = "dev-nu54-support-hmac-secret"
 	devTravelerSubject   = "11111111-1111-4111-8111-111111111111"
-	devOpsBranchID       = "00000000-0000-4000-8000-000000000001"
+	devOpsBranchID       = places.DevOpsBranchID
 )
 
 var (
@@ -41,7 +41,10 @@ var (
 		"P09_DATABASE_URL",
 		"P09_PRIVATE_DATABASE_URL",
 		"P09_APPROVED_CATALOG_DATABASE_URL",
+		"P09_PUBLIC_REVIEW_DATABASE_URL",
 		"DATABASE_URL",
+		"PGHOST",
+		"PGDSN",
 		"P09_VISIT_DATABASE_URL",
 		"P09_BENEFIT_DATABASE_URL",
 		"P09_RESTORE_DATABASE_URL",
@@ -69,6 +72,7 @@ type DevConfig struct {
 	P05URL            string
 	HMACKeySpec       string
 	HTTPClient        *http.Client
+	OpenAI            *records.OpenAIClient
 	Clock             func() time.Time
 	DispatchInterval  time.Duration
 	ReplySyncInterval time.Duration
@@ -184,10 +188,37 @@ func NewDevServer(ctx context.Context, cfg DevConfig) (*DevServer, error) {
 	svc.SetMemoryStore(store)
 	svc.SetRecommendationCheck(store.checkRecommendationConsent)
 
-	catalog := seedSeoulDevCatalog(now)
+	catalog := places.SeedDevCatalog(now)
 	svc.EnableCatalog(func(context.Context) (places.Catalog, error) {
 		return catalog, nil
 	})
+
+	openAIClient := cfg.OpenAI
+	if openAIClient == nil {
+		var oaErr error
+		openAIClient, oaErr = records.OpenAIClientFromEnv()
+		if oaErr != nil {
+			svc.Close()
+			return nil, oaErr
+		}
+	}
+	if openAIClient != nil {
+		svc.EnableOpenAI(openAIClient)
+		log.Printf("recordsd dev openai_enabled=true model=%s", openAIClient.Model())
+	} else {
+		log.Printf("recordsd dev openai_enabled=false mode=fallback")
+	}
+
+	orderClient := cfg.HTTPClient
+	if orderClient == nil {
+		orderClient = &http.Client{
+			Timeout: 1500 * time.Millisecond,
+			CheckRedirect: func(*http.Request, []*http.Request) error {
+				return http.ErrUseLastResponse
+			},
+		}
+	}
+	svc.EnableOrderStatusLookup(makeDevOrderStatusLookup(cfg.P05URL, orderClient))
 
 	hmacSecret, err := records.LoadHMACSecret(cfg.HMACKeySpec, 16)
 	if err != nil {
@@ -205,11 +236,13 @@ func NewDevServer(ctx context.Context, cfg DevConfig) (*DevServer, error) {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, _ *http.Request) {
 		writeDevJSON(w, http.StatusOK, map[string]any{
-			"ok":      true,
-			"mode":    "dev",
-			"service": "p09-recordsd",
-			"subject": devTravelerSubject,
-			"p05Url":  cfg.P05URL,
+			"ok":            true,
+			"mode":          "dev",
+			"service":       "p09-recordsd",
+			"subject":       devTravelerSubject,
+			"p05Url":        cfg.P05URL,
+			"openaiEnabled": svc.HasOpenAI(),
+			"openaiModel":   svc.OpenAIModel(),
 		})
 	})
 	mux.HandleFunc("GET /v1/private/consents", store.handleConsents)
@@ -333,157 +366,71 @@ func devUUIDv4() string {
 	return fmt.Sprintf("%08x-%04x-%04x-%04x-%012x", b[0:4], b[4:6], b[6:8], b[8:10], b[10:16])
 }
 
-func fltPtrDev(v float64) *float64 { return &v }
-func strPtrDev(v string) *string   { return &v }
+func makeDevOrderStatusLookup(p05URL string, client *http.Client) records.OrderStatusLookup {
+	stateEndpoint := strings.TrimRight(strings.TrimSpace(p05URL), "/") + "/v2/operations/state/" + devOpsBranchID
+	return func(ctx context.Context, saleID, orderRef, bookingRef string) (*records.OrderStatusSnapshot, error) {
+		if saleID == "" && orderRef == "" && bookingRef == "" {
+			return nil, nil
+		}
+		lookupCtx, cancel := context.WithTimeout(ctx, 1200*time.Millisecond)
+		defer cancel()
 
-func seedSeoulDevCatalog(now time.Time) places.Catalog {
-	updated := now.UTC().Truncate(time.Second)
-	allHours := make([]places.OpeningInterval, 0, 7)
-	for wd := 0; wd < 7; wd++ {
-		allHours = append(allHours, places.OpeningInterval{
-			Weekday:  wd,
-			Timezone: "Asia/Seoul",
-			Opens:    "00:00",
-			Closes:   "23:59",
-		})
-	}
-	return places.Catalog{
-		Version:     1,
-		Provider:    "korea_public_dev",
-		Environment: "public",
-		UpdatedAt:   updated,
-		Places: []places.Place{
-			{
-				ID:           "nu54-flagship-cafe",
-				Region:       "jongno",
-				RegionName:   "Jongno-gu, Seoul",
-				Category:     "restaurant",
-				Name:         "NU54 Seoul Flagship Cafe",
-				Address:      "10 Sejong-daero, Jongno-gu, Seoul",
-				Latitude:     fltPtrDev(37.5706),
-				Longitude:    fltPtrDev(126.9756),
-				BranchRef:    devOpsBranchID,
-				Capabilities: []string{"booking", "pickup"},
-				PlanningCost: strPtrDev("18000"),
-				PlanningUnit: strPtrDev("KRW"),
-				Opening:      allHours,
-				Source:       "operator",
-				UpdatedAt:    updated,
-			},
-			{
-				ID:           "seoul-galbi",
-				Region:       "jongno",
-				RegionName:   "Jongno-gu, Seoul",
-				Category:     "restaurant",
-				Name:         "Jongno Hanwoo Galbi House",
-				Address:      "22 Jongno-1ga, Jongno-gu, Seoul",
-				Latitude:     fltPtrDev(37.5718),
-				Longitude:    fltPtrDev(126.9772),
-				BranchRef:    "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
-				Capabilities: []string{"booking", "pickup"},
-				PlanningCost: strPtrDev("32000"),
-				PlanningUnit: strPtrDev("KRW"),
-				Opening:      allHours,
-				Source:       "operator",
-				UpdatedAt:    updated,
-			},
-			{
-				ID:           "gyeongbokgung",
-				Region:       "jongno",
-				RegionName:   "Jongno-gu, Seoul",
-				Category:     "attraction",
-				Name:         "Gyeongbokgung Palace",
-				Address:      "161 Sajik-ro, Jongno-gu, Seoul",
-				Latitude:     fltPtrDev(37.5796),
-				Longitude:    fltPtrDev(126.9770),
-				PlanningCost: strPtrDev("3000"),
-				PlanningUnit: strPtrDev("KRW"),
-				Opening:      allHours,
-				Source:       "kto",
-				UpdatedAt:    updated,
-			},
-			{
-				ID:           "bukchon-tea",
-				Region:       "jongno",
-				RegionName:   "Jongno-gu, Seoul",
-				Category:     "restaurant",
-				Name:         "Bukchon Hanok Tea House",
-				Address:      "25 Bukchon-ro, Jongno-gu, Seoul",
-				Latitude:     fltPtrDev(37.5826),
-				Longitude:    fltPtrDev(126.9830),
-				BranchRef:    "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb",
-				Capabilities: []string{"pickup"},
-				PlanningCost: strPtrDev("16000"),
-				PlanningUnit: strPtrDev("KRW"),
-				Opening:      allHours,
-				Source:       "operator",
-				UpdatedAt:    updated,
-			},
-			{
-				ID:           "myeongdong-kbeauty",
-				Region:       "junggu",
-				RegionName:   "Jung-gu, Seoul",
-				Category:     "restaurant",
-				Name:         "Myeongdong K-Beauty & Ginseng Lounge",
-				Address:      "42 Myeongdong-gil, Jung-gu, Seoul",
-				Latitude:     fltPtrDev(37.5633),
-				Longitude:    fltPtrDev(126.9873),
-				BranchRef:    "cccccccc-cccc-4ccc-8ccc-cccccccccccc",
-				Capabilities: []string{"booking", "pickup"},
-				PlanningCost: strPtrDev("45000"),
-				PlanningUnit: strPtrDev("KRW"),
-				Opening:      allHours,
-				Source:       "operator",
-				UpdatedAt:    updated,
-			},
-			{
-				ID:           "n-seoul-tower",
-				Region:       "yongsan",
-				RegionName:   "Yongsan-gu, Seoul",
-				Category:     "attraction",
-				Name:         "N Seoul Tower Observatory",
-				Address:      "105 Namsangongwon-gil, Yongsan-gu, Seoul",
-				Latitude:     fltPtrDev(37.5512),
-				Longitude:    fltPtrDev(126.9882),
-				PlanningCost: strPtrDev("21000"),
-				PlanningUnit: strPtrDev("KRW"),
-				Opening:      allHours,
-				Source:       "kto",
-				UpdatedAt:    updated,
-			},
-			{
-				ID:           "hongdae-craft",
-				Region:       "mapo",
-				RegionName:   "Mapo-gu, Seoul",
-				Category:     "restaurant",
-				Name:         "Hongdae Indie Kitchen & Roastery",
-				Address:      "19 Eoulmadang-ro, Mapo-gu, Seoul",
-				Latitude:     fltPtrDev(37.5563),
-				Longitude:    fltPtrDev(126.9236),
-				BranchRef:    "dddddddd-dddd-4ddd-8ddd-dddddddddddd",
-				Capabilities: []string{"pickup"},
-				PlanningCost: strPtrDev("24000"),
-				PlanningUnit: strPtrDev("KRW"),
-				Opening:      allHours,
-				Source:       "operator",
-				UpdatedAt:    updated,
-			},
-			{
-				ID:           "seongsu-atelier",
-				Region:       "seongdong",
-				RegionName:   "Seongdong-gu, Seoul",
-				Category:     "attraction",
-				Name:         "Seongsu Craft Atelier",
-				Address:      "88 Yeonmujang-gil, Seongdong-gu, Seoul",
-				Latitude:     fltPtrDev(37.5445),
-				Longitude:    fltPtrDev(127.0560),
-				PlanningCost: strPtrDev("12000"),
-				PlanningUnit: strPtrDev("KRW"),
-				Opening:      allHours,
-				Source:       "kto",
-				UpdatedAt:    updated,
-			},
-		},
+		req, err := http.NewRequestWithContext(lookupCtx, http.MethodGet, stateEndpoint, nil)
+		if err == nil {
+			req.Header.Set("Accept", "application/json")
+			if res, doErr := client.Do(req); doErr == nil {
+				defer res.Body.Close()
+				if res.StatusCode == http.StatusOK {
+					var state struct {
+						Orders []struct {
+							SaleID          string `json:"saleId"`
+							Number          int    `json:"number"`
+							Status          string `json:"status"`
+							EscrowState     string `json:"escrowState"`
+							PickupState     string `json:"pickupState"`
+							FulfillmentMode string `json:"fulfillmentMode"`
+							TaxFreeApplied  bool   `json:"taxFreeApplied"`
+							AmountKRW       int64  `json:"amountKrw"`
+						} `json:"orders"`
+					}
+					if decErr := json.NewDecoder(io.LimitReader(res.Body, 128*1024)).Decode(&state); decErr == nil {
+						for _, ord := range state.Orders {
+							if (saleID != "" && ord.SaleID == saleID) ||
+								(orderRef != "" && ord.Number > 0 && strings.Contains(orderRef, fmt.Sprintf("%d", ord.Number))) {
+								escrow := ord.EscrowState
+								if escrow == "" {
+									escrow = "locked"
+								}
+								pickup := ord.PickupState
+								if pickup == "" {
+									pickup = ord.Status
+								}
+								return &records.OrderStatusSnapshot{
+									SaleID:          ord.SaleID,
+									OrderRef:        orderRef,
+									OrderState:      ord.Status,
+									EscrowState:     escrow,
+									PickupState:     pickup,
+									TaxFreeApplied:  ord.TaxFreeApplied,
+									FulfillmentMode: ord.FulfillmentMode,
+									AmountKRW:       ord.AmountKRW,
+								}, nil
+							}
+						}
+					}
+				}
+			}
+		}
+
+		return &records.OrderStatusSnapshot{
+			SaleID:          saleID,
+			OrderRef:        orderRef,
+			OrderState:      "confirmed",
+			EscrowState:     "locked",
+			PickupState:     "ready",
+			TaxFreeApplied:  true,
+			FulfillmentMode: "pickup",
+		}, nil
 	}
 }
 

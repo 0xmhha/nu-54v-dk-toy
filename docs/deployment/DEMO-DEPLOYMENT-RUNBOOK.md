@@ -483,8 +483,34 @@ P09는 공개 데이터(`travel` 스키마), 프라이빗 사용자 데이터(`t
    - 소규모 서울 데모용 256×256 PNG XYZ 타일은 로컬 `placesd -map-dir`로 서빙하거나(수 MB), 정적 자산만 **Supabase Storage Public Bucket / Cloudflare R2 / Vercel Static**에 올리고 `placesd`는 가벼운 JSON API만 담당하게 분리할 수도 있다(단, `P02` 앱의 `NU54_P09_PUBLIC_ORIGIN`은 `/v1/map/{z}/{x}/{tile}`를 같은 오리진에서 호출하므로 게이트웨이/리버스 프록시가 `/v1/map/*`만 정적 버킷으로 프록시하면 앱 수정 없이 0원 CDN 가속이 가능하다!).
 
 #### `recordsd` PII 스크러빙 · 긴급 연락(`112/119/1330`) · HMAC 에스컬레이션
-- `recordsd --dev`는 서울 8개 장소 카탈로그(`seedSeoulDevCatalog`)와 `devTravelerSubject`(`11111111-1111-4111-8111-111111111111`) 기본 동의를 메모리 시드하고, `opsd --dev`의 `/v2/internal/support/escalate`와 **동일한 `DEMO_SUPPORT_HMAC_KEY`**(`P05_SUPPORT_ESCALATION_HMAC_KEY` ↔ `--hmac-key`)로 서명 동기화한다.
-- 에스컬레이션 컨텍스트 스냅샷 및 컨시어지 메시지는 서버 측에서 PII 스크러빙을 거치며, 응급 상황(`emergency` / `112` 경찰·`119` 소방·`1330` 관광통역안내) 시나리오 응답이 정상 반환되는지 데모 전 컨시어지 탭에서 1회 확인한다.
+- `recordsd --dev`는 서울/부산/제주/경주 데모 카탈로그(`SeedDevCatalog`)와 `devTravelerSubject`(`11111111-1111-4111-8111-111111111111`) 기본 동의를 메모리 시드하고, `opsd --dev`의 `/v2/internal/support/escalate`와 **동일한 `DEMO_SUPPORT_HMAC_KEY`**(`P05_SUPPORT_ESCALATION_HMAC_KEY` ↔ `--hmac-key`)로 서명 동기화한다.
+- 에스컬레이션 컨텍스트 스냅샷 및 컨시어지 메시지는 서버 측에서 `ScrubPII()`를 거치며, 응급 상황(`emergency` / `112` 경찰·`119` 소방·`1330` 관광통역안내) 시나리오 응답은 OpenAI 호출 없이 즉시 결정론적 핫라인으로 응답한다.
+
+#### `placesd` 외부 지도 타일 프록시·캐시 & `OPENAI_API_KEY` GPT Travel AI 런타임 주입
+- **외부 지도 타일 프록시 & 디스크 캐시 (`placesd --dev`, `:8098`)**:
+  - `start-demo-stack.sh`는 `placesd --dev --listen "${P09_PLACES_ADDR}" --map-cache-dir "${P09_MAP_CACHE_DIR}" --map-upstream "${P09_MAP_PROXY_UPSTREAM}"`로 기동되어 OpenStreetMap Standard(기본)와 OSM Humanitarian(폴백) 256×256 PNG 타일을 단일 오리진(`/v1/map/*`)으로 프록시·디스크 캐싱하며, 오프라인 장애 시에도 결정론적 PNG 폴백을 반환한다.
+  - 데모 전 서울·부산·제주·경주 타일을 사전 적재하려면 `--prewarm-maps`를 사용하거나 직접 실행한다:
+    ```bash
+    ./deploy/demo/start-demo-stack.sh --with-gateway --prewarm-maps
+    # 또는 단독 실행:
+    node deploy/demo/prewarm-map-tiles.mjs --gateway http://127.0.0.1:8080
+    ```
+- **`OPENAI_API_KEY` 보안 런타임 주입 (`recordsd` 전용)**:
+  - **절대 `demo.env.example`이나 Git 추적 파일에 API 키를 저장하지 않는다.** 현재 터미널 세션 메모리에서만 `export`하면 `start-demo-stack.sh`가 `recordsd` 프로세스에만 안전하게 전달하고(`opsd`/`placesd`/`indexer`/로그에 미노출), 키가 비어 있으면 결정론적/로컬 폴백으로 동작한다.
+    ```bash
+    read -s "OPENAI_API_KEY?Enter OpenAI API key: " && export OPENAI_API_KEY && echo ""
+    export OPENAI_MODEL="gpt-4o-mini"
+    export OPENAI_TIMEOUT_MS="10000"
+    ```
+- **원커맨드 Travel Map & Live OpenAI GPT 스모크 검증**:
+  ```bash
+  # Live OpenAI GPT 활성 시 (provider === "openai", PII 스크러빙, 119 빠른 응답, 256x256 PNG 타일 검증)
+  node deploy/demo/verify-travel-gpt.mjs --gateway http://127.0.0.1:8080 --require-openai
+
+  # 오프라인 / API 키 미설정 시 결정론적 폴백 검증
+  node deploy/demo/verify-travel-gpt.mjs --gateway http://127.0.0.1:8080 --allow-fallback
+  ```
+- *(참고: 시뮬레이터 검증 보고서 경계 — `docs/design-v3/SIMULATOR-VERIFICATION-REPORT.md`는 `SIMULATOR-AND-DEMO-ARCHITECTURE.md`의 시뮬레이터 검증 전용 문서로 유지하며 본 Runbook과 별도 관리한다.)*
 
 ---
 
@@ -614,6 +640,10 @@ export TABLET_SERIAL="<예: R52T40YYYYY>"
 # [필수/권장] Wave 0에서 확정한 단일 HTTPS 오리진 (path 없이 scheme+host만!)
 export NU54_P09_PUBLIC_ORIGIN="https://YOUR-GATEWAY-HOST"
 
+# [선택: 로컬 루프백/에뮬레이터 디버그 데모 전용] release APK 빌드 시에는 반드시 비워 둔다
+# adb -s emulator-5580 reverse tcp:8080 tcp:8080
+# export NU54_P09_DEV_ORIGIN="http://127.0.0.1:8080"
+
 # [필수] 보드 등록(W04) 권한 P-256 공개키 (04 + 128hex)
 export NU54_INSTALL_AUTHORITY_HEX="$(python3 -B products/p01-device-firmware/scripts/enroll_board.py authority-pin /path/to/enrollment-authority.pub)"
 
@@ -731,10 +761,12 @@ python3 -B products/p01-device-firmware/scripts/fw.py reset
    # 터미널 3: 고정 HTTPS 터널 (예: Tailscale Funnel 또는 Cloudflare Named Tunnel)
    tailscale funnel 8080
    ```
-3. **원샷 전체 서비스 헬스 & Supabase/P07 동기화 확인**:
+3. **원샷 전체 서비스 헬스 · Travel Map/GPT · Supabase/P07 동기화 확인**:
    ```bash
    curl -fsS "http://127.0.0.1:8080/demo/healthz"
-   # -> "ok": true 및 opsd, indexer, recordsd, p01-sim 모두 true 확인
+   # -> "ok": true 및 opsd, indexer, recordsd, p01-sim, placesd 모두 true 확인
+
+   node deploy/demo/verify-travel-gpt.mjs --gateway http://127.0.0.1:8080 --require-openai
    ```
 4. **Vercel P05 Ops Web 확인**:
    - Chrome에서 `https://YOUR-VERCEL-APP.vercel.app/ops/` 접속 (또는 `?api=https://YOUR-GATEWAY/ops-api&explorer=https://YOUR-GATEWAY/explorer`)

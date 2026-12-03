@@ -31,6 +31,9 @@ import {configuredDirectory} from './merchant/storeDirectory.ts';
 import ShopQr from './specs/NativeShopQr.ts';
 import {KitButton, TabBar, type ButtonVariant} from './ui/kit.tsx';
 import { TravelHome, type TravelBookingScope } from './travel/TravelHome.tsx';
+import { devTravelOrigin } from './travel/publicDeployment.ts';
+import { configureTravelDevBaseUrl, parseDevTravelOrigin } from './travel/privateClient.ts';
+import { configureTravelV3DevBaseUrl } from './travel/travelV3Client.ts';
 
 const OUTCOME_TEXT: Record<string, string> = {
   approved: '결제 완료',
@@ -432,9 +435,16 @@ function useKeyboardHeight(): number {
   return height;
 }
 
-/** The required agreements come first; nothing behind them is started before. */
+/** The required agreements come first; a single root SafeAreaProvider/SafeAreaView stays mounted across consent transition. */
 export default function App() {
-  return <ConsentGate><Shell /></ConsentGate>;
+  return (
+    <SafeAreaProvider>
+      <StatusBar barStyle="dark-content" />
+      <SafeAreaView style={styles.root}>
+        <ConsentGate><Shell /></ConsentGate>
+      </SafeAreaView>
+    </SafeAreaProvider>
+  );
 }
 
 function Shell() {
@@ -487,12 +497,22 @@ function Shell() {
     if (registrationFree) openStores();
     else openShopQr('');
   };
+  // Auto-wire validated dev/demo gateway origin in dev builds; strictly no-op in release builds when unset.
+  const resolvedDevOrigin = useMemo(() => parseDevTravelOrigin(devTravelOrigin), []);
+  useEffect(() => {
+    if (!resolvedDevOrigin) return;
+    configureTravelDevBaseUrl(resolvedDevOrigin);
+    configureTravelV3DevBaseUrl(resolvedDevOrigin);
+  }, [resolvedDevOrigin]);
   // The store list and store pages of this build; undefined while no entrance address is bound.
-  const storeDirectory = useMemo(() => configuredDirectory(), []);
+  const storeDirectory = useMemo(() => configuredDirectory(undefined, resolvedDevOrigin), [resolvedDevOrigin]);
   // A build that also binds its order contract orders from a store page without a registration. Every way to a
   // store then leads to the store finder, and nothing asks for a registration. A build with the entrance alone
   // shows store pages and keeps the earlier route for the order.
   const registrationFree = useMemo(() => ordersWithoutRegistration(), []);
+  // Dev/demo builds with validated devTravelOrigin can open public store menus via devEntrance
+  // without legacy per-branch mTLS registration; production builds stay strictly fail-closed.
+  const storePublicMenuReady = registrationFree || Boolean(resolvedDevOrigin);
   // The store finder, or one store's page first when a shortcut QR named it. Each opening is a new screen.
   const [finding, setFinding] = useState<{branch?: string; nonce: number}>();
   const openStores = useCallback((branch?: string) => {
@@ -500,6 +520,12 @@ function Shell() {
     setExploring(false);
     setFinding(previous => ({branch, nonce: (previous?.nonce ?? 0) + 1}));
   }, []);
+  const openStoreFromTravel = useCallback((branch?: string) => {
+    setTravel(false);
+    setMarketTravel(false);
+    setExploreService(undefined);
+    openStores(branch);
+  }, [openStores]);
   useEffect(()=>{
     let present=true;
     let receivedLiveLink=false;
@@ -674,15 +700,13 @@ function Shell() {
   // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [showTabs, shopping, exploring]);
   return (
-    <SafeAreaProvider>
-      <StatusBar barStyle="dark-content" />
-      <SafeAreaView style={styles.root}>
+    <>
         <View style={[styles.page, keyboard > 0 && {paddingBottom: keyboard}]}>
         {shopping ? <CustomerOrders tabbed={showTabs} initialOrder={shownOrder} openBoard={openBoard} key={incomingPaymentLink} initialCounterQr={counterQr} initialShopQr={shopQr} shopEntry={shopEntry} openShopQr={openShopQr} store={storeOrder} storeVisits={visits}
           // Only a build that takes the order from the store page sends a store QR there. With the entrance alone the
           // page's order button comes back here, and sending it to the page again would never end.
-          openStorePage={registrationFree ? openStores : undefined}
-          storeRoute={registrationFree ? {find: () => openStores(), open: openStoreOrder} : undefined}
+          openStorePage={storePublicMenuReady ? openStores : undefined}
+          storeRoute={storePublicMenuReady ? {find: () => openStores(), open: openStoreOrder} : undefined}
           openPayments={openPaymentList} openTravel={openTravelBookings} back={closePayments}
           initialLocator={orderLink} subscriptionLink={subscriptionLink} permission={bluetoothPermission} /> : finding && !renting ? <ScrollView
           contentContainerStyle={styles.finder} keyboardShouldPersistTaps="handled" testID="store-finder">
@@ -690,8 +714,8 @@ function Shell() {
             scan={ShopQr ? () => ShopQr!.scan() : undefined}
             back={() => { closeOverlays(); requestWallet('home'); }}
             order={store => {
-              // A build with its order contract bound orders without a registration; one without keeps the earlier route.
-              if (registrationFree) openStoreOrder(store);
+              // A build with its order contract bound (or validated dev origin) opens the store menu directly.
+              if (storePublicMenuReady) openStoreOrder(store);
               else { setFinding(undefined); openShopQr(makeEntranceQr(store.branch)); }
             }}
             payQr={raw => { setFinding(undefined); openPaymentList(raw); setShopping(true); }} />
@@ -704,8 +728,8 @@ function Shell() {
             <MarketLab back={closeMarket} permission={bluetoothPermission} openTravel={() => setMarketTravel(true)} />
           </View>
           {marketTravel && <TravelHome back={() => setMarketTravel(false)} backLabel="학습 시장으로 돌아가기"
-            permission={bluetoothPermission} />}
-        </View> : travel ? <TravelHome bookingScope={travelBooking} back={closeTravel} permission={bluetoothPermission} /> : exploring ? <ExploreHome
+            permission={bluetoothPermission} openStore={openStoreFromTravel} />}
+        </View> : travel ? <TravelHome bookingScope={travelBooking} back={closeTravel} permission={bluetoothPermission} openStore={openStoreFromTravel} /> : exploring ? <ExploreHome
           places={[
             {label: '여행지 찾기', detail: '지도와 목록에서 장소를 찾고 예약합니다', run: () => { setExploring(false); setTravel(true); }},
             {label: '매장 찾기', detail: '이름으로 매장을 찾아 매장 화면을 보고 미리 주문합니다', run: () => openStores()},
@@ -750,8 +774,7 @@ function Shell() {
           {key: 'explore', label: '둘러보기', run: () => { closeOverlays(); setExploring(true); }},
           {key: 'settings', label: '설정', run: openSettings},
         ]} />}
-      </SafeAreaView>
-    </SafeAreaProvider>
+    </>
   );
 }
 

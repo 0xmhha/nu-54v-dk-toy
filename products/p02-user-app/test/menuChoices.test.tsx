@@ -16,7 +16,7 @@ const mockCarts: CommerceCart[] = [];
 const mockJournals = new Map<string, string>();
 const mockThumb = Uint8Array.from({length: 900}, (_, i) => (i * 11) & 255);
 const mockThumbName = require('@noble/hashes/sha256').sha256(mockThumb).reduce((s: string, b: number) => s + b.toString(16).padStart(2, '0'), '');
-let mockPhotoReads = 0, mockServerDown = false, mockTaxed = false, mockPauseAtPay = false;
+let mockPhotoReads = 0, mockServerDown = false, mockTaxed = false, mockPauseAtPay = false, mockCookiePhoto = false;
 let mockState: unknown;
 let mockNearby = false, mockStock: number | undefined = 5, mockOffline = false, mockSoldOut = '-', mockEntropy = 0;
 const mockGroups: CommerceSkuOptions['groups'] = [
@@ -71,7 +71,10 @@ jest.mock('../src/specs/NativeCommerceHttp.ts', () => ({__esModule: true, defaul
     if (mockOffline) throw Object.assign(new Error('offline'), {code: 'COMMERCE_NETWORK_OFFLINE'});
     if (command.operation === 'catalog.read')
       return JSON.stringify({...reply, catalog: mockRows(false), catalogVersion: 1, catalogOptions: [{sku: 'latte', groups: mockGroups}], shop: mockShop,
-        catalogPhotos: [{sku: 'latte', photo: 'a'.repeat(64), thumb: mockThumbName}], ...(mockState ? {orderState: mockState} : {})});
+        catalogPhotos: [
+          {sku: 'latte', photo: 'a'.repeat(64), thumb: mockThumbName},
+          ...(mockCookiePhoto ? [{sku: 'cookie', photo: 'b'.repeat(64), thumb: mockThumbName}] : []),
+        ], ...(mockState ? {orderState: mockState} : {})});
     if (command.operation === 'catalog.photo') {
       mockPhotoReads++;
       if (mockServerDown) throw Object.assign(new Error('offline'), {code: 'COMMERCE_NETWORK_OFFLINE'});
@@ -123,6 +126,7 @@ beforeEach(() => {
   mockTaxed = false;
   mockState = undefined;
   mockPauseAtPay = false;
+  mockCookiePhoto = false;
 });
 
 test.each([false, true])('the combination the customer picked is the one that is ordered (nearby=%s)', async nearby => {
@@ -307,5 +311,19 @@ test('a test store with an automatic kitchen says so above the menu', async () =
   mockState = {mode: 'open', autoKitchen: true};
   await shopping(async tree => {
     expect(view(tree)).toContain('시험 매장 · 자동 주방: 주방 단계를 자동으로 기록하고');
+  });
+});
+
+test('a single-SKU row with a photo renders MenuPhoto directly on the menu list without affecting multi-choice rows', async () => {
+  const photo = (tree: Renderer.ReactTestRenderer) =>
+    tree.root
+      .findAll(node => typeof node.type === 'string' && node.props.source?.uri)
+      .map(node => [node.props.accessibilityLabel, node.props.source.uri]);
+  const settle = () => Renderer.act(async () => { await new Promise(resolve => setTimeout(resolve, 30)); });
+  mockCookiePhoto = true;
+  await shopping(async tree => {
+    await settle();
+    expect(photo(tree)).toEqual([['쿠키 메뉴 사진', 'data:image/jpeg;base64,' + mockBase64(mockThumb)]]);
+    expect(mockPhotoReads).toBe(1);
   });
 });

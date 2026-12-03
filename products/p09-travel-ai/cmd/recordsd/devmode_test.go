@@ -8,11 +8,13 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"io"
+	"log"
 	"net/http"
 	"net/http/httptest"
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -33,6 +35,8 @@ func TestDevModeFailClosedProdDatabaseEnvVars(t *testing.T) {
 		"P09_PRIVATE_DATABASE_URL",
 		"P09_APPROVED_CATALOG_DATABASE_URL",
 		"DATABASE_URL",
+		"PGHOST",
+		"PGDSN",
 	}
 	for _, envVar := range requiredBlocked {
 		t.Run(envVar, func(t *testing.T) {
@@ -101,6 +105,7 @@ func TestDevModeEndToEndRoutesOutboxAndOperatorReplySync(t *testing.T) {
 	for _, k := range forbiddenDevEnvVars {
 		t.Setenv(k, "")
 	}
+	t.Setenv("OPENAI_API_KEY", "")
 
 	// Mock P05 opsd --dev enforcing strict DisallowUnknownFields & canonical "<ts>.<body>" HMAC.
 	secret := []byte(defaultDevHMACSecret)
@@ -406,5 +411,218 @@ func TestDevModeEndToEndRoutesOutboxAndOperatorReplySync(t *testing.T) {
 	}
 	if rec := doReq(http.MethodGet, "/v1/private/profile", nil); rec.Code != 404 {
 		t.Fatalf("profile remained accessible after consent withdrawal: %d", rec.Code)
+	}
+}
+
+func TestDevModeAllRegionsRecommendationsAndOpenAIEndToEnd(t *testing.T) {
+	for _, k := range forbiddenDevEnvVars {
+		t.Setenv(k, "")
+	}
+	t.Setenv("OPENAI_API_KEY", "")
+
+	const sentinelKey = "sk-devmode-sentinel-never-log-54321"
+	var logBuf bytes.Buffer
+	origLog := log.Writer()
+	log.SetOutput(&logBuf)
+	defer log.SetOutput(origLog)
+
+	var openAICalls atomic.Int32
+	mockOpenAI := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		openAICalls.Add(1)
+		var chatReq struct {
+			Messages []struct {
+				Role    string `json:"role"`
+				Content string `json:"content"`
+			} `json:"messages"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&chatReq); err != nil || len(chatReq.Messages) < 2 {
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		userContent := chatReq.Messages[1].Content
+
+		var content string
+		switch {
+		case strings.Contains(userContent, `"candidates"`):
+			// Determine matching candidate ID from prompt so every region succeeds cleanly.
+			switch {
+			case strings.Contains(userContent, "busan-jagalchi-kitchen"):
+				content = `{"recommendations":[{"placeId":"busan-jagalchi-kitchen","reasons":["Fresh Busan seafood with instant Tax-Free"]}]}`
+			case strings.Contains(userContent, "jeju-aewol-roastery"):
+				content = `{"recommendations":[{"placeId":"jeju-aewol-roastery","reasons":["Oceanfront Jeju citrus coffee and Tax-Free"]}]}`
+			case strings.Contains(userContent, "gyeongju-hwangnidan-teahouse"):
+				content = `{"recommendations":[{"placeId":"gyeongju-hwangnidan-teahouse","reasons":["Historic Gyeongju hanok tea with Tax-Free"]}]}`
+			default:
+				content = `{"recommendations":[{"placeId":"nu54-flagship-cafe","reasons":["Flagship Seoul specialty cafe with instant Tax-Free"]}]}`
+			}
+		case strings.Contains(userContent, `"userMessage"`):
+			content = `{"reply":"Your pickup order is ready at NU54 Seoul Flagship Cafe with Instant Tax-Free.","actions":[{"kind":"open_screen","label":"View Map","target":"TravelMap"},{"kind":"check_order","label":"Check Orders","target":"CustomerOrders"}],"shouldEscalate":false}`
+		default:
+			content = `{"narrativeSummary":"A wonderful Seoul food and heritage adventure with instant KRWC Tax-Free savings.","farewellMessage":"Thank you for visiting Korea—see you again soon!"}`
+		}
+		respRaw, _ := json.Marshal(map[string]any{
+			"id": "chatcmpl-dev-1",
+			"choices": []map[string]any{
+				{"index": 0, "message": map[string]any{"role": "assistant", "content": content}},
+			},
+		})
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write(respRaw)
+	})
+
+	openAIClient, err := records.NewOpenAIClient(records.OpenAIConfig{
+		APIKey:  sentinelKey,
+		Model:   "gpt-4o-mini",
+		BaseURL: "http://127.0.0.1:18080/v1",
+		Client:  &http.Client{Transport: devHandlerRoundTripper{handler: mockOpenAI}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	now := time.Now().UTC().Truncate(time.Second)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	mockOps := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/v2/operations/state/"+devOpsBranchID {
+			writeDevJSON(w, http.StatusOK, map[string]any{
+				"orders": []map[string]any{
+					{
+						"saleId":          "bbbbbbbb-2222-4222-8222-bbbbbbbbbbbb",
+						"number":          101,
+						"status":          "ready",
+						"escrowState":     "locked",
+						"fulfillmentMode": "pickup",
+						"taxFreeApplied":  true,
+					},
+				},
+			})
+			return
+		}
+		http.NotFound(w, r)
+	})
+
+	ds, err := NewDevServer(ctx, DevConfig{
+		ListenAddr:        "127.0.0.1:8091",
+		P05URL:            defaultDevP05URL,
+		HMACKeySpec:       defaultDevHMACSecret,
+		HTTPClient:        &http.Client{Transport: devHandlerRoundTripper{handler: mockOps}},
+		OpenAI:            openAIClient,
+		Clock:             func() time.Time { return now },
+		DispatchInterval:  time.Hour,
+		ReplySyncInterval: time.Hour,
+	})
+	if err != nil {
+		t.Fatalf("NewDevServer with OpenAI failed: %v", err)
+	}
+	defer ds.Close()
+
+	doReq := func(method, path string, body any) *httptest.ResponseRecorder {
+		t.Helper()
+		var reader io.Reader
+		if body != nil {
+			raw, _ := json.Marshal(body)
+			reader = bytes.NewReader(raw)
+		}
+		req := httptest.NewRequest(method, path, reader)
+		if body != nil {
+			req.Header.Set("Content-Type", "application/json")
+		}
+		rec := httptest.NewRecorder()
+		ds.Handler.ServeHTTP(rec, req)
+		return rec
+	}
+
+	// 1. /healthz exposes safe boolean openaiEnabled=true and NEVER exposes API key.
+	hRec := doReq(http.MethodGet, "/healthz", nil)
+	if hRec.Code != 200 || !strings.Contains(hRec.Body.String(), `"openaiEnabled":true`) {
+		t.Fatalf("GET /healthz unexpected: %d %s", hRec.Code, hRec.Body.String())
+	}
+	if strings.Contains(hRec.Body.String(), sentinelKey) {
+		t.Fatal("OPENAI_API_KEY leaked in /healthz")
+	}
+
+	// 2. Every P02 region tab (seoul, busan, jeju, gyeongju) succeeds with zero 409 errors and provider="openai".
+	for _, region := range []string{"seoul", "busan", "jeju", "gyeongju"} {
+		rec := doReq(http.MethodPost, "/v1/private/recommendations/hybrid", map[string]any{
+			"id":              "a4aa517d-b258-4f88-bea1-00630c790cd5",
+			"region":          region,
+			"consentRevision": 1,
+			"catalogVersion":  1,
+			"expiresAt":       now.Add(48 * time.Hour),
+			"start":           now.Add(30 * time.Minute),
+			"end":             now.Add(5 * time.Hour),
+			"days":            1,
+		})
+		if rec.Code != 200 {
+			t.Fatalf("hybrid recommend for region=%s failed: %d %s", region, rec.Code, rec.Body.String())
+		}
+		if !strings.Contains(rec.Body.String(), `"provider":"openai"`) || !strings.Contains(rec.Body.String(), `"rankingMode":"hybrid_70_30"`) {
+			t.Fatalf("region=%s did not use OpenAI hybrid ranking: %s", region, rec.Body.String())
+		}
+	}
+
+	// 3. Concierge non-emergency -> provider="openai", role="assistant"; emergency -> short-circuit playbook_fallback!
+	sessID := "11111111-2222-4333-8444-555555555555"
+	if rec := doReq(http.MethodPost, "/v1/private/concierge/sessions", map[string]any{
+		"id":              sessID,
+		"consentRevision": 1,
+		"title":           "Order check",
+		"category":        "general",
+		"preferredLang":   "en",
+		"linkedSaleId":    "bbbbbbbb-2222-4222-8222-bbbbbbbbbbbb",
+	}); rec.Code != 200 {
+		t.Fatalf("create concierge session failed: %d %s", rec.Code, rec.Body.String())
+	}
+	msgRec := doReq(http.MethodPost, "/v1/private/concierge/messages", map[string]any{
+		"sessionId":       sessID,
+		"consentRevision": 1,
+		"body":            "Recommend a tax-free cafe near Myeongdong and check my order",
+	})
+	if msgRec.Code != 200 || !strings.Contains(msgRec.Body.String(), `"provider":"openai"`) || !strings.Contains(msgRec.Body.String(), `"role":"assistant"`) {
+		t.Fatalf("non-emergency concierge with OpenAI failed: %d %s", msgRec.Code, msgRec.Body.String())
+	}
+
+	callsBeforeEmergency := openAICalls.Load()
+	emRec := doReq(http.MethodPost, "/v1/private/concierge/messages", map[string]any{
+		"sessionId":       sessID,
+		"consentRevision": 1,
+		"body":            "help 112",
+	})
+	if emRec.Code != 200 || openAICalls.Load() != callsBeforeEmergency ||
+		!strings.Contains(emRec.Body.String(), `"provider":"playbook_fallback"`) ||
+		!strings.Contains(emRec.Body.String(), "112") || !strings.Contains(emRec.Body.String(), "119") || !strings.Contains(emRec.Body.String(), "1330") {
+		t.Fatalf("emergency short-circuit failed: code=%d callsDelta=%d body=%s", emRec.Code, openAICalls.Load()-callsBeforeEmergency, emRec.Body.String())
+	}
+
+	// 4. Memory + Recap -> provider="openai"
+	if rec := doReq(http.MethodPost, "/v1/private/memories", map[string]any{
+		"id":              "cccccccc-2222-4222-8222-cccccccccccc",
+		"consentRevision": 1,
+		"placeId":         "nu54-flagship-cafe",
+		"region":          "jongno",
+		"title":           "Flagship Coffee",
+		"mood":            "grateful",
+		"lat":             37.5706,
+		"lng":             126.9756,
+		"expenseKrw":      18000,
+		"taxSavedKrw":     1600,
+		"deleteAfter":     now.Add(15 * 24 * time.Hour),
+	}); rec.Code != 200 {
+		t.Fatalf("POST memory failed: %d %s", rec.Code, rec.Body.String())
+	}
+	recapRec := doReq(http.MethodPost, "/v1/private/recap/generate", map[string]any{
+		"consentRevision": 1,
+		"tripTitle":       "Seoul GPT Trip",
+		"preferredLang":   "en",
+	})
+	if recapRec.Code != 200 || !strings.Contains(recapRec.Body.String(), `"provider":"openai"`) || !strings.Contains(recapRec.Body.String(), `"totalTaxSavedKrw":1600`) {
+		t.Fatalf("POST recap with OpenAI failed: %d %s", recapRec.Code, recapRec.Body.String())
+	}
+
+	// 5. Secret hygiene: sentinel key never appeared in logs!
+	if strings.Contains(logBuf.String(), sentinelKey) {
+		t.Fatalf("OPENAI_API_KEY leaked into logs: %s", logBuf.String())
 	}
 }

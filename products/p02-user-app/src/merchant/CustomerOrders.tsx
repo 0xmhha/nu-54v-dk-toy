@@ -94,6 +94,7 @@ import {
 } from './subscriptions/SubscriptionScreen.tsx';
 import { ShopMenuCategories, shopMenuCategories } from './ShopMenuCategories';
 import { ChoiceCard, MenuChoices } from './MenuChoices.tsx';
+import { MenuPhoto } from './MenuPhoto.tsx';
 import { CustomerNearby } from './nearbyClient.ts';
 import { ShopDiscovery, type ShopMatch } from './ShopDiscovery.tsx';
 import ShopQr from '../specs/NativeShopQr.ts';
@@ -732,6 +733,7 @@ export function CustomerOrders({
           try {
             const menu = await actor.publishedMenu();
             if (!current()) return;
+            if (access.policy !== policyNow.current) keepPolicy(access.policy);
             const at = new Date(now() * 1000);
             menuCheckedAt.current = now();
             setCatalog(menu.catalog);
@@ -3607,6 +3609,15 @@ export function CustomerOrders({
               const needsRemoval = row.skuAvailable === undefined && commerceHasSiblingOption(row, cart);
               return (
                 <Fragment key={row.sku + '/' + row.optionKey}>{card}<View style={s.line}>
+                  {!row.choices && photos && row.photo && (
+                    <MenuPhoto
+                      cache={photos}
+                      name={row.photo.thumb}
+                      height={120}
+                      width={160}
+                      label={`${names.product} ${menuLocale === 'ko' ? '메뉴 사진' : 'photo'}`}
+                    />
+                  )}
                   <Text style={s.text}>
                     {names.name} ·{' '}
                     {orderMoney(row.unitPrice, row.asset, policy, 'charge')}

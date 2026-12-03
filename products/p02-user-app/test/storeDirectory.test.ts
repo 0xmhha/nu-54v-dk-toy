@@ -83,6 +83,34 @@ describe('the store list', () => {
     expect(configuredDirectory()).toBeUndefined();
     expect(configuredDirectory({origin: 'https://store.example', ca: 'MIIB' + 'A'.repeat(64), pin: 'ab'.repeat(32)})).toBeInstanceOf(StoreDirectory);
   });
+
+  test('a dev build with loopback/emulator dev origin creates a public StoreDirectory while rejecting cleartext remote hosts', async () => {
+    expect(configuredDirectory(undefined, '')).toBeUndefined();
+    expect(configuredDirectory(undefined, 'http://evil.example:8080')).toBeUndefined();
+    expect(configuredDirectory(undefined, 'http://192.168.1.50:8080')).toBeUndefined();
+
+    const fetchMock = jest.fn(async (url: string) => {
+      if (url === 'http://127.0.0.1:8080/v2/customer/stores') {
+        return {ok: true, status: 200, headers: new Headers(), json: async () => ({stores: [wire()]})};
+      }
+      if (url === `http://127.0.0.1:8080/v2/customer/stores/${cafe}`) {
+        return {ok: true, status: 200, headers: new Headers(), json: async () => wire()};
+      }
+      return {ok: false, status: 404, headers: new Headers(), json: async () => null};
+    });
+    const prevFetch = globalThis.fetch;
+    globalThis.fetch = fetchMock as unknown as typeof fetch;
+    try {
+      const devDir = configuredDirectory(undefined, 'http://127.0.0.1:8080');
+      expect(devDir).toBeInstanceOf(StoreDirectory);
+      const list = await devDir!.list();
+      expect(list.stores.map(s => s.branch)).toEqual([cafe]);
+      const storePage = await devDir!.page(cafe);
+      expect(storePage.name).toBe('여울 커피');
+    } finally {
+      globalThis.fetch = prevFetch;
+    }
+  });
 });
 
 describe('a store page', () => {

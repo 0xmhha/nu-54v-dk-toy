@@ -501,7 +501,7 @@ func TestConciergeSessionMessagesOllamaFallbackAndHMACEscalation(t *testing.T) {
 		"consentRevision": 1,
 		"body":            "Kiosk got stuck and scanned twice!",
 	})
-	if kioskRec.Code != 200 || !strings.Contains(kioskRec.Body.String(), `"provider":"deterministic_playbook"`) ||
+	if kioskRec.Code != 200 || !strings.Contains(kioskRec.Body.String(), `"provider":"playbook_fallback"`) ||
 		!strings.Contains(kioskRec.Body.String(), "OrderEscrow") || !strings.Contains(kioskRec.Body.String(), "locked") {
 		t.Fatalf("deterministic fallback failed: %d %s", kioskRec.Code, kioskRec.Body.String())
 	}

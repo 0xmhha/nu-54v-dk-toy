@@ -1,6 +1,7 @@
 import Http from '../specs/NativeCommerceHttp.ts';
+import {devTravelOrigin} from '../travel/publicDeployment.ts';
 import {approvedCustomerEntrance, type CustomerEntranceAnchor} from './customerEntranceDeployment.ts';
-import {EntranceError, entranceAnchor, entranceBusy, nativeEntrance, type EntrancePost, type EntranceReply} from './customerEntrance.ts';
+import {devEntrance, EntranceError, entranceAnchor, entranceBusy, nativeEntrance, type EntrancePost, type EntranceReply} from './customerEntrance.ts';
 
 // The stores a customer can pick in the app (traveller-services.md chapter 9 items 6 and 7): the list of stores
 // that chose to be listed, and one store's page. Both are read from the customer entrance before any proof and
@@ -147,9 +148,19 @@ export class StoreDirectory {
   }
 }
 
-/** The directory of this build, or undefined while no trust anchor is bound (customerEntranceDeployment.ts). */
-export const configuredDirectory = (anchor: CustomerEntranceAnchor | undefined = approvedCustomerEntrance) =>
-  entranceAnchor(anchor) ? new StoreDirectory(nativeEntrance(anchor)) : undefined;
+/**
+ * The directory of this build, or undefined while neither a pinned trust anchor nor a validated
+ * dev/demo gateway origin is bound. Production release builds leave `devTravelOrigin` empty so
+ * SPKI-pinned native TLS remains strictly fail-closed.
+ */
+export const configuredDirectory = (
+  anchor: CustomerEntranceAnchor | undefined = approvedCustomerEntrance,
+  devOrigin: string | undefined = devTravelOrigin,
+): StoreDirectory | undefined => {
+  if (entranceAnchor(anchor)) return new StoreDirectory(nativeEntrance(anchor));
+  const devPost = devEntrance(devOrigin);
+  return devPost ? new StoreDirectory(devPost) : undefined;
+};
 
 const fold = (value: string) => value.normalize('NFC').toLocaleLowerCase('ko-KR').replace(/\s+/g, '');
 /** Stores whose name contains what was typed, ignoring spaces and letter case. An empty search keeps them all. */

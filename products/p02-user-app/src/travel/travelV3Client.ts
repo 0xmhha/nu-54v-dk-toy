@@ -3,11 +3,15 @@
 // Matches backend schemas in travel-ai records/{profile,recommendation,concierge,memories}.go.
 
 import {
+  computeConsentExpiry,
   configureTravelDevBaseUrl,
+  DEFAULT_TRAVEL_CONSENT_RECIPIENT,
   getTravelDevBaseUrl,
+  makeTravelRequestUuid,
   privateTravel,
   type Consent,
   type Purpose,
+  type TravelPolicy,
 } from './privateClient.ts';
 import type {Place} from './catalog.ts';
 
@@ -356,6 +360,7 @@ export interface TripRecap {
   farewellMessage: string;
   shareableMarkdown: string;
   generatedAt: string;
+  provider?: string;
 }
 
 export interface GenerateRecapRequest {
@@ -380,6 +385,9 @@ export function haversineKm(lat1: number, lng1: number, lat2: number, lng2: numb
 }
 
 export function formatDistanceKm(km: number, lang: 'ko' | 'en' = 'ko'): string {
+  if (!Number.isFinite(km) || km <= 0) {
+    return '0 m';
+  }
   if (km < 1) {
     const meters = Math.max(10, Math.round(km * 1000));
     return lang === 'ko' ? `${meters} m` : `${meters} m`;
@@ -439,6 +447,46 @@ const EMERGENCY_KEYWORDS = [
 export function isUrgentEmergencyQuery(text: string): boolean {
   const lower = text.toLowerCase();
   return EMERGENCY_KEYWORDS.some(keyword => lower.includes(keyword));
+}
+
+/** User-facing AI vs deterministic rule-engine badge (contains zero internal product/screen codes). */
+export function formatProviderBadge(
+  provider: string | undefined,
+  ko: boolean,
+): {label: string; isAi: boolean} | undefined {
+  if (!provider || !provider.trim()) return undefined;
+  const lower = provider.trim().toLowerCase();
+  if (lower === 'openai' || lower.startsWith('openai/') || lower.startsWith('local/')) {
+    return {label: ko ? 'GPT AI 추천' : 'GPT AI', isAi: true};
+  }
+  return {label: ko ? '규칙 추천 · Rule Engine' : 'Rule Engine', isAi: false};
+}
+
+/**
+ * Shared consent grant helper used across TravelHome, TravelProfileScreen, TravelConciergeScreen,
+ * and TravelMemoriesScreen. Unifies recipient `'p09'`, caps lifetime cleanly (`min(7d, maxLifetime - 60s)`),
+ * and hydrates the authoritative Consent record from `GET /v1/private/consents` when POST returns `{receipt}`.
+ */
+export async function ensureTravelConsent(options: {
+  client: Pick<TravelV3Client, 'grantConsent'>;
+  purpose: Purpose;
+  current?: Consent;
+  policy?: TravelPolicy;
+  requestKey?: string;
+  nowMs?: number;
+}): Promise<Consent> {
+  const {client, purpose, current, policy, nowMs = Date.now()} = options;
+  const recipient = current?.recipient ?? policy?.recipient ?? DEFAULT_TRAVEL_CONSENT_RECIPIENT;
+  const expiresAt = computeConsentExpiry(policy?.maxLifetimeSeconds, nowMs);
+  return client.grantConsent({
+    purpose,
+    expectedRevision: current?.revision ?? 0,
+    policyVersion: policy?.version ?? current?.policyVersion ?? 1,
+    recipient,
+    requestKey: options.requestKey ?? makeTravelRequestUuid(),
+    accept: true,
+    expiresAt,
+  });
 }
 
 /* ---- Transport & Client ---- */
@@ -517,8 +565,38 @@ export class TravelV3Client {
   }
 
   async grantConsent(req: GrantConsentRequest): Promise<Consent> {
-    const res = await this.#transport<{consent?: Consent} & Partial<Consent>>('POST', '/v1/private/consents', req);
-    return (res.consent ?? res) as Consent;
+    const res = await this.#transport<{consent?: Consent; receipt?: string} & Partial<Consent>>(
+      'POST',
+      '/v1/private/consents',
+      req,
+    );
+    if (res?.consent && typeof res.consent.revision === 'number') {
+      return res.consent;
+    }
+    if (
+      typeof res?.purpose === 'string' &&
+      typeof res?.revision === 'number' &&
+      typeof res?.accepted === 'boolean'
+    ) {
+      return res as Consent;
+    }
+    // Canonical backend (`consent.go:238` / `devmode.go:941`) returns `{"receipt": ref}`.
+    // Refetch authoritative consent state from `GET /v1/private/consents`.
+    const latest = await this.getConsents();
+    const matched =
+      latest.find(c => c.purpose === req.purpose && (!res?.receipt || c.receipt === res.receipt)) ??
+      latest.find(c => c.purpose === req.purpose);
+    if (matched) return matched;
+    return {
+      purpose: req.purpose,
+      revision: req.expectedRevision + 1,
+      policyVersion: req.policyVersion,
+      recipient: req.recipient,
+      accepted: req.accept,
+      ...(req.object ? {object: req.object} : {}),
+      expiresAt: req.expiresAt ?? computeConsentExpiry(),
+      receipt: typeof res?.receipt === 'string' ? res.receipt : req.requestKey,
+    };
   }
 }
 

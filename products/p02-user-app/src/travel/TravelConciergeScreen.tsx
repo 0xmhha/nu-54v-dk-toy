@@ -2,8 +2,10 @@ import React, {useCallback, useEffect, useRef, useState} from 'react';
 import {Linking, Pressable, ScrollView, StyleSheet, Text, TextInput, View} from 'react-native';
 import {Card, Chip, KitButton, Row} from '../ui/kit.tsx';
 import {color, font, inputPlaceholder, radius, space, type} from '../ui/theme.ts';
-import {activeConsentFor, type Consent, type Purpose} from './privateClient.ts';
+import {activeConsentFor, makeTravelRequestUuid, type Consent, type Purpose} from './privateClient.ts';
 import {
+  ensureTravelConsent,
+  formatProviderBadge,
   isUrgentEmergencyQuery,
   TravelV3Client,
   type ConciergeCategory,
@@ -13,6 +15,7 @@ import {
   type EscalateConciergeResponse,
   type StructuredAction,
 } from './travelV3Client.ts';
+import {formatKSTTime} from './kstFormat.ts';
 
 export type ConciergeOrderContext = {
   saleId?: string;
@@ -105,19 +108,6 @@ function dispatchStateLabel(state: string, ko: boolean): string {
   return state;
 }
 
-function makeConsentRequestUuid(): string {
-  const bytes = new Uint8Array(16);
-  if (typeof crypto !== 'undefined' && typeof crypto.getRandomValues === 'function') {
-    crypto.getRandomValues(bytes);
-  } else {
-    for (let i = 0; i < 16; i++) bytes[i] = (i * 29 + 11) & 0xff;
-  }
-  bytes[6] = (bytes[6] & 0x0f) | 0x40;
-  bytes[8] = (bytes[8] & 0x3f) | 0x80;
-  const h = Array.from(bytes, b => b.toString(16).padStart(2, '0')).join('');
-  return `${h.slice(0, 8)}-${h.slice(8, 12)}-${h.slice(12, 16)}-${h.slice(16, 20)}-${h.slice(20)}`;
-}
-
 export function TravelConciergeScreen({
   client: providedClient,
   consentRevision: explicitConsentRevision,
@@ -140,6 +130,7 @@ export function TravelConciergeScreen({
   const [activeCategory, setActiveCategory] = useState<ConciergeCategory>('general');
   const [activeSeverity, setActiveSeverity] = useState<ConciergeSeverity>('low');
   const [lastPlaybook, setLastPlaybook] = useState('');
+  const [lastProvider, setLastProvider] = useState('');
   const [recommendEscalate, setRecommendEscalate] = useState(false);
   const [escalation, setEscalation] = useState<EscalateConciergeResponse>();
   const [draft, setDraft] = useState('');
@@ -201,14 +192,11 @@ export function TravelConciergeScreen({
         granted = await onGrantConsent('concierge');
       } else if (typeof client.grantConsent === 'function') {
         const prev = consents.find(c => c.purpose === 'concierge');
-        granted = await client.grantConsent({
+        granted = await ensureTravelConsent({
+          client,
           purpose: 'concierge',
-          expectedRevision: prev?.revision ?? 0,
-          policyVersion: prev?.policyVersion ?? 1,
-          recipient: prev?.recipient ?? 'travel-records',
-          requestKey: makeConsentRequestUuid(),
-          accept: true,
-          expiresAt: new Date(Date.now() + 14 * 24 * 3600_000).toISOString(),
+          current: prev,
+          requestKey: makeTravelRequestUuid(),
         });
       }
       if (granted && mountedRef.current) {
@@ -317,6 +305,7 @@ export function TravelConciergeScreen({
       setActiveCategory(reply.category);
       setActiveSeverity(reply.severity);
       setLastPlaybook(reply.playbook);
+      setLastProvider(reply.provider ?? '');
       setRecommendEscalate(reply.recommendEscalate);
       setMessages(prev => [...prev, reply.userMessage, reply.assistantMessage]);
       setDraft('');
@@ -387,16 +376,19 @@ export function TravelConciergeScreen({
       action.kind === 'open_screen' ||
       action.kind === 'check_order' ||
       action.kind === 'open_place' ||
-      action.kind === 'open_recap'
+      action.kind === 'open_recap' ||
+      action.kind === 'open_map'
     ) {
       const target =
-        action.kind === 'open_place' && action.target && !action.target.startsWith('place:')
-          ? `place:${action.target}`
-          : action.kind === 'open_recap'
-            ? action.target && !action.target.toLowerCase().startsWith('recap')
-              ? `recap:${action.target}`
-              : action.target ?? 'recap'
-            : action.target ?? action.id;
+        action.kind === 'open_map'
+          ? action.target || 'TravelMap'
+          : action.kind === 'open_place' && action.target && !action.target.startsWith('place:')
+            ? `place:${action.target}`
+            : action.kind === 'open_recap'
+              ? action.target && !action.target.toLowerCase().startsWith('recap')
+                ? `recap:${action.target}`
+                : action.target ?? 'recap'
+              : action.target ?? action.id;
       onNavigate?.(target);
       return;
     }
@@ -555,17 +547,22 @@ export function TravelConciergeScreen({
                 testID={`concierge-msg-${msg.seq}`}
               >
                 <Text style={[styles.roleTag, isUser && styles.userRoleTag]}>
-                  {isUser
-                    ? ko
-                      ? '나'
-                      : 'You'
-                    : msg.role === 'operator'
+                  {[
+                    isUser
                       ? ko
-                        ? '운영자'
-                        : 'Operator'
-                      : ko
-                        ? 'AI 컨시어지'
-                        : 'AI Concierge'}
+                        ? '나'
+                        : 'You'
+                      : msg.role === 'operator'
+                        ? ko
+                          ? '운영자'
+                          : 'Operator'
+                        : ko
+                          ? 'AI 컨시어지'
+                          : 'AI Concierge',
+                    msg.createdAt ? `${formatKSTTime(msg.createdAt)} KST` : '',
+                  ]
+                    .filter(Boolean)
+                    .join(' · ')}
                 </Text>
                 <Text style={[styles.bubbleBody, isUser && styles.userBody]}>{msg.body}</Text>
                 {!isUser && msg.structuredActions && msg.structuredActions.length > 0 && (
@@ -589,9 +586,19 @@ export function TravelConciergeScreen({
         )}
       </View>
 
-      {!!lastPlaybook && (
+      {(!!lastPlaybook || !!lastProvider) && (
         <View style={styles.rowBetween}>
-          <Chip label={`${ko ? '가이드' : 'Playbook'}: ${lastPlaybook}`} tone={activeSeverity === 'critical' ? 'wait' : 'ok'} />
+          {(() => {
+            const badge = formatProviderBadge(lastProvider, ko);
+            return badge ? (
+              <View testID="concierge-provider-badge">
+                <Chip label={badge.label} tone={badge.isAi ? 'ok' : 'off'} />
+              </View>
+            ) : null;
+          })()}
+          {!!lastPlaybook && (
+            <Chip label={`${ko ? '가이드' : 'Playbook'}: ${lastPlaybook}`} tone={activeSeverity === 'critical' ? 'wait' : 'ok'} />
+          )}
           {recommendEscalate && (
             <Chip label={ko ? '운영자 연결 권장' : 'Operator Escalation Recommended'} tone="wait" />
           )}

@@ -136,3 +136,53 @@ func TestCatalogNearbyFilteringRankingAndTags(t *testing.T) {
 		}
 	}
 }
+
+func TestNearbyTaxFreeCapabilitiesAndSeoulRegionAggregation(t *testing.T) {
+	now := time.Date(2026, 12, 3, 2, 0, 0, 0, time.UTC)
+	cat := SeedDevCatalog(now)
+
+	// Filtering by region="seoul" must match Jongno/Junggu/Yongsan places near central Seoul.
+	seoulNearby, err := cat.Nearby(NearbyQuery{
+		Latitude: 37.5706, Longitude: 126.9756, RadiusKm: 5.0, Region: "seoul",
+	})
+	if err != nil {
+		t.Fatalf("Nearby(region=seoul) failed: %v", err)
+	}
+	if len(seoulNearby) < 5 {
+		t.Fatalf("expected >=5 Seoul places within 5km, got %d", len(seoulNearby))
+	}
+
+	// Filtering by capability="tax_free" and "instant_tax_free" must succeed.
+	tfNearby, err := cat.Nearby(NearbyQuery{
+		Latitude: 37.5706, Longitude: 126.9756, RadiusKm: 10.0, Region: "seoul", Capability: "tax_free",
+	})
+	if err != nil || len(tfNearby) == 0 {
+		t.Fatalf("Nearby(capability=tax_free) failed: count=%d err=%v", len(tfNearby), err)
+	}
+	itfNearby, err := cat.Nearby(NearbyQuery{
+		Latitude: 37.5706, Longitude: 126.9756, RadiusKm: 10.0, Region: "seoul", Capability: "instant_tax_free",
+	})
+	if err != nil || len(itfNearby) == 0 {
+		t.Fatalf("Nearby(capability=instant_tax_free) failed: count=%d err=%v", len(itfNearby), err)
+	}
+
+	// Explicit tax_free capability makes a place IsTaxFreeEligible even with cost < 15000 and no pickup.
+	lowCostTaxFree := Place{
+		ID:           "mini-boutique",
+		Region:       "jongno",
+		Name:         "Mini Souvenir Boutique",
+		Address:      "1 Jongno",
+		BranchRef:    "11111111-1111-4111-8111-111111111111",
+		Capabilities: []string{"tax_free"},
+		PlanningCost: ptrStr("10000"),
+		PlanningUnit: ptrStr("KRW"),
+		Source:       "operator",
+		UpdatedAt:    now,
+	}
+	if !IsTaxFreeEligible(lowCostTaxFree, nil) {
+		t.Fatal("place with explicit tax_free capability should be tax-free eligible")
+	}
+	if IsTaxFreeEligible(lowCostTaxFree, map[string]bool{lowCostTaxFree.BranchRef: false}) {
+		t.Fatal("explicit taxFreeBranches=false override must still disable tax-free eligibility")
+	}
+}
