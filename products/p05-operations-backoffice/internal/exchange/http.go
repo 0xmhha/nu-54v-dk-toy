@@ -7,12 +7,13 @@ import (
 	"errors"
 	"math/big"
 	"net/http"
+	"slices"
+	"strconv"
 	"strings"
 	"time"
 
 	"github.com/0xmhha/nu-54v-dk-toy/packages/protocol/go/service"
 	"github.com/ethereum/go-ethereum/common"
-	"github.com/ethereum/go-ethereum/crypto"
 )
 
 // Engine wires the separated Quoter, Witness, Relayer, CircuitBreaker, and Reconciler.
@@ -30,16 +31,26 @@ type Engine struct {
 	Reconciler *Reconciler
 	// DevMode relaxes mTLS/Origin checks on operator routes ONLY when explicitly configured.
 	DevMode bool
+
+	quoteIPLimiter    *tokenBucketLimiter
+	quoteBoardLimiter *tokenBucketLimiter
+	submitIPLimiter   *tokenBucketLimiter
+	statusIPLimiter   *tokenBucketLimiter
+	ipActiveQuotes    *ipActiveQuoteTracker
 }
 
-// EngineConfig configures all separated keys and dependencies for Engine.
+// EngineConfig configures all separated keys/signers and dependencies for Engine.
 type EngineConfig struct {
 	Deployment    DeploymentConfig
 	Limits        LimitsConfig
+	RateLimits    RateLimitConfig
 	BreakerConfig CircuitBreakerConfig
 	QuoterKey     *ecdsa.PrivateKey
 	WitnessKey    *ecdsa.PrivateKey
 	RelayerKey    *ecdsa.PrivateKey
+	QuoterSigner  DigestSigner
+	WitnessSigner DigestSigner
+	RelayerSigner DigestSigner
 	Store         Store
 	PrimaryRate   RateProvider
 	SecondaryRate RateProvider
@@ -53,12 +64,21 @@ type EngineConfig struct {
 
 // NewEngine enforces strict key isolation (Quoter != Witness != Relayer) before constructing components.
 func NewEngine(cfg EngineConfig) (*Engine, error) {
-	if cfg.QuoterKey == nil || cfg.WitnessKey == nil || cfg.RelayerKey == nil {
+	qSigner, err := resolveRoleSigner(cfg.QuoterSigner, cfg.QuoterKey)
+	if err != nil {
 		return nil, ErrInvalidExchangeInput
 	}
-	qAddr := crypto.PubkeyToAddress(cfg.QuoterKey.PublicKey)
-	wAddr := crypto.PubkeyToAddress(cfg.WitnessKey.PublicKey)
-	rAddr := crypto.PubkeyToAddress(cfg.RelayerKey.PublicKey)
+	wSigner, err := resolveRoleSigner(cfg.WitnessSigner, cfg.WitnessKey)
+	if err != nil {
+		return nil, ErrInvalidExchangeInput
+	}
+	rSigner, err := resolveRoleSigner(cfg.RelayerSigner, cfg.RelayerKey)
+	if err != nil {
+		return nil, ErrInvalidExchangeInput
+	}
+	qAddr := qSigner.Address()
+	wAddr := wSigner.Address()
+	rAddr := rSigner.Address()
 	if qAddr == wAddr || qAddr == rAddr || wAddr == rAddr {
 		return nil, ErrSharedRoleKeys
 	}
@@ -72,32 +92,38 @@ func NewEngine(cfg EngineConfig) (*Engine, error) {
 		cfg.BreakerConfig.ProviderAddr = cfg.Deployment.RateProviderAddr
 	}
 	breaker := NewCircuitBreaker(cfg.BreakerConfig, cfg.Store, cfg.Clock)
-	quoter, err := NewQuoter(cfg.QuoterKey, cfg.Deployment, cfg.Limits, cfg.PrimaryRate, cfg.SecondaryRate, breaker, cfg.Liquidity, cfg.Store, cfg.Clock)
+	quoter, err := NewQuoterWithSigner(qSigner, cfg.Deployment, cfg.Limits, cfg.PrimaryRate, cfg.SecondaryRate, breaker, cfg.Liquidity, cfg.Store, cfg.Clock)
 	if err != nil {
 		return nil, err
 	}
-	witness, err := NewWitness(cfg.WitnessKey, cfg.Deployment, cfg.Verifier, cfg.Clock)
+	witness, err := NewWitnessWithSigner(wSigner, cfg.Deployment, cfg.Verifier, cfg.Clock)
 	if err != nil {
 		return nil, err
 	}
-	relayer, err := NewRelayer(cfg.RelayerKey, cfg.Deployment, witness, cfg.Submitter, breaker, cfg.Store, cfg.Clock)
+	relayer, err := NewRelayerWithSigner(rSigner, cfg.Deployment, witness, cfg.Submitter, breaker, cfg.Store, cfg.Clock)
 	if err != nil {
 		return nil, err
 	}
 	reconciler := NewReconciler(cfg.Store, relayer, breaker, cfg.BreakerConfig.MaxCompletionLag, cfg.ChainviewURL, cfg.Clock)
+	rl := cfg.RateLimits.withDefaults()
 	return &Engine{
-		Deployment: cfg.Deployment,
-		Limits:     cfg.Limits.withDefaults(),
-		Store:      cfg.Store,
-		Primary:    cfg.PrimaryRate,
-		Secondary:  cfg.SecondaryRate,
-		Liquidity:  cfg.Liquidity,
-		Breaker:    breaker,
-		Quoter:     quoter,
-		Witness:    witness,
-		Relayer:    relayer,
-		Reconciler: reconciler,
-		DevMode:    cfg.DevMode,
+		Deployment:        cfg.Deployment,
+		Limits:            cfg.Limits.withDefaults(),
+		Store:             cfg.Store,
+		Primary:           cfg.PrimaryRate,
+		Secondary:         cfg.SecondaryRate,
+		Liquidity:         cfg.Liquidity,
+		Breaker:           breaker,
+		Quoter:            quoter,
+		Witness:           witness,
+		Relayer:           relayer,
+		Reconciler:        reconciler,
+		DevMode:           cfg.DevMode,
+		quoteIPLimiter:    newTokenBucketLimiter(rl.QuoteIPBurst, rl.QuoteIPPerMinute, cfg.Clock),
+		quoteBoardLimiter: newTokenBucketLimiter(rl.QuoteBoardBurst, rl.QuoteBoardPerMinute, cfg.Clock),
+		submitIPLimiter:   newTokenBucketLimiter(rl.SubmitIPBurst, rl.SubmitIPPerMinute, cfg.Clock),
+		statusIPLimiter:   newTokenBucketLimiter(rl.StatusIPBurst, rl.StatusIPPerMinute, cfg.Clock),
+		ipActiveQuotes:    newIPActiveQuoteTracker(rl.MaxActiveQuotesIP, cfg.Clock),
 	}, nil
 }
 
@@ -110,15 +136,43 @@ func (e *Engine) RegisterPublic(mux *http.ServeMux) {
 	mux.HandleFunc("POST /v2/exchange/reverse/submit", e.HandleReverseSubmit)
 }
 
-// RegisterOperations registers operator-only exchange overview & circuit breaker control routes.
+// IsExchangeAdminPrincipal returns true if the authenticated principal holds the dedicated
+// exchange-admin role or an explicit exchange:circuit-breaker grant operation (P05-03).
+func IsExchangeAdminPrincipal(p service.Principal) bool {
+	if p.Role == "exchange-admin" {
+		return true
+	}
+	for _, g := range p.Grants {
+		if slices.Contains(g.Operations, "exchange:circuit-breaker") {
+			return true
+		}
+	}
+	return false
+}
+
+// RegisterOperations registers operator-only exchange overview & exchange-admin circuit breaker routes.
+// Regular "operator" principals may inspect overview but cannot trip/reset the circuit breaker unless
+// they hold role "exchange-admin" or an explicit "exchange:circuit-breaker" grant.
 func (e *Engine) RegisterOperations(mux *http.ServeMux, auth func(*http.Request) (service.Principal, bool), origin string) {
+	e.RegisterOperationsWithAdmin(mux, auth, nil, origin)
+}
+
+// RegisterOperationsWithAdmin registers operator overview and exchange-admin circuit-breaker control routes
+// using distinct authorization checks.
+func (e *Engine) RegisterOperationsWithAdmin(
+	mux *http.ServeMux,
+	operatorAuth func(*http.Request) (service.Principal, bool),
+	adminAuth func(*http.Request) (service.Principal, bool),
+	origin string,
+) {
 	mux.HandleFunc("GET /v2/operations/exchange/overview", func(w http.ResponseWriter, r *http.Request) {
 		if !e.DevMode {
-			if auth == nil {
+			if operatorAuth == nil {
 				http.NotFound(w, r)
 				return
 			}
-			if _, ok := auth(r); !ok {
+			p, ok := operatorAuth(r)
+			if !ok || (p.Role != "operator" && p.Role != "exchange-admin") {
 				http.NotFound(w, r)
 				return
 			}
@@ -127,14 +181,26 @@ func (e *Engine) RegisterOperations(mux *http.ServeMux, auth func(*http.Request)
 	})
 	mux.HandleFunc("POST /v2/operations/exchange/circuit-breaker", func(w http.ResponseWriter, r *http.Request) {
 		if !e.DevMode {
-			if auth == nil {
-				http.NotFound(w, r)
-				return
-			}
-			if _, ok := auth(r); !ok || origin == "" || r.Header.Get("Origin") != origin ||
+			if origin == "" || r.Header.Get("Origin") != origin ||
 				!strings.HasPrefix(strings.TrimSpace(r.Header.Get("Content-Type")), "application/json") {
 				http.NotFound(w, r)
 				return
+			}
+			if adminAuth != nil {
+				if _, ok := adminAuth(r); !ok {
+					http.NotFound(w, r)
+					return
+				}
+			} else {
+				if operatorAuth == nil {
+					http.NotFound(w, r)
+					return
+				}
+				p, ok := operatorAuth(r)
+				if !ok || !IsExchangeAdminPrincipal(p) {
+					http.NotFound(w, r)
+					return
+				}
 			}
 		}
 		e.HandleCircuitBreaker(w, r)
@@ -148,39 +214,99 @@ func writeExchangeJSON(w http.ResponseWriter, status int, payload any) {
 	_ = json.NewEncoder(w).Encode(payload)
 }
 
+func writeExchangeRateLimited(w http.ResponseWriter, wait time.Duration) {
+	secs := int((wait + time.Second - 1) / time.Second)
+	if secs < 1 {
+		secs = 1
+	}
+	w.Header().Set("Retry-After", strconv.Itoa(secs))
+	writeExchangeJSON(w, http.StatusTooManyRequests, map[string]string{
+		"status": "error",
+		"error":  "RATE_LIMITED",
+		"detail": "rate limit exceeded",
+	})
+}
+
+// sanitizePublicErrorReason strips internal RPC/node details from persisted order error strings
+// before returning them on unauthenticated public /v2/exchange/* endpoints (H-05).
+func sanitizePublicErrorReason(raw string) string {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return ""
+	}
+	lower := strings.ToLower(trimmed)
+	if strings.Contains(lower, "http://") || strings.Contains(lower, "https://") ||
+		strings.Contains(lower, "ws://") || strings.Contains(lower, "wss://") ||
+		strings.Contains(lower, "dial tcp") || strings.Contains(lower, "connection refused") ||
+		strings.Contains(lower, "eof") || strings.Contains(lower, "postgres") ||
+		strings.Contains(lower, "sqlstate") || strings.Contains(lower, "json-rpc") {
+		return "internal settlement error"
+	}
+	if strings.Contains(lower, "revert") {
+		return "on-chain execution reverted"
+	}
+	if strings.Contains(lower, "invalid") && strings.Contains(lower, "signature") {
+		return "invalid authorization signature"
+	}
+	return "settlement processing failed"
+}
+
 func writeExchangeError(w http.ResponseWriter, err error) {
-	status := http.StatusBadRequest
-	code := string(service.BadRequest)
+	status := http.StatusInternalServerError
+	code := "INTERNAL_ERROR"
+	detail := "internal settlement error"
 	switch {
-	case errors.Is(err, ErrCircuitBreakerTripped), errors.Is(err, ErrRateStale), errors.Is(err, ErrRateSpreadExceeded), errors.Is(err, ErrRateJumpExceeded):
+	case errors.Is(err, ErrRateLimited), errors.Is(err, ErrTooManyActiveQuotes):
+		status = http.StatusTooManyRequests
+		code = "RATE_LIMITED"
+		detail = "rate limit exceeded"
+	case errors.Is(err, ErrCircuitBreakerTripped), errors.Is(err, ErrRateStale),
+		errors.Is(err, ErrRateSpreadExceeded), errors.Is(err, ErrRateJumpExceeded),
+		errors.Is(err, ErrRateUnavailable):
 		status = http.StatusServiceUnavailable
 		code = "CIRCUIT_BREAKER_TRIPPED"
+		detail = "exchange rate circuit breaker active"
 	case errors.Is(err, ErrInsufficientLiquidity):
 		status = http.StatusConflict
 		code = "INSUFFICIENT_LIQUIDITY"
+		detail = "insufficient pool liquidity"
 	case errors.Is(err, ErrFirstPairCapExceeded):
 		status = http.StatusConflict
 		code = "FIRST_PAIR_CAP_EXCEEDED"
+		detail = "first-pair top-up exceeds limit"
 	case errors.Is(err, ErrLimitExceeded):
 		status = http.StatusConflict
 		code = "LIMIT_EXCEEDED"
+		detail = "swap amount exceeds configured limit"
 	case errors.Is(err, ErrQuoteExpired):
 		status = http.StatusConflict
 		code = string(service.Expired)
+		detail = "quote expired"
+	case errors.Is(err, ErrInvalidAuthSig):
+		status = http.StatusBadRequest
+		code = "INVALID_AUTHORIZATION_SIG"
+		detail = "invalid EIP-3009 authorization signature"
+	case errors.Is(err, ErrInvalidExchangeInput):
+		status = http.StatusBadRequest
+		code = "INVALID_QUOTE"
+		detail = "invalid exchange request"
 	case errors.Is(err, ErrOrderNotFound):
 		status = http.StatusNotFound
 		code = "NOT_FOUND"
+		detail = "order not found"
 	case errors.Is(err, ErrReceiptNotFinal):
 		status = http.StatusAccepted
 		code = "AWAITING_FINALITY"
+		detail = "awaiting block finality"
 	case errors.Is(err, ErrChainSubmitFailed):
 		status = http.StatusBadGateway
 		code = "RELAY_FAILED"
+		detail = "internal settlement error"
 	}
 	writeExchangeJSON(w, status, map[string]string{
 		"status": "error",
 		"error":  code,
-		"detail": err.Error(),
+		"detail": detail,
 	})
 }
 
@@ -192,9 +318,25 @@ func decodeExchangeBody(w http.ResponseWriter, r *http.Request, dst any) bool {
 
 // HandleForwardQuote serves POST /v2/exchange/forward/quote.
 func (e *Engine) HandleForwardQuote(w http.ResponseWriter, r *http.Request) {
+	ip := exchangeClientIP(r)
+	if allowed, wait := e.quoteIPLimiter.allow(ip); !allowed {
+		writeExchangeRateLimited(w, wait)
+		return
+	}
 	var req ForwardQuoteRequest
 	if !decodeExchangeBody(w, r, &req) {
 		writeExchangeError(w, ErrInvalidExchangeInput)
+		return
+	}
+	boardKey := strings.ToLower(strings.TrimSpace(req.Board))
+	if boardKey != "" {
+		if allowed, wait := e.quoteBoardLimiter.allow(boardKey); !allowed {
+			writeExchangeRateLimited(w, wait)
+			return
+		}
+	}
+	if !e.ipActiveQuotes.canOpen(ip) {
+		writeExchangeRateLimited(w, time.Second)
 		return
 	}
 	resp, err := e.Quoter.QuoteForward(r.Context(), req)
@@ -202,6 +344,7 @@ func (e *Engine) HandleForwardQuote(w http.ResponseWriter, r *http.Request) {
 		writeExchangeError(w, err)
 		return
 	}
+	e.ipActiveQuotes.record(ip, time.Unix(int64(resp.ExpiresAt), 0).UTC())
 	writeExchangeJSON(w, http.StatusOK, resp)
 }
 
@@ -213,6 +356,11 @@ type forwardSubmitRequest struct {
 
 // HandleForwardSubmit serves POST /v2/exchange/forward/submit.
 func (e *Engine) HandleForwardSubmit(w http.ResponseWriter, r *http.Request) {
+	ip := exchangeClientIP(r)
+	if allowed, wait := e.submitIPLimiter.allow(ip); !allowed {
+		writeExchangeRateLimited(w, wait)
+		return
+	}
 	var req forwardSubmitRequest
 	if !decodeExchangeBody(w, r, &req) {
 		writeExchangeError(w, ErrInvalidExchangeInput)
@@ -231,12 +379,17 @@ func (e *Engine) HandleForwardSubmit(w http.ResponseWriter, r *http.Request) {
 		"rate":           order.Rate,
 		"txHash11155111": order.TxHash11155111,
 		"txHash8283":     order.TxHash8283,
-		"errorReason":    order.ErrorReason,
+		"errorReason":    sanitizePublicErrorReason(order.ErrorReason),
 	})
 }
 
 // HandleStatus serves GET /v2/exchange/status/{depositId} for both forward deposits and reverse redeems.
 func (e *Engine) HandleStatus(w http.ResponseWriter, r *http.Request) {
+	ip := exchangeClientIP(r)
+	if allowed, wait := e.statusIPLimiter.allow(ip); !allowed {
+		writeExchangeRateLimited(w, wait)
+		return
+	}
 	id := r.PathValue("depositId")
 	if !isHex32(id) {
 		writeExchangeError(w, ErrInvalidExchangeInput)
@@ -253,7 +406,7 @@ func (e *Engine) HandleStatus(w http.ResponseWriter, r *http.Request) {
 			"rate":           fwd.Rate,
 			"txHash11155111": fwd.TxHash11155111,
 			"txHash8283":     fwd.TxHash8283,
-			"errorReason":    fwd.ErrorReason,
+			"errorReason":    sanitizePublicErrorReason(fwd.ErrorReason),
 		})
 		return
 	}
@@ -269,7 +422,7 @@ func (e *Engine) HandleStatus(w http.ResponseWriter, r *http.Request) {
 			"rate":           rev.Rate,
 			"txHash8283":     rev.TxHash8283,
 			"txHash11155111": rev.TxHash11155111,
-			"errorReason":    rev.ErrorReason,
+			"errorReason":    sanitizePublicErrorReason(rev.ErrorReason),
 		})
 		return
 	}
@@ -278,9 +431,25 @@ func (e *Engine) HandleStatus(w http.ResponseWriter, r *http.Request) {
 
 // HandleReverseQuote serves POST /v2/exchange/reverse/quote.
 func (e *Engine) HandleReverseQuote(w http.ResponseWriter, r *http.Request) {
+	ip := exchangeClientIP(r)
+	if allowed, wait := e.quoteIPLimiter.allow(ip); !allowed {
+		writeExchangeRateLimited(w, wait)
+		return
+	}
 	var req ReverseQuoteRequest
 	if !decodeExchangeBody(w, r, &req) {
 		writeExchangeError(w, ErrInvalidExchangeInput)
+		return
+	}
+	boardKey := strings.ToLower(strings.TrimSpace(req.Board))
+	if boardKey != "" {
+		if allowed, wait := e.quoteBoardLimiter.allow(boardKey); !allowed {
+			writeExchangeRateLimited(w, wait)
+			return
+		}
+	}
+	if !e.ipActiveQuotes.canOpen(ip) {
+		writeExchangeRateLimited(w, time.Second)
 		return
 	}
 	resp, err := e.Quoter.QuoteReverse(r.Context(), req)
@@ -288,11 +457,17 @@ func (e *Engine) HandleReverseQuote(w http.ResponseWriter, r *http.Request) {
 		writeExchangeError(w, err)
 		return
 	}
+	e.ipActiveQuotes.record(ip, time.Unix(int64(resp.ExpiresAt), 0).UTC())
 	writeExchangeJSON(w, http.StatusOK, resp)
 }
 
 // HandleReverseSubmit serves POST /v2/exchange/reverse/submit.
 func (e *Engine) HandleReverseSubmit(w http.ResponseWriter, r *http.Request) {
+	ip := exchangeClientIP(r)
+	if allowed, wait := e.submitIPLimiter.allow(ip); !allowed {
+		writeExchangeRateLimited(w, wait)
+		return
+	}
 	var req ReverseSubmitInput
 	if !decodeExchangeBody(w, r, &req) {
 		writeExchangeError(w, ErrInvalidExchangeInput)
@@ -310,7 +485,7 @@ func (e *Engine) HandleReverseSubmit(w http.ResponseWriter, r *http.Request) {
 		"state":          order.State,
 		"usdcAmount":     order.USDCAmount,
 		"wonAmount":      order.WonAmount,
-		"errorReason":    order.ErrorReason,
+		"errorReason":    sanitizePublicErrorReason(order.ErrorReason),
 	}
 	if order.CompleteTxHash8283 != "" {
 		resp["completeTxHash8283"] = order.CompleteTxHash8283

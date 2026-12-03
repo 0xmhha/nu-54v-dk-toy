@@ -471,9 +471,23 @@ static void test_hd_eip712_attestation_and_crypto(void)
 	memcpy(r.version, "1", 1);
 	r.ver_len = 1;
 
-	uint8_t pre[NU54_LOCAL_PREIMAGE_SIZE], dig[32], raw[64], sig65[65], rec[20];
+	uint8_t pre[NU54_LOCAL_PREIMAGE_SIZE], pre_recv[NU54_LOCAL_PREIMAGE_SIZE], dig[32], raw[64], sig65[65], rec[20];
 	assert(nu54_hw_v2_return_v2_preimage(&r, evm_addr, pre) == 0);
+	assert(nu54_hw_v2_return_v2_preimage_for(&r, evm_addr, false, pre_recv) == 0);
+	assert(memcmp(pre, pre_recv, sizeof(pre)) == 0);
 	nu54_keccak256(pre, sizeof(pre), dig);
+	assert(device_spending_hd_sign_account(NU54_SPEND_CHAIN_STABLENET, 0, dig, pub33, evm_addr, raw) == 0);
+	assert(nu54_sig_finish(dig, raw, evm_addr, sig65) == NU54_SIG_OK);
+	assert(nu54_sig_recover(dig, sig65, 65, rec) == NU54_SIG_OK);
+	assert(memcmp(rec, evm_addr, 20) == 0);
+
+	/* H-01: Verify ReceiveWithAuthorization preimage for WonReturnVault differs from TransferWithAuthorization */
+	assert(nu54_hw_v2_return_v2_is_vault(&r, r.to_address, true));
+	assert(!nu54_hw_v2_return_v2_is_vault(&r, r.to_address, false));
+	assert(nu54_hw_v2_return_v2_preimage_for(&r, evm_addr, true, pre_recv) == 0);
+	assert(memcmp(pre, pre_recv, 34) == 0);
+	assert(memcmp(pre + 34, pre_recv + 34, 32) != 0);
+	nu54_keccak256(pre_recv, sizeof(pre_recv), dig);
 	assert(device_spending_hd_sign_account(NU54_SPEND_CHAIN_STABLENET, 0, dig, pub33, evm_addr, raw) == 0);
 	assert(nu54_sig_finish(dig, raw, evm_addr, sig65) == NU54_SIG_OK);
 	assert(nu54_sig_recover(dig, sig65, 65, rec) == NU54_SIG_OK);

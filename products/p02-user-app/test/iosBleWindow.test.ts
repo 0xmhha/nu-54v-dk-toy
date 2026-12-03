@@ -285,3 +285,20 @@ describe('H-05 iOS BLE SW4 advertising window state forwarding', () => {
     });
   });
 });
+
+describe('HW-04 iOS BLE ATT MTU cap in RenterBle.mm', () => {
+  it('computes ATT MTU from CBCharacteristicWriteWithoutResponse clamped to [23, 247]', () => {
+    const notifyMatch =
+      /peripheral:\(CBPeripheral \*\)p didUpdateNotificationStateForCharacteristic:\(CBCharacteristic \*\)c error:\(NSError \*\)error\s*\{[\s\S]*?\n\}/.exec(
+        iosBleSource,
+      );
+    expect(notifyMatch).not.toBeNull();
+    const notifyBody = notifyMatch![0];
+
+    expect(notifyBody).toContain('CBCharacteristicWriteWithoutResponse');
+    expect(notifyBody).not.toContain('CBCharacteristicWriteWithResponse');
+    expect(notifyBody).toContain('247');
+    expect(notifyBody).toContain('23');
+    expect(notifyBody).toMatch(/MIN\([\s\S]*maxPayload\s*\+\s*3[\s\S]*247\)/);
+  });
+});

@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"crypto/ecdsa"
 	"crypto/ed25519"
@@ -114,17 +115,6 @@ func (c *pgOpenOrdersChecker) CountOpenOrders(ctx context.Context, board common.
 	return count, err
 }
 
-type staticOpenOrdersChecker struct {
-	counts map[common.Address]int
-}
-
-func (c staticOpenOrdersChecker) CountOpenOrders(_ context.Context, board common.Address) (int, error) {
-	if c.counts == nil {
-		return 0, nil
-	}
-	return c.counts[board], nil
-}
-
 // rpcBoardBalanceReader reads live KRWC ERC-20 balance on StableNet (8283) scaled to 0.01 won.
 type rpcBoardBalanceReader struct {
 	client   *ethclient.Client
@@ -159,29 +149,15 @@ func (r *rpcBoardBalanceReader) ResidualWon(ctx context.Context, board common.Ad
 	return new(big.Int).Quo(bal, scale), nil
 }
 
-type staticBoardBalanceReader struct {
-	balances map[common.Address]*big.Int
-}
-
-func (r staticBoardBalanceReader) ResidualWon(_ context.Context, board common.Address) (*big.Int, error) {
-	if r.balances != nil {
-		if v, ok := r.balances[board]; ok && v != nil {
-			return new(big.Int).Set(v), nil
-		}
-	}
-	return new(big.Int), nil
-}
-
-// loadRentalDeviceKeyLookup loads provisioned 32-byte Ed25519 hardware identity keys from
-// P05_RENTAL_DEVICE_KEYS_FILE or P05_RENTAL_DEVICE_KEYS_JSON. Always returns a non-nil lookup;
-// unknown devices return nil so RentalRedeemOrchestrator fails closed.
-func loadRentalDeviceKeyLookup() (settlement.DeviceKeyLookup, error) {
+// loadRentalDeviceKeys loads provisioned 32-byte Ed25519 hardware identity keys from
+// P05_RENTAL_DEVICE_KEYS_FILE or P05_RENTAL_DEVICE_KEYS_JSON.
+func loadRentalDeviceKeys() (map[string]ed25519.PublicKey, settlement.DeviceKeyLookup, error) {
 	keys := make(map[string]ed25519.PublicKey)
 	var raw []byte
 	if path := strings.TrimSpace(os.Getenv("P05_RENTAL_DEVICE_KEYS_FILE")); path != "" {
 		data, err := os.ReadFile(path)
 		if err != nil {
-			return nil, fmt.Errorf("cannot read P05_RENTAL_DEVICE_KEYS_FILE: %w", err)
+			return nil, nil, fmt.Errorf("cannot read P05_RENTAL_DEVICE_KEYS_FILE: %w", err)
 		}
 		raw = data
 	} else if inline := strings.TrimSpace(os.Getenv("P05_RENTAL_DEVICE_KEYS_JSON")); inline != "" {
@@ -190,18 +166,18 @@ func loadRentalDeviceKeyLookup() (settlement.DeviceKeyLookup, error) {
 	if len(raw) > 0 {
 		var entries map[string]string
 		if err := json.Unmarshal(raw, &entries); err != nil {
-			return nil, fmt.Errorf("invalid rental device keys JSON: %w", err)
+			return nil, nil, fmt.Errorf("invalid rental device keys JSON: %w", err)
 		}
 		for k, hexPub := range entries {
 			clean := strings.TrimPrefix(strings.ToLower(strings.TrimSpace(hexPub)), "0x")
 			pub, err := hex.DecodeString(clean)
 			if err != nil || len(pub) != ed25519.PublicKeySize {
-				return nil, fmt.Errorf("invalid Ed25519 public key for %q", k)
+				return nil, nil, fmt.Errorf("invalid Ed25519 public key for %q", k)
 			}
 			keys[strings.ToLower(strings.TrimSpace(k))] = ed25519.PublicKey(pub)
 		}
 	}
-	return func(branch, device string) ed25519.PublicKey {
+	lookup := func(branch, device string) ed25519.PublicKey {
 		b := strings.ToLower(strings.TrimSpace(branch))
 		d := strings.ToLower(strings.TrimSpace(device))
 		if pub, ok := keys[b+"/"+d]; ok {
@@ -211,7 +187,42 @@ func loadRentalDeviceKeyLookup() (settlement.DeviceKeyLookup, error) {
 			return append(ed25519.PublicKey(nil), pub...)
 		}
 		return nil
-	}, nil
+	}
+	return keys, lookup, nil
+}
+
+// loadRentalDeviceKeyLookup loads provisioned 32-byte Ed25519 hardware identity keys from
+// P05_RENTAL_DEVICE_KEYS_FILE or P05_RENTAL_DEVICE_KEYS_JSON. Always returns a non-nil lookup;
+// unknown devices return nil so RentalRedeemOrchestrator fails closed.
+func loadRentalDeviceKeyLookup() (settlement.DeviceKeyLookup, error) {
+	_, lookup, err := loadRentalDeviceKeys()
+	return lookup, err
+}
+
+// loadRentalOperatorSigningKey reads the operator Ed25519 wipe-authorization signing key from
+// P05_RENTAL_OPERATOR_SIGNING_KEY_FILE (32-byte hex seed or 64-byte hex Ed25519 private key).
+func loadRentalOperatorSigningKey() (ed25519.PrivateKey, error) {
+	path := strings.TrimSpace(os.Getenv("P05_RENTAL_OPERATOR_SIGNING_KEY_FILE"))
+	if path == "" {
+		return nil, errors.New("rental redeem orchestrator requires P05_RENTAL_OPERATOR_SIGNING_KEY_FILE")
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return nil, fmt.Errorf("cannot read P05_RENTAL_OPERATOR_SIGNING_KEY_FILE: %w", err)
+	}
+	clean := strings.TrimPrefix(strings.ToLower(strings.TrimSpace(string(data))), "0x")
+	raw, err := hex.DecodeString(clean)
+	if err != nil {
+		return nil, fmt.Errorf("invalid hex in P05_RENTAL_OPERATOR_SIGNING_KEY_FILE: %w", err)
+	}
+	switch len(raw) {
+	case ed25519.SeedSize:
+		return ed25519.NewKeyFromSeed(raw), nil
+	case ed25519.PrivateKeySize:
+		return ed25519.PrivateKey(raw), nil
+	default:
+		return nil, fmt.Errorf("invalid Ed25519 key length in P05_RENTAL_OPERATOR_SIGNING_KEY_FILE: got %d bytes", len(raw))
+	}
 }
 
 func applyAddrEnvOverride(envKey string, dst *common.Address) error {
@@ -242,6 +253,21 @@ func loadExchangeEngine(ctx context.Context, poll context.Context, fallbackDB st
 	if err != nil {
 		return nil, nil, func() {}, err
 	}
+	qSigner, err := exchange.SignerFromECDSA(qKey)
+	if err != nil {
+		return nil, nil, func() {}, err
+	}
+	wSigner, err := exchange.SignerFromECDSA(wKey)
+	if err != nil {
+		return nil, nil, func() {}, err
+	}
+	rSigner, err := exchange.SignerFromECDSA(rKey)
+	if err != nil {
+		return nil, nil, func() {}, err
+	}
+	if qSigner.Address() == wSigner.Address() || qSigner.Address() == rSigner.Address() || wSigner.Address() == rSigner.Address() {
+		return nil, nil, func() {}, errors.New("exchange role signers (quoter, witness, relayer) must have strictly distinct addresses")
+	}
 
 	deploy := exchange.DefaultDeploymentConfig()
 	for _, ov := range []struct {
@@ -262,6 +288,20 @@ func loadExchangeEngine(ctx context.Context, poll context.Context, fallbackDB st
 		return nil, nil, func() {}, err
 	}
 
+	// C-04 fail-closed production invariants: refuse to fall back to in-memory stores or simulated chains.
+	dsn := strings.TrimSpace(os.Getenv("P05_EXCHANGE_DATABASE_URL"))
+	if dsn == "" {
+		dsn = strings.TrimSpace(fallbackDB)
+	}
+	if dsn == "" {
+		return nil, nil, func() {}, errors.New("exchange engine requires P05_EXCHANGE_DATABASE_URL (or P05_COMMERCE_DATABASE_URL); in-memory fallback is forbidden in production")
+	}
+	sepRPC := strings.TrimSpace(os.Getenv("P05_SEPOLIA_RPC_URL"))
+	stbRPC := strings.TrimSpace(os.Getenv("P05_STABLENET_RPC_URL"))
+	if sepRPC == "" || stbRPC == "" {
+		return nil, nil, func() {}, errors.New("exchange engine requires P05_SEPOLIA_RPC_URL and P05_STABLENET_RPC_URL; simulated dual-chain fallback is forbidden in production")
+	}
+
 	var closers []func()
 	cleanup := func() {
 		for i := len(closers) - 1; i >= 0; i-- {
@@ -269,69 +309,53 @@ func loadExchangeEngine(ctx context.Context, poll context.Context, fallbackDB st
 		}
 	}
 
-	var exStore exchange.Store
-	dsn := strings.TrimSpace(os.Getenv("P05_EXCHANGE_DATABASE_URL"))
-	if dsn == "" {
-		dsn = strings.TrimSpace(fallbackDB)
+	pool, err := pgxpool.New(ctx, dsn)
+	if err != nil {
+		cleanup()
+		return nil, nil, func() {}, fmt.Errorf("exchange database open failed: %w", err)
 	}
-	if dsn != "" {
-		pool, err := pgxpool.New(ctx, dsn)
-		if err != nil {
-			cleanup()
-			return nil, nil, func() {}, fmt.Errorf("exchange database open failed: %w", err)
-		}
-		closers = append(closers, pool.Close)
-		exStore = &exchange.PostgresStore{DB: pool}
-	} else {
-		exStore = exchange.NewMemoryStore(nil)
-	}
+	closers = append(closers, pool.Close)
+	exStore := &exchange.PostgresStore{DB: pool}
 
-	var verifier exchange.ChainVerifier
-	var submitter exchange.ChainSubmitter
-	var liquidity exchange.LiquidityReader
-	var primaryRate exchange.RateProvider
-	var stbClient *ethclient.Client
-
-	sepRPC := strings.TrimSpace(os.Getenv("P05_SEPOLIA_RPC_URL"))
-	stbRPC := strings.TrimSpace(os.Getenv("P05_STABLENET_RPC_URL"))
-	if sepRPC != "" && stbRPC != "" {
-		sepClient, err := ethclient.DialContext(ctx, sepRPC)
-		if err != nil {
-			cleanup()
-			return nil, nil, func() {}, fmt.Errorf("sepolia rpc dial failed: %w", err)
-		}
-		closers = append(closers, sepClient.Close)
-		stbClient, err = ethclient.DialContext(ctx, stbRPC)
-		if err != nil {
-			cleanup()
-			return nil, nil, func() {}, fmt.Errorf("stablenet rpc dial failed: %w", err)
-		}
-		closers = append(closers, stbClient.Close)
-		verifier = &exchange.RPCChainVerifier{Sepolia: sepClient, StableNet: stbClient, Deployment: deploy}
-		submitter = &exchange.EVMChainSubmitter{Sepolia: sepClient, StableNet: stbClient, RelayerKey: rKey, Deployment: deploy}
-		liquidity = &exchange.RPCLiquidityReader{Sepolia: sepClient, StableNet: stbClient, Deployment: deploy}
-		primaryRate = &exchange.RPCFixedRateProvider{Client: stbClient, ContractAddr: deploy.RateProviderAddr, Fixed: true}
-	} else {
-		sim := exchange.NewSimulatedDualChain(
-			deploy,
-			crypto.PubkeyToAddress(qKey.PublicKey),
-			crypto.PubkeyToAddress(wKey.PublicKey),
-			nil, nil,
-		)
-		verifier, submitter, liquidity = sim, sim, sim
+	sepClient, err := ethclient.DialContext(ctx, sepRPC)
+	if err != nil {
+		cleanup()
+		return nil, nil, func() {}, fmt.Errorf("sepolia rpc dial failed: %w", err)
 	}
+	closers = append(closers, sepClient.Close)
+	stbClient, err := ethclient.DialContext(ctx, stbRPC)
+	if err != nil {
+		cleanup()
+		return nil, nil, func() {}, fmt.Errorf("stablenet rpc dial failed: %w", err)
+	}
+	closers = append(closers, stbClient.Close)
+
+	rpcLiquidity := &exchange.RPCLiquidityReader{Sepolia: sepClient, StableNet: stbClient, Deployment: deploy}
+	verifier := &exchange.RPCChainVerifier{Sepolia: sepClient, StableNet: stbClient, Deployment: deploy}
+	submitter := &exchange.EVMChainSubmitter{
+		Sepolia:       sepClient,
+		StableNet:     stbClient,
+		RelayerKey:    rKey,
+		RelayerSigner: rSigner,
+		Deployment:    deploy,
+		Metadata:      rpcLiquidity,
+	}
+	primaryRate := &exchange.RPCFixedRateProvider{Client: stbClient, ContractAddr: deploy.RateProviderAddr, Fixed: true}
 
 	eng, err := exchange.NewEngine(exchange.EngineConfig{
-		Deployment:   deploy,
-		QuoterKey:    qKey,
-		WitnessKey:   wKey,
-		RelayerKey:   rKey,
-		Store:        exStore,
-		PrimaryRate:  primaryRate,
-		Liquidity:    liquidity,
-		Verifier:     verifier,
-		Submitter:    submitter,
-		ChainviewURL: os.Getenv("P05_CHAINVIEW_URL"),
+		Deployment:    deploy,
+		QuoterKey:     qKey,
+		WitnessKey:    wKey,
+		RelayerKey:    rKey,
+		QuoterSigner:  qSigner,
+		WitnessSigner: wSigner,
+		RelayerSigner: rSigner,
+		Store:         exStore,
+		PrimaryRate:   primaryRate,
+		Liquidity:     rpcLiquidity,
+		Verifier:      verifier,
+		Submitter:     submitter,
+		ChainviewURL:  os.Getenv("P05_CHAINVIEW_URL"),
 	})
 	if err != nil {
 		cleanup()
@@ -351,54 +375,98 @@ func operatorAuthFunc(credentials map[string]service.Principal) func(*http.Reque
 	}
 }
 
+// exchangeOverviewAuthFunc permits operator or exchange-admin mTLS principals to inspect exchange telemetry.
+func exchangeOverviewAuthFunc(credentials map[string]service.Principal) func(*http.Request) (service.Principal, bool) {
+	return func(r *http.Request) (service.Principal, bool) {
+		principal, _, exists := service.CurrentClientPrincipal(r.TLS, credentials, time.Now())
+		if !exists || principal.ExpiresAt <= time.Now().Unix() {
+			return service.Principal{}, false
+		}
+		if principal.Role != "operator" && principal.Role != "exchange-admin" {
+			return service.Principal{}, false
+		}
+		return principal, true
+	}
+}
+
+// exchangeAdminAuthFunc enforces separate exchange-admin privileges on circuit-breaker control (P05-03).
+func exchangeAdminAuthFunc(credentials map[string]service.Principal) func(*http.Request) (service.Principal, bool) {
+	return func(r *http.Request) (service.Principal, bool) {
+		principal, _, exists := service.CurrentClientPrincipal(r.TLS, credentials, time.Now())
+		if !exists || principal.ExpiresAt <= time.Now().Unix() {
+			return service.Principal{}, false
+		}
+		if exchange.IsExchangeAdminPrincipal(principal) {
+			return principal, true
+		}
+		if raw := strings.TrimSpace(os.Getenv("P05_EXCHANGE_ADMIN_SUBJECTS")); raw != "" {
+			for _, subj := range strings.Split(raw, ",") {
+				if trimmed := strings.TrimSpace(subj); trimmed != "" && strings.EqualFold(trimmed, principal.Subject) {
+					return principal, true
+				}
+			}
+		}
+		return service.Principal{}, false
+	}
+}
+
 func buildRentalRedeemOrchestrator(
 	ctx context.Context,
 	database string,
 	eng *exchange.Engine,
 	stbClient *ethclient.Client,
 ) (*settlement.RentalRedeemOrchestrator, func(), error) {
-	deviceKeys, err := loadRentalDeviceKeyLookup()
-	if err != nil {
-		return nil, func() {}, err
+	// C-04 fail-closed production invariants: require live exchange engine, RPC balance reader,
+	// PostgreSQL persistence, provisioned device keys, and dedicated operator wipe signing key.
+	if eng == nil || stbClient == nil {
+		return nil, func() {}, errors.New("rental redeem orchestrator requires live exchange engine and stablenet RPC client")
 	}
-	var rentalStore settlement.RentalRedeemStore = settlement.NewMemoryRentalRedeemStore(nil)
-	var openOrders settlement.OpenOrdersChecker = staticOpenOrdersChecker{}
-	var closeRental func()
 	rentalDSN := strings.TrimSpace(os.Getenv("P05_RENTAL_REDEEM_DATABASE_URL"))
 	if rentalDSN == "" {
 		rentalDSN = strings.TrimSpace(database)
 	}
-	if rentalDSN != "" {
-		pool, pErr := pgxpool.New(ctx, rentalDSN)
-		if pErr != nil {
-			return nil, func() {}, fmt.Errorf("rental redeem database open failed: %w", pErr)
-		}
-		rentalStore = &settlement.PostgresRentalRedeemStore{DB: pool}
-		openOrders = &pgOpenOrdersChecker{db: pool}
-		closeRental = pool.Close
+	if rentalDSN == "" {
+		return nil, func() {}, errors.New("rental redeem orchestrator requires P05_RENTAL_REDEEM_DATABASE_URL (or P05_COMMERCE_DATABASE_URL); in-memory fallback is forbidden in production")
 	}
-	var balances settlement.BoardBalanceReader = staticBoardBalanceReader{}
-	if stbClient != nil && eng != nil {
-		balances = &rpcBoardBalanceReader{
+	deviceKeyMap, deviceKeys, err := loadRentalDeviceKeys()
+	if err != nil {
+		return nil, func() {}, err
+	}
+	if len(deviceKeyMap) == 0 {
+		return nil, func() {}, errors.New("rental redeem orchestrator requires provisioned P05_RENTAL_DEVICE_KEYS_FILE or P05_RENTAL_DEVICE_KEYS_JSON")
+	}
+	opWipeKey, err := loadRentalOperatorSigningKey()
+	if err != nil {
+		return nil, func() {}, err
+	}
+	opPub, ok := opWipeKey.Public().(ed25519.PublicKey)
+	if !ok || len(opPub) != ed25519.PublicKeySize {
+		return nil, func() {}, errors.New("rental redeem orchestrator: invalid operator Ed25519 public key")
+	}
+	for devKeyID, devPub := range deviceKeyMap {
+		if bytes.Equal(opPub, devPub) {
+			return nil, func() {}, fmt.Errorf("operator wipe signing key must not equal provisioned device identity key (%s)", devKeyID)
+		}
+	}
+
+	pool, pErr := pgxpool.New(ctx, rentalDSN)
+	if pErr != nil {
+		return nil, func() {}, fmt.Errorf("rental redeem database open failed: %w", pErr)
+	}
+	orch := &settlement.RentalRedeemOrchestrator{
+		Store:      &settlement.PostgresRentalRedeemStore{DB: pool},
+		OpenOrders: &pgOpenOrdersChecker{db: pool},
+		Balances: &rpcBoardBalanceReader{
 			client:   stbClient,
 			asset:    eng.Deployment.WonAssetAddr,
 			decimals: eng.Deployment.WonAssetDecimals,
-		}
+		},
+		Swapper:         eng,
+		DeviceKeys:      deviceKeys,
+		OperatorWipeKey: opWipeKey,
+		Now:             time.Now,
 	}
-	orch := &settlement.RentalRedeemOrchestrator{
-		Store:      rentalStore,
-		OpenOrders: openOrders,
-		Balances:   balances,
-		Swapper:    eng,
-		DeviceKeys: deviceKeys,
-		Now:        time.Now,
-	}
-	cleanup := func() {
-		if closeRental != nil {
-			closeRental()
-		}
-	}
-	return orch, cleanup, nil
+	return orch, pool.Close, nil
 }
 
 func installExchangeAndRentalRedeem(
@@ -423,7 +491,7 @@ func installExchangeAndRentalRedeem(
 	}
 	opAuth := operatorAuthFunc(credentials)
 	opsMux := http.NewServeMux()
-	eng.RegisterOperations(opsMux, opAuth, origin)
+	eng.RegisterOperationsWithAdmin(opsMux, exchangeOverviewAuthFunc(credentials), exchangeAdminAuthFunc(credentials), origin)
 
 	orch, closeRental, err := buildRentalRedeemOrchestrator(ctx, database, eng, stbClient)
 	if err != nil {
@@ -435,6 +503,7 @@ func installExchangeAndRentalRedeem(
 	// Mount new operator paths under mTLS protection alongside existing /v2/operations/ routes.
 	mux.Handle("GET /v2/operations/exchange/overview", authority.Protect(credentials, opsMux))
 	mux.Handle("POST /v2/operations/exchange/circuit-breaker", authority.Protect(credentials, opsMux))
+	mux.Handle("POST /v2/operations/rental/{branch}/{device}/wipe-authorization", authority.Protect(credentials, opsMux))
 	mux.Handle("POST /v2/operations/rental/{branch}/{device}/redeem-wipe", authority.Protect(credentials, opsMux))
 	mux.Handle("GET /v2/operations/rental/{branch}/{device}/redeem-wipe", authority.Protect(credentials, opsMux))
 	mux.Handle("GET /v2/operations/rental/redeem-wipes", authority.Protect(credentials, opsMux))
@@ -445,6 +514,23 @@ func installExchangeAndRentalRedeem(
 		closeRental()
 		closeEx()
 	}, nil
+}
+
+// opsConsoleSecurityHeaders enforces CSP, HSTS (on HTTPS), X-Frame-Options, nosniff, and Referrer-Policy
+// for the statically served /ops/ console (P05-04).
+func opsConsoleSecurityHeaders(next http.Handler) http.Handler {
+	const csp = "default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self'; connect-src 'self'; object-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'"
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		h := w.Header()
+		h.Set("Content-Security-Policy", csp)
+		h.Set("X-Frame-Options", "DENY")
+		h.Set("X-Content-Type-Options", "nosniff")
+		h.Set("Referrer-Policy", "no-referrer")
+		if r.TLS != nil || strings.EqualFold(r.Header.Get("X-Forwarded-Proto"), "https") {
+			h.Set("Strict-Transport-Security", "max-age=31536000; includeSubDomains")
+		}
+		next.ServeHTTP(w, r)
+	})
 }
 
 // errDevModeDisabled guards against accidentally running dev mode without explicit opt-in.

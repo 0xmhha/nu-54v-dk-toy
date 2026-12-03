@@ -5,6 +5,7 @@ import {AppState, Keyboard, Pressable, ScrollView, StyleSheet, Text, TextInput, 
 import {commerceProfile, commerceRequestId, fromBase64, formatPickupTime, paymentProfile, readPickupCustomer, toBase64, utf8Encode, type CommercePaymentProfile, type PickupCustomerOrder} from '@nu54/protocol';
 
 import Http from '../specs/NativeCommerceHttp.ts';
+import {configuredEntrance, CustomerEntrance, devEntrance} from '../merchant/customerEntrance.ts';
 import {CustomerOrders} from '../merchant/CustomerOrders.tsx';
 import {customerDigest} from '../merchant/customerJournal.ts';
 import {holdJournal, matchesHold, readHold, type Hold, type HoldCheckpoint, type HoldRejection} from './bookingHold.ts';
@@ -66,6 +67,59 @@ type Reply = {error?: unknown; pickupWindows?: PickupWindow[]; slots?: Slot[]; b
   cancellationPreview?: CancellationPreview};
 
 const pickupRef = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
+const slotAssetRef = /^0x[0-9a-f]{40}$/i;
+const nonNegIntStr = /^(0|[1-9][0-9]{0,77})$/;
+
+function parsePublicTravelSlots(body: Record<string, unknown>): Slot[] {
+  const rawSlots = body.slots;
+  if (!Array.isArray(rawSlots) || rawSlots.length > 200) {
+    throw new Error('Missing booking options');
+  }
+  const validated: Slot[] = [];
+  for (const item of rawSlots) {
+    if (!item || typeof item !== 'object' || Array.isArray(item)) {
+      throw new Error('Invalid booking option');
+    }
+    const s = item as Record<string, unknown>;
+    if (
+      typeof s.id !== 'string' ||
+      s.id.length === 0 ||
+      s.id.length > 128 ||
+      typeof s.startsAt !== 'string' ||
+      !Number.isFinite(Date.parse(s.startsAt)) ||
+      typeof s.remaining !== 'number' ||
+      !Number.isInteger(s.remaining) ||
+      s.remaining < 0 ||
+      typeof s.termsVersion !== 'number' ||
+      !Number.isInteger(s.termsVersion) ||
+      s.termsVersion < 0 ||
+      typeof s.cancellation !== 'string' ||
+      typeof s.asset !== 'string' ||
+      !slotAssetRef.test(s.asset) ||
+      typeof s.deposit !== 'string' ||
+      !nonNegIntStr.test(s.deposit) ||
+      typeof s.balance !== 'string' ||
+      !nonNegIntStr.test(s.balance)
+    ) {
+      throw new Error('Invalid booking option');
+    }
+    validated.push({
+      id: s.id,
+      startsAt: s.startsAt,
+      remaining: s.remaining,
+      termsVersion: s.termsVersion,
+      cancellation: s.cancellation,
+      ...(typeof s.cancellationDeadline === 'string' ? {cancellationDeadline: s.cancellationDeadline} : {}),
+      ...(typeof s.noShow === 'string' ? {noShow: s.noShow} : {}),
+      ...(typeof s.priceVersion === 'number' && Number.isInteger(s.priceVersion) ? {priceVersion: s.priceVersion} : {}),
+      ...(typeof s.chainId === 'number' && Number.isInteger(s.chainId) ? {chainId: s.chainId} : {}),
+      asset: s.asset,
+      deposit: s.deposit,
+      balance: s.balance,
+    });
+  }
+  return validated;
+}
 
 function pickupLabel(window: PickupWindow) {
   if (!pickupRef.test(window.id) || !Number.isFinite(Date.parse(window.startsAt)) ||
@@ -147,6 +201,7 @@ export function TravelHome({
   initialV3Screen,
   initialTaxFreeBranches,
   openStore,
+  publicTravelEntrance,
 }: {
   back: () => void;
   backLabel?: string;
@@ -157,6 +212,8 @@ export function TravelHome({
   initialV3Screen?: 'concierge' | 'profile' | 'memories';
   initialTaxFreeBranches?: string[];
   openStore?: (branchRef?: string) => void;
+  /** Optional public CustomerEntrance override for read-only travel booking options discovery. */
+  publicTravelEntrance?: CustomerEntrance;
 }) {
   const [endpoint, setEndpoint] = useState('');
   const [privateTravelOpen, setPrivateTravelOpen] = useState<PrivateTravelScreen>();
@@ -186,6 +243,7 @@ export function TravelHome({
   const [mode, setMode] = useState<'list' | 'map'>('list');
   const [place, setPlace] = useState<Place>();
   const [slots, setSlots] = useState<Slot[]>();
+  const [publicBookingBrowse, setPublicBookingBrowse] = useState(false);
   const [pickupWindows, setPickupWindows] = useState<PickupWindow[]>();
   const pickupHistory = useRef({generation: 0}).current;
   const [pickupOrders,setPickupOrders] = useState<PickupCustomerOrder[]>();
@@ -580,7 +638,7 @@ export function TravelHome({
     });
     return () => {
       bookingRevision.generation++;
-      subscription.remove();
+      subscription?.remove();
     };
   }, [bookingRevision, bookingScope, loadPaymentBookings]);
 
@@ -598,7 +656,7 @@ export function TravelHome({
     });
     return () => {
       pickupHistory.generation++;
-      subscription.remove();
+      subscription?.remove();
     };
   }, [pickupHistory]);
 
@@ -637,6 +695,7 @@ export function TravelHome({
       setDraft(undefined);
       setPlace(undefined);
       setSlots(undefined);
+      setPublicBookingBrowse(false);
       setHoldRejected(undefined);
       loadedHoldScope.current = undefined;
       setPickupWindows(undefined);
@@ -659,6 +718,7 @@ export function TravelHome({
     setPlace(next);
     setPolicy(undefined);
     setSlots(undefined);
+    setPublicBookingBrowse(false);
     setHoldRejected(undefined);
     loadedHoldScope.current = undefined;
     setPickupWindows(undefined);
@@ -690,11 +750,36 @@ export function TravelHome({
   }
 
   async function loadBookingOptions() {
-    if (!branch || !place || !Http) return;
-    const enrollment = await customerEnrollment(branch);
+    if (!branch || !place) return;
+    let enrollment: Awaited<ReturnType<typeof customerEnrollment>> | undefined;
+    let enrollmentError: unknown;
+    if (Http) {
+      try {
+        enrollment = await customerEnrollment(branch);
+      } catch (err) {
+        enrollmentError = err;
+      }
+    }
+    if (!enrollment) {
+      const devPost = devTravelOrigin ? devEntrance(devTravelOrigin) : undefined;
+      const entrance = publicTravelEntrance ?? configuredEntrance() ?? (devPost ? new CustomerEntrance(devPost) : undefined);
+      if (!entrance) {
+        throw enrollmentError instanceof Error ? enrollmentError : new Error('Customer enrollment required for this branch');
+      }
+      const body = await entrance.travelOptions(branch);
+      const publicSlots = parsePublicTravelSlots(body);
+      setPolicy(undefined);
+      setPending(undefined);
+      setHoldRejected(undefined);
+      loadedHoldScope.current = undefined;
+      setPublicBookingBrowse(true);
+      setSlots(publicSlots);
+      return;
+    }
     const journal = holdJournal(enrollment.scope);
-    const checkpoint = readHold(await Http.loadJournal(journal), branch);
+    const checkpoint = readHold(await Http!.loadJournal(journal), branch);
     setPolicy(enrollment.payment);
+    setPublicBookingBrowse(false);
     if (checkpoint && checkpoint.place !== place.id) {
       setSlots(undefined);
       setMessage('같은 지점의 다른 장소에서 확인 중인 예약이 있습니다. 처음 요청한 장소에서 확인해 주세요.');
@@ -1204,6 +1289,11 @@ export function TravelHome({
         </>}
         <Action label="내 예약 다시 열기" disabled={busy} onPress={() => {run(async () => {setPolicy(await branchProfile(branch)); setBookings((await exchange(branch, 'my-bookings')).bookings ?? []);}, '예약 상태를 확인할 수 없습니다.');}} />
         {slots && <>
+          {publicBookingBrowse && (
+            <Text testID="travel-public-booking-browse">
+              예약 가능한 지점입니다. 공개 예약 시간과 조건을 미리 보고 있으며, 실제 예약 보류를 진행하려면 먼저 이 지점에 고객 등록이 필요합니다.
+            </Text>
+          )}
           <View style={styles.row}>
             <TextInput placeholderTextColor={inputPlaceholder} accessibilityLabel="인원" keyboardType="number-pad" editable={!busy && !pending} value={party}
               maxLength={2} onChangeText={setParty} onSubmitEditing={Keyboard.dismiss} style={styles.input} />
@@ -1215,8 +1305,23 @@ export function TravelHome({
             <Text>1인 예약금 {amount(slot.deposit, slot.asset)} · 잔금 {amount(slot.balance, slot.asset)}</Text>
             {count > 0 && <Text>{count}명 합계 {amount(((paidUnits(slot.deposit, slot.asset) + paidUnits(slot.balance, slot.asset)) * BigInt(count)).toString(), slot.asset)}</Text>}
             <BookingPolicy terms={slot} />
-            <Action label="이 조건으로 예약 보류" disabled={busy || !!pending || !count || count > slot.remaining || slot.asset !== policy?.asset}
-              onPress={() => {run(() => hold(slot), '보류 결과를 확인하지 못했습니다. 같은 요청을 재시도하거나 내 예약을 확인하세요.');}} />
+            <Action
+              label="이 조건으로 예약 보류"
+              disabled={
+                busy ||
+                !!pending ||
+                !count ||
+                count > slot.remaining ||
+                (!publicBookingBrowse && slot.asset !== policy?.asset)
+              }
+              onPress={() => {
+                if (publicBookingBrowse) {
+                  setMessage('예약 가능한 지점입니다. 예약을 진행하려면 먼저 이 지점에 고객 등록을 완료해 주세요.');
+                  return;
+                }
+                run(() => hold(slot), '보류 결과를 확인하지 못했습니다. 같은 요청을 재시도하거나 내 예약을 확인하세요.');
+              }}
+            />
           </View>)}
         </>}
         {pending && <>

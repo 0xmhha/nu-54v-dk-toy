@@ -359,6 +359,8 @@ func (h HTTP) RegisterCustomer(mux *http.ServeMux) {
 	// The store list and a store page are read before any proof: public data only, under the same limit.
 	mux.Handle("GET /v2/customer/stores", limit(h.customerStores))
 	mux.Handle("GET /v2/customer/stores/{branch}", limit(h.customerStore))
+	// Public read-only travel booking options discovery (H-03 / Contract D): no customer enrollment or PII.
+	mux.Handle("GET /v2/customer/travel/{branch}/options", limit(h.publicTravelOptions))
 	// A store's menu and its photos are public too (menu_public.go). Nothing else is: every other request above
 	// needs a challenge, a proof or a session.
 	mux.Handle("GET /v2/customer/stores/{branch}/menu/{page}", limit(h.customerMenu))

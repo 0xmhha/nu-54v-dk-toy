@@ -3,6 +3,7 @@ package settlement
 import (
 	"context"
 	"crypto/ed25519"
+	"crypto/rand"
 	"crypto/sha256"
 	"encoding/binary"
 	"encoding/hex"
@@ -25,26 +26,32 @@ import (
 )
 
 const (
-	opcodeModeLifecycle    byte = 0x8d
-	subOpZeroizeReset      byte = 0x04
-	deviceModeFactory      byte = 0x00
-	wipeAttestationBytes        = 128
-	modeAttestDomainSize        = 24
-	modeAttestNonceSize         = 32
-	modeAttestBodySize          = 64
-	modeAttestPreimageSize      = modeAttestDomainSize + modeAttestNonceSize + modeAttestBodySize // 120
-	modeAttestDomain            = "NU54 mode attest v2"
+	opcodeModeLifecycle     byte = 0x8d
+	subOpZeroizeReset       byte = 0x04
+	deviceModeFactory       byte = 0x00
+	wipeAttestationBytes         = 128
+	modeAttestDomainSize         = 24
+	modeAttestNonceSize          = 32
+	modeAttestBodySize           = 64
+	modeAttestPreimageSize       = modeAttestDomainSize + modeAttestNonceSize + modeAttestBodySize // 120
+	modeAttestDomain             = "NU54 mode attest v2"
+	rentalWipeAuthDomain         = "NU54 wipe rental v1\x00"
+	rentalWipeAuthInputSize      = 76 // 20 (domain) + 16 (hwUid) + 8 (be64 gen) + 32 (wipeNonce)
+	defaultWipeAuthTTL           = 15 * time.Minute
+	maxPendingWipeAuths          = 4096
 )
 
 var (
 	uuidV4Regexp = regexp.MustCompile(`^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$`)
 
-	ErrOpenOrdersRemaining     = errors.New("rental redeem-wipe: device board still has open orders")
-	ErrInvalidWipeAttestation  = errors.New("rental redeem-wipe: invalid 0x8d wipe attestation")
-	ErrWipeAttestationReplay   = errors.New("rental redeem-wipe: wipe attestation or nonce already consumed")
-	ErrInvalidRedeemWipeInput  = errors.New("rental redeem-wipe: invalid request")
-	ErrRedeemRecordNotFound    = errors.New("rental redeem-wipe: record not found")
-	ErrResidualBalanceMismatch = errors.New("rental redeem: client residualWonAmount does not match authoritative on-chain balance")
+	ErrOpenOrdersRemaining      = errors.New("rental redeem-wipe: device board still has open orders")
+	ErrResidualBalanceRemaining = errors.New("rental wipe-authorization: residual KRWC balance remains on board")
+	ErrWipeAuthNotConfigured    = errors.New("rental wipe-authorization: operator signing key not configured")
+	ErrInvalidWipeAttestation   = errors.New("rental redeem-wipe: invalid 0x8d wipe attestation")
+	ErrWipeAttestationReplay    = errors.New("rental redeem-wipe: wipe attestation or nonce already consumed")
+	ErrInvalidRedeemWipeInput   = errors.New("rental redeem-wipe: invalid request")
+	ErrRedeemRecordNotFound     = errors.New("rental redeem-wipe: record not found")
+	ErrResidualBalanceMismatch  = errors.New("rental redeem: client residualWonAmount does not match authoritative on-chain balance")
 )
 
 // ParsedWipeAttestation decodes the 128-byte 0x8d NU54_MODE_LIFECYCLE_OP reply (Design v3 §3.2).
@@ -82,6 +89,47 @@ func parseWipeNonce(hexNonce string) ([]byte, error) {
 		return nil, fmt.Errorf("%w: wipeNonce must be non-zero", ErrInvalidWipeAttestation)
 	}
 	return raw, nil
+}
+
+// RentalWipeAuthDigest computes the canonical Contract C operator wipe authorization digest:
+// SHA-256("NU54 wipe rental v1\0" (20B) || hwUid (16B) || be64(generation) (8B) || wipeNonce (32B)).
+func RentalWipeAuthDigest(hwUID [16]byte, generation uint64, wipeNonce [32]byte) ([32]byte, error) {
+	if generation == 0 || isAllZero(hwUID[:]) || isAllZero(wipeNonce[:]) {
+		return [32]byte{}, ErrInvalidRedeemWipeInput
+	}
+	var input [rentalWipeAuthInputSize]byte
+	copy(input[0:20], rentalWipeAuthDomain)
+	copy(input[20:36], hwUID[:])
+	binary.BigEndian.PutUint64(input[36:44], generation)
+	copy(input[44:76], wipeNonce[:])
+	return sha256.Sum256(input[:]), nil
+}
+
+func parseHwUID16(raw string) ([16]byte, error) {
+	var out [16]byte
+	clean := strings.TrimPrefix(strings.ToLower(strings.TrimSpace(raw)), "0x")
+	if len(clean) != 32 {
+		return out, fmt.Errorf("%w: hwUidHex must be 16 bytes hex", ErrInvalidRedeemWipeInput)
+	}
+	decoded, err := hex.DecodeString(clean)
+	if err != nil || len(decoded) != 16 || isAllZero(decoded) {
+		return out, fmt.Errorf("%w: hwUidHex must be non-zero 16 bytes hex", ErrInvalidRedeemWipeInput)
+	}
+	copy(out[:], decoded)
+	return out, nil
+}
+
+func generateNonZeroNonce32() ([32]byte, error) {
+	var out [32]byte
+	for i := 0; i < 8; i++ {
+		if _, err := rand.Read(out[:]); err != nil {
+			return [32]byte{}, err
+		}
+		if !isAllZero(out[:]) {
+			return out, nil
+		}
+	}
+	return [32]byte{}, errors.New("rental wipe-authorization: failed generating non-zero wipeNonce")
 }
 
 // ModeAttestationPreimageV2 constructs the canonical 120-byte Design v3.1 signing preimage:
@@ -446,10 +494,21 @@ type pgRentalReturnRow struct {
 	TxHash8283         string      `json:"tx_hash_8283"`
 	TxHash11155111     string      `json:"tx_hash_11155111"`
 	OpenOrders         int         `json:"open_orders"`
+	WipeNonce          string      `json:"wipe_nonce"`
 	WipeAttestationHex string      `json:"wipe_attestation_hex"`
 	WipeProofDigest    string      `json:"wipe_proof_digest"`
 	State              string      `json:"state"`
 	UpdatedAt          time.Time   `json:"updated_at"`
+}
+
+func normalizePgByteaHex(raw string) string {
+	s := strings.TrimSpace(raw)
+	if s == "" {
+		return ""
+	}
+	s = strings.TrimPrefix(s, `\x`)
+	s = strings.TrimPrefix(s, `\X`)
+	return normalizeHexLower(s)
 }
 
 func (r pgRentalReturnRow) toRecord() RentalRedeemRecord {
@@ -474,6 +533,7 @@ func (r pgRentalReturnRow) toRecord() RentalRedeemRecord {
 		TxHash8283:         r.TxHash8283,
 		TxHash11155111:     r.TxHash11155111,
 		OpenOrders:         r.OpenOrders,
+		WipeNonce:          normalizePgByteaHex(r.WipeNonce),
 		WipeAttestationHex: r.WipeAttestationHex,
 		WipeProofDigest:    r.WipeProofDigest,
 		WipeVerified:       r.WipeProofDigest != "",
@@ -489,22 +549,65 @@ func nullableStr(s string) *string {
 	return &s
 }
 
+func decodeOptionalNonce32(hexNonce string) []byte {
+	n := normalizeHexLower(hexNonce)
+	if n == "" {
+		return nil
+	}
+	raw, err := hex.DecodeString(strings.TrimPrefix(n, "0x"))
+	if err != nil || len(raw) != modeAttestNonceSize || isAllZero(raw) {
+		return nil
+	}
+	return raw
+}
+
 func isPgErrorCode(err error, code string) bool {
 	var pgErr *pgconn.PgError
 	return errors.As(err, &pgErr) && pgErr.Code == code
 }
 
+func isPgWipeReplayError(err error) bool {
+	var pgErr *pgconn.PgError
+	if !errors.As(err, &pgErr) {
+		return false
+	}
+	if pgErr.Code == "42501" {
+		return true
+	}
+	if pgErr.Code == "23505" {
+		con := strings.ToLower(pgErr.ConstraintName)
+		if strings.Contains(con, "wipe_nonce") || strings.Contains(con, "wipe_proof_digest") {
+			return true
+		}
+	}
+	return false
+}
+
 func (p *PostgresRentalRedeemStore) upsertRaw(ctx context.Context, rec RentalRedeemRecord) ([]byte, error) {
 	var raw []byte
+	wipeNonceBytes := decodeOptionalNonce32(rec.WipeNonce)
 	err := p.DB.QueryRow(ctx,
-		`SELECT ledger.upsert_rental_return_settlement($1,$2,$3,$4,$5,$6,$7::text::numeric,$8::text::numeric,$9,$10,$11,$12,$13,$14,$15)`,
+		`SELECT ledger.upsert_rental_return_settlement($1,$2,$3,$4,$5,$6,$7::text::numeric,$8::text::numeric,$9,$10,$11,$12,$13,$14,$15,$16)`,
 		rec.AssignmentID, rec.BranchID, rec.DeviceID, rec.Generation,
 		nullableStr(rec.BoardAddr), nullableStr(rec.ReturnEvmAddr),
 		rec.RemainingKRWC, rec.USDCRedeemed,
 		nullableStr(rec.RedeemID), nullableStr(rec.WipeAttestationHex),
 		nullableStr(rec.WipeProofDigest), rec.State,
 		nullableStr(rec.TxHash8283), nullableStr(rec.TxHash11155111), rec.OpenOrders,
+		wipeNonceBytes,
 	).Scan(&raw)
+	if isPgErrorCode(err, "42883") {
+		// Backward-compatible fallback for databases at migration 132 before 133 adds wipe_nonce ($16).
+		err = p.DB.QueryRow(ctx,
+			`SELECT ledger.upsert_rental_return_settlement($1,$2,$3,$4,$5,$6,$7::text::numeric,$8::text::numeric,$9,$10,$11,$12,$13,$14,$15)`,
+			rec.AssignmentID, rec.BranchID, rec.DeviceID, rec.Generation,
+			nullableStr(rec.BoardAddr), nullableStr(rec.ReturnEvmAddr),
+			rec.RemainingKRWC, rec.USDCRedeemed,
+			nullableStr(rec.RedeemID), nullableStr(rec.WipeAttestationHex),
+			nullableStr(rec.WipeProofDigest), rec.State,
+			nullableStr(rec.TxHash8283), nullableStr(rec.TxHash11155111), rec.OpenOrders,
+		).Scan(&raw)
+	}
 	if isPgErrorCode(err, "42883") {
 		// Backward-compatible fallback for databases at migration 131 before 132 adds the 3 trailing args.
 		err = p.DB.QueryRow(ctx,
@@ -530,11 +633,17 @@ func (p *PostgresRentalRedeemStore) Upsert(ctx context.Context, rec RentalRedeem
 		rec = mergeRentalRedeemRecord(prev, rec)
 	}
 	raw, err := p.upsertRaw(ctx, rec)
+	if isPgWipeReplayError(err) {
+		return RentalRedeemRecord{}, fmt.Errorf("%w: %v", ErrWipeAttestationReplay, err)
+	}
 	if isPgErrorCode(err, "23505") {
 		// Handle concurrent insert or retry with a fresh assignmentId for the same (branch_id, device_id, generation).
 		if prev, gErr := p.Get(ctx, rec.BranchID, rec.DeviceID, rec.Generation); gErr == nil && prev.AssignmentID != "" {
 			rec = mergeRentalRedeemRecord(prev, rec)
 			raw, err = p.upsertRaw(ctx, rec)
+			if isPgWipeReplayError(err) {
+				return RentalRedeemRecord{}, fmt.Errorf("%w: %v", ErrWipeAttestationReplay, err)
+			}
 		}
 	}
 	if err != nil {
@@ -559,7 +668,7 @@ func (p *PostgresRentalRedeemStore) Upsert(ctx context.Context, rec RentalRedeem
 	if out.WipeNonce == "" {
 		out.WipeNonce = rec.WipeNonce
 	}
-	if out.WipeVerified || out.WipeProofDigest != "" {
+	if out.WipeVerified || out.WipeProofDigest != "" || out.WipeNonce != "" {
 		p.RecordConsumedWipe(out.WipeNonce, out.WipeProofDigest, out.AssignmentID)
 	}
 	return out, nil
@@ -591,8 +700,8 @@ func (p *PostgresRentalRedeemStore) Get(ctx context.Context, branch, device stri
 		}
 		p.mu.RUnlock()
 	}
-	if out.WipeVerified && out.WipeProofDigest != "" {
-		p.RecordConsumedWipe("", out.WipeProofDigest, out.AssignmentID)
+	if out.WipeVerified && (out.WipeProofDigest != "" || out.WipeNonce != "") {
+		p.RecordConsumedWipe(out.WipeNonce, out.WipeProofDigest, out.AssignmentID)
 	}
 	return out, nil
 }
@@ -641,16 +750,16 @@ func (p *PostgresRentalRedeemStore) HasConsumedWipe(ctx context.Context, wipeNon
 	}
 	p.mu.RUnlock()
 
-	if d != "" && p.DB != nil {
-		rows, err := p.List(ctx, "", 200)
+	if p.DB != nil && (n != "" || d != "") {
+		var consumed bool
+		err := p.DB.QueryRow(ctx, `SELECT ledger.has_consumed_rental_wipe($1, $2)`,
+			decodeOptionalNonce32(n), nullableStr(d)).Scan(&consumed)
 		if err != nil {
 			return false, err
 		}
-		for _, r := range rows {
-			if (r.WipeVerified || r.WipeProofDigest != "") && strings.EqualFold(r.WipeProofDigest, d) {
-				p.RecordConsumedWipe("", d, r.AssignmentID)
-				return true, nil
-			}
+		if consumed {
+			p.RecordConsumedWipe(n, d, "")
+			return true, nil
 		}
 	}
 	return false, nil
@@ -668,18 +777,15 @@ func (p *PostgresRentalRedeemStore) HasAssignmentConflict(ctx context.Context, a
 	p.mu.RUnlock()
 
 	if p.DB != nil {
-		rows, err := p.List(ctx, "", 200)
+		var conflict bool
+		err := p.DB.QueryRow(ctx, `SELECT ledger.has_rental_assignment_conflict($1::uuid, $2::uuid, $3, $4)`,
+			assignmentID, branch, device, generation).Scan(&conflict)
 		if err != nil {
 			return false, err
 		}
-		for _, r := range rows {
-			if r.AssignmentID == assignmentID {
-				if isSettlementWipeFinalized(r) {
-					p.RecordConsumedWipe("", r.WipeProofDigest, r.AssignmentID)
-					return true, nil
-				}
-				return r.BranchID != branch || r.DeviceID != device || r.Generation != generation, nil
-			}
+		if conflict {
+			p.RecordConsumedWipe("", "", assignmentID)
+			return true, nil
 		}
 	}
 	return false, nil
@@ -735,24 +841,264 @@ type RentalRedeemWipeRequest struct {
 	WipeAttestationHex string `json:"wipeAttestationHex,omitempty"`
 }
 
+// RentalWipeAuthRequest is the operator payload for POST /v2/operations/rental/{branch}/{device}/wipe-authorization (Contract C).
+type RentalWipeAuthRequest struct {
+	AssignmentID string `json:"assignmentId"`
+	Generation   int64  `json:"generation"`
+	HwUIDHex     string `json:"hwUidHex"`
+	BoardAddr    string `json:"boardAddr,omitempty"`
+}
+
+// RentalWipeAuthResponse is the signed operator wipe challenge bundle returned to P05 console / P02 mobile (Contract C).
+type RentalWipeAuthResponse struct {
+	Status             string `json:"status"`
+	BranchID           string `json:"branchId"`
+	DeviceID           string `json:"deviceId"`
+	AssignmentID       string `json:"assignmentId"`
+	Generation         int64  `json:"generation"`
+	HwUIDHex           string `json:"hwUidHex"`
+	WipeNonce          string `json:"wipeNonce"`
+	OperatorWipeSigHex string `json:"operatorWipeSigHex"`
+	ExpiresAt          string `json:"expiresAt"`
+}
+
+type pendingWipeAuth struct {
+	BranchID     string
+	DeviceID     string
+	AssignmentID string
+	Generation   int64
+	HwUIDHex     string
+	ExpiresAt    time.Time
+}
+
 // RentalRedeemOrchestrator coordinates zero-open-order verification, residual KRWC reverse-swap,
-// and 0x8d wipe attestation recording for returned rental hardware wallets.
+// operator wipe authorization issuance (Contract C), and 0x8d wipe attestation recording.
 type RentalRedeemOrchestrator struct {
-	OpenOrders OpenOrdersChecker
-	Balances   BoardBalanceReader
-	Swapper    ReverseSwapper
-	DeviceKeys DeviceKeyLookup
-	Store      RentalRedeemStore
-	Now        func() time.Time
+	OpenOrders       OpenOrdersChecker
+	Balances         BoardBalanceReader
+	Swapper          ReverseSwapper
+	DeviceKeys       DeviceKeyLookup
+	OperatorWipeKey  ed25519.PrivateKey
+	BoardLookup      func(ctx context.Context, branch, device string, generation int64) (common.Address, error)
+	BranchAuthorizer func(ctx context.Context, principal service.Principal, branch string) bool
+	Store            RentalRedeemStore
+	Now              func() time.Time
+	WipeAuthTTL      time.Duration
 	// DevMode relaxes mTLS/Origin checks ONLY when explicitly enabled for local demo testing.
 	DevMode bool
 
-	mu              sync.Mutex
-	consumedNonces  map[string]struct{}
-	consumedDigests map[string]struct{}
-	inFlightTargets map[string]struct{}
-	inFlightNonces  map[string]struct{}
-	inFlightDigests map[string]struct{}
+	mu               sync.Mutex
+	consumedNonces   map[string]struct{}
+	consumedDigests  map[string]struct{}
+	inFlightTargets  map[string]struct{}
+	inFlightNonces   map[string]struct{}
+	inFlightDigests  map[string]struct{}
+	pendingWipeAuths map[string]pendingWipeAuth
+}
+
+func (o *RentalRedeemOrchestrator) now() time.Time {
+	if o.Now != nil {
+		return o.Now().UTC()
+	}
+	return time.Now().UTC()
+}
+
+func (o *RentalRedeemOrchestrator) wipeAuthTTL() time.Duration {
+	if o.WipeAuthTTL > 0 {
+		return o.WipeAuthTTL
+	}
+	return defaultWipeAuthTTL
+}
+
+func principalAuthorizedForBranch(p service.Principal, branchID string) bool {
+	target := strings.TrimSpace(branchID)
+	if len(p.Grants) == 0 || target == "" {
+		return false
+	}
+	for _, g := range p.Grants {
+		if strings.EqualFold(strings.TrimSpace(g.Domain), target) {
+			return true
+		}
+	}
+	return false
+}
+
+func (o *RentalRedeemOrchestrator) authorizeBranch(ctx context.Context, p service.Principal, branch string) bool {
+	if o.BranchAuthorizer != nil {
+		return o.BranchAuthorizer(ctx, p, branch)
+	}
+	return principalAuthorizedForBranch(p, branch)
+}
+
+func (o *RentalRedeemOrchestrator) validatePendingWipeAuth(branch, device string, generation int64, wipeNonceHex string, parsed *ParsedWipeAttestation) error {
+	if wipeNonceHex == "" {
+		return nil
+	}
+	now := o.now()
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	entry, ok := o.pendingWipeAuths[wipeNonceHex]
+	if !ok {
+		return nil
+	}
+	if now.After(entry.ExpiresAt) {
+		delete(o.pendingWipeAuths, wipeNonceHex)
+		return fmt.Errorf("%w: issued wipe authorization expired", ErrInvalidWipeAttestation)
+	}
+	if !strings.EqualFold(entry.BranchID, branch) || !strings.EqualFold(entry.DeviceID, device) || entry.Generation != generation {
+		return fmt.Errorf("%w: wipeNonce bound to a different rental target", ErrInvalidWipeAttestation)
+	}
+	if parsed != nil {
+		gotHw := "0x" + hex.EncodeToString(parsed.HwUID[:])
+		if !strings.EqualFold(gotHw, entry.HwUIDHex) {
+			return fmt.Errorf("%w: wipe attestation hwUid mismatch", ErrInvalidWipeAttestation)
+		}
+	}
+	return nil
+}
+
+// IssueWipeAuthorization verifies fail-closed preconditions (zero open orders, zero or settled
+// residual balance, non-finalized settlement) and signs the Contract C 76-byte operator wipe digest.
+func (o *RentalRedeemOrchestrator) IssueWipeAuthorization(ctx context.Context, branch, device string, req RentalWipeAuthRequest) (RentalWipeAuthResponse, error) {
+	if len(o.OperatorWipeKey) != ed25519.PrivateKeySize {
+		return RentalWipeAuthResponse{}, ErrWipeAuthNotConfigured
+	}
+	if o.Store == nil || !uuidV4Regexp.MatchString(branch) || strings.TrimSpace(device) == "" ||
+		!uuidV4Regexp.MatchString(req.AssignmentID) || req.Generation <= 0 {
+		return RentalWipeAuthResponse{}, ErrInvalidRedeemWipeInput
+	}
+	hwUID, err := parseHwUID16(req.HwUIDHex)
+	if err != nil {
+		return RentalWipeAuthResponse{}, err
+	}
+	hwUIDHex := "0x" + hex.EncodeToString(hwUID[:])
+
+	// Check existing settlement state & assignment conflicts before issuing any signature.
+	prev, getErr := o.Store.Get(ctx, branch, device, req.Generation)
+	hasPrev := false
+	if getErr == nil {
+		hasPrev = true
+		if isSettlementWipeFinalized(prev) {
+			return RentalWipeAuthResponse{}, fmt.Errorf("%w: settlement already finalized (state=%s)", ErrWipeAttestationReplay, prev.State)
+		}
+	} else if !errors.Is(getErr, ErrRedeemRecordNotFound) {
+		return RentalWipeAuthResponse{}, getErr
+	}
+
+	if rs, ok := o.Store.(WipeReplayStore); ok {
+		conflict, cErr := rs.HasAssignmentConflict(ctx, req.AssignmentID, branch, device, req.Generation)
+		if cErr != nil {
+			return RentalWipeAuthResponse{}, cErr
+		}
+		if conflict {
+			return RentalWipeAuthResponse{}, fmt.Errorf("%w: assignmentId %s conflict", ErrWipeAttestationReplay, req.AssignmentID)
+		}
+	}
+
+	// Resolve board address from request, prior settlement record, or BoardLookup.
+	var board common.Address
+	if trimmedBoard := strings.TrimSpace(req.BoardAddr); trimmedBoard != "" {
+		if !common.IsHexAddress(trimmedBoard) || common.HexToAddress(trimmedBoard) == (common.Address{}) {
+			return RentalWipeAuthResponse{}, ErrInvalidRedeemWipeInput
+		}
+		board = common.HexToAddress(trimmedBoard)
+		if hasPrev && prev.BoardAddr != "" && !strings.EqualFold(prev.BoardAddr, board.Hex()) {
+			return RentalWipeAuthResponse{}, fmt.Errorf("%w: boardAddr mismatch", ErrInvalidRedeemWipeInput)
+		}
+	} else if hasPrev && prev.BoardAddr != "" {
+		board = common.HexToAddress(prev.BoardAddr)
+	} else if o.BoardLookup != nil {
+		lookedUp, lErr := o.BoardLookup(ctx, branch, device, req.Generation)
+		if lErr != nil {
+			return RentalWipeAuthResponse{}, lErr
+		}
+		board = lookedUp
+	}
+
+	if board == (common.Address{}) && (o.OpenOrders != nil || o.Balances != nil) {
+		return RentalWipeAuthResponse{}, fmt.Errorf("%w: boardAddr required to verify open orders and residual balance", ErrInvalidRedeemWipeInput)
+	}
+
+	// Precondition 2: OpenOrders == 0.
+	if o.OpenOrders != nil {
+		openCount, oErr := o.OpenOrders.CountOpenOrders(ctx, board)
+		if oErr != nil {
+			return RentalWipeAuthResponse{}, oErr
+		}
+		if openCount > 0 {
+			return RentalWipeAuthResponse{}, fmt.Errorf("%w (%d open)", ErrOpenOrdersRemaining, openCount)
+		}
+	}
+
+	// Precondition 3: Residual KRWC == 0 OR already redeemed_11155111 / wiped_factory.
+	alreadySettled := hasPrev && (prev.State == "redeemed_11155111" || prev.State == "wiped_factory")
+	if !alreadySettled && o.Balances != nil {
+		bal, bErr := o.Balances.ResidualWon(ctx, board)
+		if bErr != nil {
+			return RentalWipeAuthResponse{}, bErr
+		}
+		if bal != nil && bal.Sign() > 0 {
+			return RentalWipeAuthResponse{}, fmt.Errorf("%w (%s)", ErrResidualBalanceRemaining, bal.String())
+		}
+	}
+
+	wipeNonce, err := generateNonZeroNonce32()
+	if err != nil {
+		return RentalWipeAuthResponse{}, err
+	}
+	digest, err := RentalWipeAuthDigest(hwUID, uint64(req.Generation), wipeNonce)
+	if err != nil {
+		return RentalWipeAuthResponse{}, err
+	}
+	opSig := ed25519.Sign(o.OperatorWipeKey, digest[:])
+
+	now := o.now()
+	expiresAt := now.Add(o.wipeAuthTTL()).Truncate(time.Second)
+	wipeNonceHex := "0x" + hex.EncodeToString(wipeNonce[:])
+
+	o.mu.Lock()
+	if o.pendingWipeAuths == nil {
+		o.pendingWipeAuths = make(map[string]pendingWipeAuth)
+	}
+	for k, v := range o.pendingWipeAuths {
+		if now.After(v.ExpiresAt) {
+			delete(o.pendingWipeAuths, k)
+		}
+	}
+	if len(o.pendingWipeAuths) >= maxPendingWipeAuths {
+		var oldestKey string
+		var oldestExp time.Time
+		for k, v := range o.pendingWipeAuths {
+			if oldestKey == "" || v.ExpiresAt.Before(oldestExp) {
+				oldestKey = k
+				oldestExp = v.ExpiresAt
+			}
+		}
+		if oldestKey != "" {
+			delete(o.pendingWipeAuths, oldestKey)
+		}
+	}
+	o.pendingWipeAuths[wipeNonceHex] = pendingWipeAuth{
+		BranchID:     branch,
+		DeviceID:     device,
+		AssignmentID: req.AssignmentID,
+		Generation:   req.Generation,
+		HwUIDHex:     hwUIDHex,
+		ExpiresAt:    expiresAt,
+	}
+	o.mu.Unlock()
+
+	return RentalWipeAuthResponse{
+		Status:             "ok",
+		BranchID:           branch,
+		DeviceID:           device,
+		AssignmentID:       req.AssignmentID,
+		Generation:         req.Generation,
+		HwUIDHex:           hwUIDHex,
+		WipeNonce:          wipeNonceHex,
+		OperatorWipeSigHex: "0x" + hex.EncodeToString(opSig),
+		ExpiresAt:          expiresAt.Format(time.RFC3339),
+	}, nil
 }
 
 func (o *RentalRedeemOrchestrator) acquireExecution(targetKey, wipeNonceHex, wipeProofDigest string) error {
@@ -805,6 +1151,7 @@ func (o *RentalRedeemOrchestrator) releaseExecution(targetKey, wipeNonceHex, wip
 				o.consumedNonces = make(map[string]struct{})
 			}
 			o.consumedNonces[wipeNonceHex] = struct{}{}
+			delete(o.pendingWipeAuths, wipeNonceHex)
 		}
 		if wipeProofDigest != "" {
 			if o.consumedDigests == nil {
@@ -917,6 +1264,9 @@ func (o *RentalRedeemOrchestrator) Execute(ctx context.Context, branch, device s
 			return RentalRedeemRecord{}, err
 		}
 		wipeNonceHex = "0x" + hex.EncodeToString(wipeNonce)
+	}
+	if err := o.validatePendingWipeAuth(branch, device, req.Generation, wipeNonceHex, parsedWipe); err != nil {
+		return RentalRedeemRecord{}, err
 	}
 
 	// Enforce strict anti-replay & concurrency serialization BEFORE mutating state or invoking Swapper.
@@ -1065,7 +1415,9 @@ func (o *RentalRedeemOrchestrator) Execute(ctx context.Context, branch, device s
 	return saved, nil
 }
 
-// Register wires POST/GET /v2/operations/rental/{branch}/{device}/redeem-wipe onto an operator mux.
+// Register wires POST/GET /v2/operations/rental/{branch}/{device}/redeem-wipe,
+// POST /v2/operations/rental/{branch}/{device}/wipe-authorization, and
+// GET /v2/operations/rental/redeem-wipes onto an operator mux with branch-scoped RBAC (P05-03).
 func (o *RentalRedeemOrchestrator) Register(mux *http.ServeMux, auth func(*http.Request) (service.Principal, bool), origin string) {
 	mux.HandleFunc("POST /v2/operations/rental/{branch}/{device}/redeem-wipe", func(w http.ResponseWriter, r *http.Request) {
 		if !o.DevMode {
@@ -1073,7 +1425,9 @@ func (o *RentalRedeemOrchestrator) Register(mux *http.ServeMux, auth func(*http.
 				http.NotFound(w, r)
 				return
 			}
-			if _, ok := auth(r); !ok || origin == "" || r.Header.Get("Origin") != origin ||
+			principal, ok := auth(r)
+			if !ok || !o.authorizeBranch(r.Context(), principal, r.PathValue("branch")) ||
+				origin == "" || r.Header.Get("Origin") != origin ||
 				!strings.HasPrefix(strings.TrimSpace(r.Header.Get("Content-Type")), "application/json") {
 				http.NotFound(w, r)
 				return
@@ -1081,13 +1435,30 @@ func (o *RentalRedeemOrchestrator) Register(mux *http.ServeMux, auth func(*http.
 		}
 		o.HandleRedeemWipe(w, r)
 	})
+	mux.HandleFunc("POST /v2/operations/rental/{branch}/{device}/wipe-authorization", func(w http.ResponseWriter, r *http.Request) {
+		if !o.DevMode {
+			if auth == nil {
+				http.NotFound(w, r)
+				return
+			}
+			principal, ok := auth(r)
+			if !ok || !o.authorizeBranch(r.Context(), principal, r.PathValue("branch")) ||
+				origin == "" || r.Header.Get("Origin") != origin ||
+				!strings.HasPrefix(strings.TrimSpace(r.Header.Get("Content-Type")), "application/json") {
+				http.NotFound(w, r)
+				return
+			}
+		}
+		o.HandleWipeAuthorization(w, r)
+	})
 	mux.HandleFunc("GET /v2/operations/rental/{branch}/{device}/redeem-wipe", func(w http.ResponseWriter, r *http.Request) {
 		if !o.DevMode {
 			if auth == nil {
 				http.NotFound(w, r)
 				return
 			}
-			if _, ok := auth(r); !ok {
+			principal, ok := auth(r)
+			if !ok || !o.authorizeBranch(r.Context(), principal, r.PathValue("branch")) {
 				http.NotFound(w, r)
 				return
 			}
@@ -1095,18 +1466,69 @@ func (o *RentalRedeemOrchestrator) Register(mux *http.ServeMux, auth func(*http.
 		o.HandleGetRedeemWipe(w, r)
 	})
 	mux.HandleFunc("GET /v2/operations/rental/redeem-wipes", func(w http.ResponseWriter, r *http.Request) {
+		var principal *service.Principal
 		if !o.DevMode {
 			if auth == nil {
 				http.NotFound(w, r)
 				return
 			}
-			if _, ok := auth(r); !ok {
+			p, ok := auth(r)
+			if !ok || (len(p.Grants) == 0 && o.BranchAuthorizer == nil) {
 				http.NotFound(w, r)
 				return
 			}
+			branch := strings.TrimSpace(r.URL.Query().Get("branchId"))
+			if branch != "" && !o.authorizeBranch(r.Context(), p, branch) {
+				http.NotFound(w, r)
+				return
+			}
+			principal = &p
 		}
-		o.HandleListRedeemWipes(w, r)
+		o.handleListRedeemWipesScoped(w, r, principal)
 	})
+}
+
+// HandleWipeAuthorization serves POST /v2/operations/rental/{branch}/{device}/wipe-authorization (Contract C).
+func (o *RentalRedeemOrchestrator) HandleWipeAuthorization(w http.ResponseWriter, r *http.Request) {
+	branch, device := r.PathValue("branch"), r.PathValue("device")
+	var req RentalWipeAuthRequest
+	dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, 8<<10))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(&req); err != nil {
+		writeSettlementJSON(w, http.StatusBadRequest, map[string]string{"status": "error", "error": string(service.BadRequest)})
+		return
+	}
+	resp, err := o.IssueWipeAuthorization(r.Context(), branch, device, req)
+	if err != nil {
+		status := http.StatusInternalServerError
+		code := string(service.Unknown)
+		detail := "wipe authorization failed"
+		switch {
+		case errors.Is(err, ErrInvalidRedeemWipeInput):
+			status = http.StatusBadRequest
+			code = string(service.BadRequest)
+			detail = err.Error()
+		case errors.Is(err, ErrOpenOrdersRemaining):
+			status = http.StatusConflict
+			code = "OPEN_ORDERS_REMAINING"
+			detail = err.Error()
+		case errors.Is(err, ErrResidualBalanceRemaining):
+			status = http.StatusConflict
+			code = "RESIDUAL_BALANCE_REMAINING"
+			detail = err.Error()
+		case errors.Is(err, ErrWipeAttestationReplay):
+			status = http.StatusConflict
+			code = "WIPE_ATTESTATION_REPLAY"
+			detail = err.Error()
+		case errors.Is(err, ErrWipeAuthNotConfigured):
+			status = http.StatusServiceUnavailable
+			code = "WIPE_AUTH_UNAVAILABLE"
+			detail = err.Error()
+		}
+		writeSettlementJSON(w, status, map[string]any{"status": "error", "error": code, "detail": detail})
+		return
+	}
+	writeSettlementJSON(w, http.StatusOK, resp)
 }
 
 func writeSettlementJSON(w http.ResponseWriter, status int, payload any) {
@@ -1179,11 +1601,24 @@ func (o *RentalRedeemOrchestrator) HandleGetRedeemWipe(w http.ResponseWriter, r 
 
 // HandleListRedeemWipes serves GET /v2/operations/rental/redeem-wipes.
 func (o *RentalRedeemOrchestrator) HandleListRedeemWipes(w http.ResponseWriter, r *http.Request) {
+	o.handleListRedeemWipesScoped(w, r, nil)
+}
+
+func (o *RentalRedeemOrchestrator) handleListRedeemWipesScoped(w http.ResponseWriter, r *http.Request, principal *service.Principal) {
 	branch := strings.TrimSpace(r.URL.Query().Get("branchId"))
 	items, err := o.Store.List(r.Context(), branch, 100)
 	if err != nil {
 		writeSettlementJSON(w, http.StatusInternalServerError, map[string]string{"status": "error", "error": string(service.Unknown)})
 		return
+	}
+	if principal != nil {
+		filtered := make([]RentalRedeemRecord, 0, len(items))
+		for _, rec := range items {
+			if o.authorizeBranch(r.Context(), *principal, rec.BranchID) {
+				filtered = append(filtered, rec)
+			}
+		}
+		items = filtered
 	}
 	if items == nil {
 		items = []RentalRedeemRecord{}

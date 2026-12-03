@@ -1,9 +1,8 @@
 import React, {useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState} from 'react';
 import {Image, Platform, StyleSheet, Text, TextInput, View} from 'react-native';
 import {secp256k1} from '@noble/curves/secp256k1';
-import {keccak_256} from '@noble/hashes/sha3';
 import {
-  bigToBytes, boardUnit, bytesToHex, concat, dollarToken, fromBase64, hexToBytes, isWon, payerEnrollChallenge, paymentProfile, paymentToken, paysThroughEscrow, stableNetCoin, tokenAmount, utf8Encode, type PayerEnrollment, type PaymentToken,
+  boardUnit, bytesToHex, concat, dollarToken, fromBase64, hexToBytes, isWon, payerEnrollChallenge, paymentProfile, paymentToken, paysThroughEscrow, stableNetCoin, tokenAmount, type PayerEnrollment, type PaymentToken,
 } from '@nu54/protocol';
 import Http from '../specs/NativeCommerceHttp.ts';
 import ShopQr from '../specs/NativeShopQr.ts';
@@ -31,25 +30,48 @@ import type {OwnerSession} from './ownerSession.ts';
 import {pinIsLocked, type SpendingStatus} from './ownerWire.ts';
 import {BoardHardwareMirror} from './BoardHardwareMirror.tsx';
 import {createDevSimV2Bridge, getSimV2DevConfig, isSimV2Handle, SIM_V2_DEVICE_HANDLE} from './boardLink.ts';
-import {ChargeSwapScreen} from './ChargeSwapScreen.tsx';
+import {
+  ChargeSwapScreen,
+  createWalletConnectForwardSigner,
+  forwardReceiveAuthorizationDigest,
+  type ExternalForwardSigner,
+  type ExternalForwardTypedData,
+} from './ChargeSwapScreen.tsx';
 import {
   ExchangeClient,
   type ExchangeStatusResponse,
   type ForwardQuoteResponse,
 } from './exchangeClient.ts';
 import {
-  CHAIN_CODE,
-  CHAIN_SPECS,
   DEVICE_MODE,
   encodeModeAttestationBody,
   encodeZeroizeFactoryResetRequest,
   MODE_SUBOP,
   TELEMETRY_SUBOP,
+  type DeviceMode,
   type HwTelemetrySnapshot,
   type ModeAttestation,
 } from './hwV2Wire.ts';
+import {
+  formatInitialWipeAuthJson,
+  operatorWipeAuthErrorMessage,
+  parseOperatorWipeAuthorization,
+  type OperatorWipeAuthorizationBundle,
+  type RentalWipeAttestationBundle,
+  type RentalWipeContext,
+} from './rentalWipe.ts';
 import type {SimV2BridgeClient} from './simV2Bridge.ts';
 import {TripEndReturnScreen} from './TripEndReturnScreen.tsx';
+
+export {
+  createWalletConnectForwardSigner,
+  parseOperatorWipeAuthorization,
+  type ExternalForwardSigner,
+  type ExternalForwardTypedData,
+  type OperatorWipeAuthorizationBundle,
+  type RentalWipeAttestationBundle,
+  type RentalWipeContext,
+};
 import {SendPage} from './SendPage.tsx';
 import {AccountsPage} from './BoardAccounts.tsx';
 import {testedBoard, withoutBoardAccount, type WalletStorage} from './profile.ts';
@@ -113,23 +135,18 @@ export type BoardLifeProps = {
   exchangeBaseUrl?: string;
   /** Optional injected ExchangeClient (for testing or custom transport). */
   exchangeClient?: ExchangeClient;
-  /** Optional injected EIP-3009 forward authorization signer (Sepolia TestUSDC -> ChargeDeposit). */
+  /** Optional injected external Sepolia wallet signer (WalletConnect eth_signTypedData_v4 or test DI signer). */
+  externalForwardSigner?: ExternalForwardSigner;
+  /** Optional injected EIP-3009 forward authorization signer (verified via ecrecover against quote.quote.payer). */
   signForwardAuthorization?: (quote: ForwardQuoteResponse) => Promise<string>;
-  /** Optional dev/testnet 32-byte private key hex for Sepolia EIP-3009 signing when no external wallet signer is attached. */
-  devForwardSignerKeyHex?: string;
   /** Called when forward USDC -> KRWC charge completes. */
   onChargeCompleted?: (status: ExchangeStatusResponse) => void;
   /** Navigates to Korea Trip Memories Recap screen after Trip-End return / wipe. */
   onOpenRecap?: () => void;
   /** Optional V2 hardware simulator bridge client for live 0x8c telemetry mirror. */
   simBridge?: SimV2BridgeClient;
-  /** Optional rental assignment metadata for P05 POST /v2/operations/rental/{branch}/{device}/redeem-wipe coordination. */
-  rentalContext?: {
-    branchId: string;
-    deviceId: string;
-    assignmentId: string;
-    operatorWipeSigHex?: string;
-  };
+  /** Active rental assignment metadata & optional operator-issued wipe authorization for 98B 0x8d zeroization handoff. */
+  rentalContext?: RentalWipeContext;
   /** Optional UI language override (defaults to 'ko'). */
   language?: 'ko' | 'en';
 };
@@ -769,6 +786,18 @@ function ResetPage(props: BoardLifeProps) {
   const open = ordersDone && loss.open;
   const [sure, setSure] = useState(false);
   const wait = props.spending?.pinWait ?? 0;
+  const rentalProtected = props.rentalContext !== undefined || props.spending?.deviceMode === DEVICE_MODE.RENTAL;
+  if (rentalProtected) {
+    return (
+      <Notice
+        tone="stop"
+        title="대여 보드 초기화 안내"
+        body="대여 보드는 개인 보드 초기화(34B)를 사용할 수 없습니다. 출국 전액 반납·역환전 화면에서 운영자 초기화 승인 번들을 적용해 초기화하세요."
+      >
+        <KitButton label="출국 반납·대여 초기화로 이동" run={() => props.go('trip-return')} disabled={props.busy} />
+      </Notice>
+    );
+  }
   const risk = [
     balance && (balance.units > 0n || balance.latest > 0n) ? props.store ? underOneWon(balance.units > balance.latest ? balance.units : balance.latest, props.store) ? '1원보다 적은 돈이 남아 있습니다. 초기화하면 잃습니다.'
       : `남은 돈 ${storeText(balance.units > balance.latest ? balance.units : balance.latest, props.store)}을 잃습니다.` : '보드 계정에 돈이 남아 있습니다. 금액은 확인하지 못했고, 초기화하면 모두 잃습니다.' : balance === null ? '남은 돈이 있는지 확인하지 못했습니다. 있으면 잃습니다.' : '',
@@ -926,94 +955,28 @@ export function resolveExchangeBaseUrl(explicit?: string, platformOs: string = P
   return `http://${host}:8090`;
 }
 
-// Well-known Foundry Anvil account #0 key — strictly for local __DEV__ Sepolia testnet testing when no external signer is injected.
-const DEV_ANVIL_TEST_KEY_HEX = 'ac0974bec39a17e36ba4a6b4d238ff944bacb478cbed5efcae784d7bf4f2ff80';
-
-const EIP712_DOMAIN_TYPEHASH = keccak_256(
-  utf8Encode('EIP712Domain(string name,string version,uint256 chainId,address verifyingContract)'),
-);
-const RECEIVE_WITH_AUTHORIZATION_TYPEHASH = keccak_256(
-  utf8Encode(
-    'ReceiveWithAuthorization(address from,address to,uint256 value,uint256 validAfter,uint256 validBefore,bytes32 nonce)',
-  ),
-);
-
-function padAddress32(addrHex: string): Uint8Array {
-  const raw = hexToBytes(addrHex);
-  if (raw.length !== 20) throw new Error('INVALID_EVM_ADDRESS');
-  const out = new Uint8Array(32);
-  out.set(raw, 12);
-  return out;
-}
-
-function padBytes32(hex: string): Uint8Array {
-  const raw = hexToBytes(hex);
-  if (raw.length !== 32) throw new Error('INVALID_BYTES32');
-  return raw;
-}
-
 /**
- * Signs an EIP-3009 `ReceiveWithAuthorization` typed-data digest for Sepolia (chain 11155111)
- * using secp256k1 and returns `0x` + 65-byte `(r || s || v)` hex.
+ * Pure crypto helper for tests/tooling: signs an EIP-3009 `ReceiveWithAuthorization` digest for Sepolia
+ * using an explicitly provided 32-byte secp256k1 private key and validated quote EIP-712 domain metadata.
+ * Never embeds or falls back to any hardcoded key.
  */
 export function signEip3009ForwardAuthorization(
   quote: ForwardQuoteResponse,
   privateKey32: Uint8Array,
-  tokenName = 'NU54 Test USD',
-  tokenVersion = '1',
-): string {
+  tokenName?: string,
+  tokenVersion?: string,
+): `0x${string}` {
   if (privateKey32.length !== 32 || !privateKey32.some(Boolean)) {
     throw new Error('INVALID_SIGNER_KEY');
   }
-  const domainSeparator = keccak_256(
-    concat(
-      EIP712_DOMAIN_TYPEHASH,
-      keccak_256(utf8Encode(tokenName)),
-      keccak_256(utf8Encode(tokenVersion)),
-      bigToBytes(CHAIN_SPECS[CHAIN_CODE.ETHEREUM_SEPOLIA].chainId, 32),
-      padAddress32(quote.usdcAddr),
-    ),
-  );
-  const structHash = keccak_256(
-    concat(
-      RECEIVE_WITH_AUTHORIZATION_TYPEHASH,
-      padAddress32(quote.quote.payer),
-      padAddress32(quote.chargeDepositAddr),
-      bigToBytes(BigInt(quote.quote.usdcAmount), 32),
-      bigToBytes(0n, 32),
-      bigToBytes(BigInt(quote.expiresAt), 32),
-      padBytes32(quote.depositId),
-    ),
-  );
-  const digest = keccak_256(concat(Uint8Array.of(0x19, 0x01), domainSeparator, structHash));
+  const digest = forwardReceiveAuthorizationDigest(quote, undefined, {
+    ...(tokenName !== undefined ? {tokenName} : {}),
+    ...(tokenVersion !== undefined ? {tokenVersion} : {}),
+  });
   const sig = secp256k1.sign(digest, privateKey32, {lowS: true});
   const compact = sig.toCompactRawBytes();
   const recovery = (sig.recovery ?? 0) + 27;
-  return bytesToHex(concat(compact, Uint8Array.of(recovery)), true);
-}
-
-async function generateNonZeroNonce32(): Promise<Uint8Array> {
-  let out: Uint8Array | undefined;
-  if (Http) {
-    try {
-      const b64 = await Http.randomBytes(32);
-      const bytes = fromBase64(b64);
-      if (bytes.length === 32) out = bytes;
-    } catch {
-      // Fall back to Web Crypto or deterministic non-zero entropy.
-    }
-  }
-  if (!out) {
-    out = new Uint8Array(32);
-    if (typeof crypto !== 'undefined' && typeof crypto.getRandomValues === 'function') {
-      crypto.getRandomValues(out);
-    } else {
-      const seed = Date.now();
-      for (let i = 0; i < 32; i++) out[i] = ((seed + (i + 1) * 73) & 0xff) || 1;
-    }
-  }
-  if (!out.some(Boolean)) out[0] = 1;
-  return out;
+  return bytesToHex(concat(compact, Uint8Array.of(recovery)), true).toLowerCase() as `0x${string}`;
 }
 
 function serializeModeAttestation128(att: ModeAttestation): Uint8Array {
@@ -1212,52 +1175,25 @@ function ChargeSwapLifePage(props: BoardLifeProps) {
     () => props.exchangeClient ?? new ExchangeClient(exchangeUrl),
     [props.exchangeClient, exchangeUrl],
   );
-  if (!board) return <Notice body="먼저 서명 시험을 마친 뒤 USDC → KRWC 충전을 시작하세요." />;
-
-  const signForward = async (quote: ForwardQuoteResponse): Promise<string> => {
+  const externalSigner = useMemo<ExternalForwardSigner | undefined>(() => {
+    if (props.externalForwardSigner) {
+      return props.externalForwardSigner;
+    }
     if (props.signForwardAuthorization) {
-      return props.signForwardAuthorization(quote);
+      const custom = props.signForwardAuthorization;
+      return async quote => (await custom(quote)) as `0x${string}`;
     }
-    if (props.devForwardSignerKeyHex) {
-      return signEip3009ForwardAuthorization(quote, hexToBytes(props.devForwardSignerKeyHex));
-    }
-    const activeHandle = props.found[0]?.address;
-    if (activeHandle) {
-      const nonce = hexToBytes(quote.depositId);
-      const sig = await props.withBoard(activeHandle, session =>
-        session.signReturnV2(
-          BigInt(board.generation),
-          board.account,
-          {
-            chainCode: CHAIN_CODE.ETHEREUM_SEPOLIA,
-            accountIndex: 0,
-            chainId: CHAIN_SPECS[CHAIN_CODE.ETHEREUM_SEPOLIA].chainId,
-            tokenContract: quote.usdcAddr,
-            toAddress: quote.chargeDepositAddr,
-            amount: BigInt(quote.quote.usdcAmount),
-            validAfter: 0n,
-            validBefore: BigInt(quote.expiresAt),
-            nonce,
-            tokenName: 'NU54 Test USD',
-            tokenVersion: '1',
-          },
-          () => props.wait({flow: 'return', step: 'approve', note: pinNote}),
-        ),
-      );
-      return bytesToHex(sig, true);
-    }
-    if (__DEV__) {
-      return signEip3009ForwardAuthorization(quote, hexToBytes(DEV_ANVIL_TEST_KEY_HEX));
-    }
-    throw new Error('FORWARD_SIGNER_REQUIRED');
-  };
+    return undefined;
+  }, [props.externalForwardSigner, props.signForwardAuthorization]);
+
+  if (!board) return <Notice body="먼저 서명 시험을 마친 뒤 USDC → KRWC 충전을 시작하세요." />;
 
   return (
     <ChargeSwapScreen
       boardAddress={board.account}
       defaultPayerAddress={board.returnAddress ?? ''}
       client={client}
-      signForwardAuthorization={signForward}
+      externalForwardSigner={externalSigner}
       onCompleted={status => {
         props.onChargeCompleted?.(status);
         props.say('Sepolia USDC → StableNet KRWC 충전이 완료되었습니다.');
@@ -1278,11 +1214,56 @@ function TripReturnLifePage(props: BoardLifeProps) {
     [props.exchangeClient, exchangeUrl],
   );
   const [selectedHandle, setSelectedHandle] = useState<string | undefined>(() => props.found[0]?.address);
+  const [wipeAuthText, setWipeAuthText] = useState<string>(() => formatInitialWipeAuthJson(props.rentalContext));
+  const [wipeHandoffBundle, setWipeHandoffBundle] = useState<RentalWipeAttestationBundle>();
 
   useEffect(() => {
     if (selectedHandle && props.found.some(item => item.address === selectedHandle)) return;
     setSelectedHandle(props.found[0]?.address);
   }, [props.found, selectedHandle]);
+
+  useEffect(() => {
+    const prefilled = formatInitialWipeAuthJson(props.rentalContext);
+    if (prefilled && !wipeAuthText.trim()) {
+      setWipeAuthText(prefilled);
+    }
+  }, [props.rentalContext, wipeAuthText]);
+
+  const ko = (props.language ?? 'ko') === 'ko';
+  const knownDeviceMode = props.spending?.deviceMode;
+  const hasRentalContext = props.rentalContext !== undefined;
+  const isRentalMode = knownDeviceMode === DEVICE_MODE.RENTAL || hasRentalContext;
+  const deviceModeForScreen: DeviceMode | undefined = isRentalMode ? DEVICE_MODE.RENTAL : knownDeviceMode;
+  const modeWarningText =
+    knownDeviceMode === undefined && hasRentalContext
+      ? ko
+        ? '보드의 현재 모드가 아직 확인되지 않았지만 활성 대여 정보가 연결되어 있습니다. 개인 보드 초기화(34B)는 차단되며 운영자 승인 번들(98B)로만 초기화할 수 있습니다.'
+        : 'Board mode has not been read yet while an active rental binding is present. Personal 34B reset is blocked; use an operator-signed 98B wipe authorization bundle.'
+      : undefined;
+
+  const wipeAuthStatus = useMemo<{ready: boolean; summary: string}>(() => {
+    if (!isRentalMode) return {ready: false, summary: ''};
+    try {
+      const parsed = parseOperatorWipeAuthorization(
+        wipeAuthText.trim() ? wipeAuthText : props.rentalContext,
+        Date.now(),
+        props.rentalContext,
+      );
+      return {
+        ready: true,
+        summary: ko
+          ? `운영자 승인 확인됨 · Nonce ${parsed.wipeNonce.slice(0, 10)}…${parsed.expiresAt ? ` · 만료 ${parsed.expiresAt}` : ''}`
+          : `Operator authorization ready · Nonce ${parsed.wipeNonce.slice(0, 10)}…${parsed.expiresAt ? ` · Expires ${parsed.expiresAt}` : ''}`,
+      };
+    } catch (err) {
+      return {
+        ready: false,
+        summary:
+          operatorWipeAuthErrorMessage(err, props.language ?? 'ko') ??
+          (ko ? '운영자 초기화 승인 번들을 입력하세요.' : 'Paste the operator wipe authorization bundle.'),
+      };
+    }
+  }, [isRentalMode, ko, props.language, props.rentalContext, wipeAuthText]);
 
   if (!board) return <Notice body="먼저 서명 시험을 마치세요." />;
   if (!board.returnAddress) {
@@ -1296,7 +1277,6 @@ function TripReturnLifePage(props: BoardLifeProps) {
   const handle =
     (selectedHandle && props.found.some(item => item.address === selectedHandle) ? selectedHandle : props.found[0]?.address) ??
     undefined;
-  const deviceMode = props.spending?.deviceMode ?? DEVICE_MODE.PERSONAL;
   const activeToken = props.store?.token;
   const wonSupported = !activeToken || isWon(activeToken);
   const wonTokenName = wonSupported ? (activeToken?.name ?? 'KRWC') : 'KRWC';
@@ -1304,6 +1284,49 @@ function TripReturnLifePage(props: BoardLifeProps) {
   const wonUnitScale = 10n ** BigInt(Math.max(0, wonDecimals - 2));
   const remainingWonBaseUnits = wonSupported && balance && balance.units > 0n ? balance.units : 0n;
   const remainingWonHundredths = remainingWonBaseUnits / wonUnitScale;
+
+  const scanWipeAuthQr = async (): Promise<void> => {
+    if (!ShopQr) return;
+    try {
+      const raw = await ShopQr.scan();
+      if (raw) setWipeAuthText(raw);
+    } catch {
+      props.say(ko ? 'QR을 읽지 못했습니다. 운영자 승인 JSON을 붙여 넣으세요.' : 'Could not scan QR. Paste the operator JSON bundle.');
+    }
+  };
+
+  const rentalWipeHeader = isRentalMode ? (
+    <View style={styles.group} testID="rental-wipe-auth-card">
+      <Text style={type.label}>
+        {ko ? '운영자 초기화 승인 번들 (JSON)' : 'Operator Wipe Authorization Bundle (JSON)'}
+      </Text>
+      <Text style={type.small}>{wipeAuthStatus.summary}</Text>
+      <TextInput
+        testID="rental-wipe-auth-input"
+        accessibilityLabel={ko ? '운영자 초기화 승인 번들 JSON' : 'Operator wipe authorization JSON'}
+        placeholder='{"wipeNonce":"0x...","operatorWipeSigHex":"0x..."}'
+        placeholderTextColor={inputPlaceholder}
+        value={wipeAuthText}
+        onChangeText={setWipeAuthText}
+        style={[styles.input, styles.multi]}
+        multiline
+        maxLength={1024}
+        autoCapitalize="none"
+        autoCorrect={false}
+        editable={!props.busy}
+      />
+      {ShopQr && (
+        <KitButton
+          label={ko ? '카메라로 운영자 승인 QR 읽기' : 'Scan Operator Authorization QR'}
+          run={() => {
+            scanWipeAuthQr().catch(() => {});
+          }}
+          variant="secondary"
+          disabled={props.busy}
+        />
+      )}
+    </View>
+  ) : undefined;
 
   return (
     <>
@@ -1340,11 +1363,15 @@ function TripReturnLifePage(props: BoardLifeProps) {
         remainingWonHundredths={remainingWonHundredths}
         remainingWonBaseUnits={remainingWonBaseUnits}
         openOrderCount={block?.orders ?? 0}
-        deviceMode={deviceMode}
+        deviceMode={deviceModeForScreen}
+        modeWarningText={modeWarningText}
         pinWait={props.spending?.pinWait ?? 0}
         wonTokenName={wonTokenName}
         wonUnitScale={wonUnitScale}
         client={client}
+        rentalWipeHeader={rentalWipeHeader}
+        wipeHandoffBundle={wipeHandoffBundle}
+        onCopyAttestation={props.copy}
         onOpenOrders={props.orders}
         onOpenRecap={props.onOpenRecap ?? (() => props.go('board'))}
         onBack={() => props.go('board')}
@@ -1367,16 +1394,19 @@ function TripReturnLifePage(props: BoardLifeProps) {
           };
         }}
         performRentalWipe={
-          deviceMode === DEVICE_MODE.RENTAL
+          isRentalMode
             ? async () => {
                 if (!handle) {
                   props.scan();
                   throw new Error('BOARD_NOT_FOUND');
                 }
-                const wipeNonce = await generateNonZeroNonce32();
-                const operatorSig = props.rentalContext?.operatorWipeSigHex
-                  ? hexToBytes(props.rentalContext.operatorWipeSigHex)
-                  : undefined;
+                const auth = parseOperatorWipeAuthorization(
+                  wipeAuthText.trim() ? wipeAuthText : props.rentalContext,
+                  Date.now(),
+                  props.rentalContext,
+                );
+                const wipeNonce = hexToBytes(auth.wipeNonce);
+                const operatorSig = hexToBytes(auth.operatorWipeSigHex);
                 const wipeRequest = encodeZeroizeFactoryResetRequest(wipeNonce, operatorSig);
                 const payload = wipeRequest.subarray(2);
                 const attestation = await props.withBoard(handle, session =>
@@ -1384,28 +1414,20 @@ function TripReturnLifePage(props: BoardLifeProps) {
                     props.wait({flow: 'reset', step: 'approve', note: pinNote}),
                   ),
                 );
-                if (props.rentalContext) {
-                  const raw128 = serializeModeAttestation128(attestation);
-                  const {branchId, deviceId, assignmentId} = props.rentalContext;
-                  const resp = await fetch(
-                    `${exchangeUrl}/v2/operations/rental/${encodeURIComponent(branchId)}/${encodeURIComponent(deviceId)}/redeem-wipe`,
-                    {
-                      method: 'POST',
-                      headers: {'Content-Type': 'application/json', Accept: 'application/json'},
-                      body: JSON.stringify({
-                        assignmentId,
-                        generation: Number(attestation.rentalGen || BigInt(board.generation)),
-                        boardAddr: board.account,
-                        returnEvmAddr: board.returnAddress,
-                        wipeNonce: bytesToHex(wipeNonce, true),
-                        wipeAttestationHex: bytesToHex(raw128, true),
-                      }),
-                    },
-                  );
-                  if (!resp.ok) {
-                    throw new Error(`RENTAL_REDEEM_WIPE_${resp.status}`);
-                  }
+                if (!attestation.zeroizedFlag || attestation.deviceMode !== DEVICE_MODE.FACTORY) {
+                  throw new Error('WIPE_NOT_VERIFIED');
                 }
+                const raw128 = serializeModeAttestation128(attestation);
+                setWipeHandoffBundle({
+                  ...(auth.assignmentId ? {assignmentId: auth.assignmentId} : {}),
+                  ...(auth.branchId ? {branchId: auth.branchId} : {}),
+                  ...(auth.deviceId ? {deviceId: auth.deviceId} : {}),
+                  generation: Number(attestation.rentalGen || BigInt(auth.generation ?? board.generation)),
+                  boardAddr: board.account,
+                  returnEvmAddr: board.returnAddress!,
+                  wipeNonce: auth.wipeNonce,
+                  wipeAttestationHex: bytesToHex(raw128, true).toLowerCase() as `0x${string}`,
+                });
                 return attestation;
               }
             : undefined

@@ -40,6 +40,10 @@ static struct mgmt_group install_pin_group = {
 };
 #endif
 
+#if defined(CONFIG_NU54_SPENDING_PROFILE)
+#include "device_spending.h"
+#endif
+
 K_MUTEX_DEFINE(staging_lock);
 static bool staging, busy, completed;
 
@@ -144,7 +148,21 @@ void device_update_maintenance(void)
 
 int device_update_boot_healthy(void)
 {
-	if (boot_is_img_confirmed()) return 0;
-	if (!device_vault_owner()->enabled) return -1;
+	if (boot_is_img_confirmed()) {
+		return 0;
+	}
+	if (!device_vault_owner()->enabled) {
+		return -1;
+	}
+#if defined(CONFIG_NU54_PILOT_TLS)
+	if (!device_pilot_initialized()) {
+		return -1;
+	}
+#endif
+#if defined(CONFIG_NU54_SPENDING_PROFILE)
+	if (!device_spending_ready()) {
+		return -1;
+	}
+#endif
 	return boot_write_img_confirmed();
 }

@@ -15,6 +15,7 @@ import (
 
 	"github.com/0xmhha/nu-54v-dk-toy/products/p09-travel-ai/internal/places"
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 )
 
 var (
@@ -521,6 +522,12 @@ type MemoryStore interface {
 	LatestRecap(ctx context.Context, subject string) (TripRecap, bool, error)
 }
 
+// MemoryConsentChecker is an optional extension on MemoryStore to enforce active consent
+// before invoking external LLMs during trip recap generation.
+type MemoryConsentChecker interface {
+	CheckConsent(ctx context.Context, subject, purpose string, revision int64) error
+}
+
 // SetMemoryStore injects a custom memory store (primarily for unit tests).
 func (s *Service) SetMemoryStore(store MemoryStore) { s.memoryStore = store }
 
@@ -744,6 +751,29 @@ type generateRecapRequest struct {
 	PreferredLang   string `json:"preferredLang,omitempty"`
 }
 
+func (s *Service) verifyRecapConsent(ctx context.Context, subject string, revision int64, purpose string) error {
+	effectivePurpose := purpose
+	if effectivePurpose == "" {
+		effectivePurpose = "memories"
+	}
+	if !validMemoryPurposes[effectivePurpose] {
+		return &pgconn.PgError{Code: "42501", Message: "recap scope unavailable"}
+	}
+	if s.recapConsentCheck != nil {
+		return s.recapConsentCheck(ctx, subject, revision, effectivePurpose)
+	}
+	if s.memoryStore != nil {
+		if checker, ok := s.memoryStore.(MemoryConsentChecker); ok {
+			return checker.CheckConsent(ctx, subject, effectivePurpose, revision)
+		}
+		return nil
+	}
+	if s.pool != nil {
+		return s.verifyActiveConsentRevision(ctx, subject, effectivePurpose, revision)
+	}
+	return errors.New("private travel database unavailable")
+}
+
 func (s *Service) generateRecapHandler(w http.ResponseWriter, r *http.Request) {
 	actor, ok := s.principal(r)
 	if !ok || actor.Role != "private-user" || r.URL.RawQuery != "" {
@@ -767,6 +797,10 @@ func (s *Service) generateRecapHandler(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	ctx := r.Context()
+	if err := s.verifyRecapConsent(ctx, actor.Subject, req.ConsentRevision, req.ConsentPurpose); err != nil {
+		authFailure(w, err)
+		return
+	}
 	memories, err := s.listMemories(ctx, actor.Subject)
 	if err != nil {
 		authFailure(w, err)
@@ -792,7 +826,8 @@ func (s *Service) generateRecapHandler(w http.ResponseWriter, r *http.Request) {
 	recap := GenerateTripRecap(recapID, req.ConsentRevision, req.ConsentPurpose, req.TripTitle, lang, memories, s.now())
 	provider := "deterministic_fallback"
 	if s.openAI != nil && len(memories) > 0 {
-		if enriched, gptErr := s.openAI.EnrichTripRecap(ctx, buildOpenAIRecapInput(recap, memories)); gptErr == nil {
+		openAICtx := WithOpenAISubject(ctx, actor.Subject)
+		if enriched, gptErr := s.openAI.EnrichTripRecap(openAICtx, buildOpenAIRecapInput(recap, memories)); gptErr == nil {
 			recap.NarrativeSummary = enriched.NarrativeSummary
 			recap.FarewellMessage = enriched.FarewellMessage
 			recap.ShareableMarkdown = renderRecapMarkdown(

@@ -132,6 +132,19 @@ static psa_key_id_t last_sign_key_id;
 static psa_algorithm_t last_sign_alg;
 static unsigned ed25519_sign_calls;
 
+static uint8_t fake_return_vault[20] = {
+	0x10, 0x5d, 0x94, 0xe2, 0x69, 0x0e, 0x5d, 0x67, 0x2f, 0xbf,
+	0xf6, 0x3c, 0x2f, 0xc1, 0x11, 0x17, 0x52, 0x78, 0x85, 0xba,
+};
+static bool fake_return_vault_set = true;
+
+static bool hw_v2_commissioned_vault(uint8_t out[20])
+{
+	if (!fake_return_vault_set) return false;
+	memcpy(out, fake_return_vault, 20);
+	return true;
+}
+
 static bool hw_v2_commissioned_operator_pub(uint8_t out[32])
 {
 	memcpy(out, ed25519_operator_pub, 32);
@@ -617,7 +630,21 @@ static int clock_take(const nu54_install_clock_told *t, bool b, uint8_t out[NU54
 	return 0;
 }
 static int clock_button(bool a) { (void)a; return -1; }
-static int spending_button(uint32_t p, bool a) { (void)p; (void)a; return -1; }
+static bool owner_pin_live(void *ctx, bool local_input, uint32_t prompt)
+{
+	(void)ctx;
+	(void)local_input;
+	(void)prompt;
+	return true;
+}
+static int device_recovery_pin_replace(bool (*guard)(void *, bool, uint32_t), void *ctx)
+{
+	(void)guard;
+	(void)ctx;
+	return -1;
+}
+static void spending_erase_and_reboot(void) {}
+static int spending_button(uint32_t prompt, bool approved);
 static int order_button(uint32_t p, bool a, bool *d) { (void)p; (void)a; (void)d; return -1; }
 static void clear_legacy_bonds(void) {}
 static void report_legacy_bonds(uint8_t s[NU54_OWNER_STATUS_SIZE]) { (void)s; }
@@ -1166,6 +1193,139 @@ static void test_hw_02_account_statement_uses_p256_not_ed25519(void)
 				  attest + NU54_MODE_ATTEST_BODY_SIZE) == 0);
 }
 
+/* ============================================================================
+ * Case 7 (H-01): Extracted device_pilot.c spending_button() 0x87 handler signs
+ *                ReceiveWithAuthorization for StableNet WonReturnVault (taking
+ *                precedence when vault == registered EOA) and
+ *                TransferWithAuthorization for non-vault registered EOA.
+ * ============================================================================ */
+static void test_h01_device_pilot_0x87_receive_vs_transfer(void)
+{
+	uint8_t reg_ret[20] = {0};
+	const uint8_t token[20] = {
+		0x6c, 0xc9, 0xa4, 0x06, 0x94, 0xb6, 0x2d, 0x37, 0x70, 0x8c,
+		0x49, 0x8f, 0x4f, 0x76, 0x7f, 0x13, 0x80, 0x77, 0x65, 0xea,
+	};
+	uint8_t peer[32];
+	memset(peer, 0x42, 32);
+
+	/* 7a: StableNet 0x87 targeting WonReturnVault -> ReceiveWithAuthorization */
+	reset_all();
+	fake_return_vault_set = true;
+	provision_active_owner_and_seed(NU54_DEVICE_MODE_RENTAL, 1);
+	assert(device_spending_return_address(reg_ret));
+	assert(memcmp(reg_ret, fake_return_vault, 20) != 0);
+	open_fake_v2_session(peer);
+
+	uint8_t pub[33], from[20];
+	assert(device_spending_hd_derive_account(NU54_SPEND_CHAIN_STABLENET, 0, pub, from) == 0);
+
+	uint32_t prompt = NU54_PILOT_PROMPT_MASK | 7u;
+	uint8_t req_id[NU54_V2_ID_SIZE];
+	memset(req_id, 0x51, sizeof(req_id));
+	link.pending_expiry = trusted_now() + 60;
+	memcpy(link.pending_id, req_id, sizeof(req_id));
+	atomic_set(&pending_prompt, (atomic_val_t)prompt);
+
+	uint8_t amount[32] = {0};
+	amount[31] = 250u;
+	uint8_t nonce_v[32];
+	memset(nonce_v, 0x31, sizeof(nonce_v));
+	uint8_t wire_v[NU54_RETURN_V2_REQ_MAX];
+	wire_v[0] = NU54_SPEND_RETURN_V2_OP;
+	wire_v[1] = NU54_SPEND_CHAIN_STABLENET;
+	sys_put_be32(0u, wire_v + 2);
+	sys_put_be64(UINT64_C(8283), wire_v + 6);
+	memcpy(wire_v + 14, token, 20);
+	memcpy(wire_v + 34, fake_return_vault, 20);
+	memcpy(wire_v + 54, amount, 32);
+	sys_put_be64(trusted_now() - 10u, wire_v + 86);
+	sys_put_be64(trusted_now() + 300u, wire_v + 94);
+	memcpy(wire_v + 102, nonce_v, 32);
+	wire_v[134] = 11u;
+	wire_v[135] = 1u;
+	memcpy(wire_v + 136, "TestKRW3009", 11);
+	wire_v[147] = '1';
+
+	nu54_v2_request v2req = {
+		.command = NU54_V2_MANAGE,
+		.expires = link.pending_expiry,
+		.payload = wire_v,
+		.payload_length = 148u,
+	};
+	memcpy(v2req.id, req_id, sizeof(req_id));
+	assert(nu54_spend_stage(&spend_action, &link, &v2req, trusted_now(), device_install_earliest(),
+				vault.record.generation, prompt) == 0);
+	assert(spending_button(prompt, true) == 0);
+	assert(send_frame_calls == 1 && last_sent_frame_len >= NU54_RETURN_V2_REPLY_SIZE);
+	const uint8_t *rep_v = last_sent_frame + (last_sent_frame_len - NU54_RETURN_V2_REPLY_SIZE);
+	assert(rep_v[0] == NU54_SPEND_RETURN_V2_OP && rep_v[1] == 0u);
+
+	nu54_hw_v2_return_v2_req decoded_v;
+	assert(nu54_hw_v2_return_v2_decode(wire_v, 148u, &decoded_v) == 0);
+	uint8_t pre_recv[NU54_LOCAL_PREIMAGE_SIZE], pre_xfr[NU54_LOCAL_PREIMAGE_SIZE];
+	uint8_t dig_recv[32], dig_xfr[32], rec_ok[20], rec_bad[20];
+	assert(nu54_hw_v2_return_v2_preimage_for(&decoded_v, from, true, pre_recv) == 0);
+	assert(nu54_hw_v2_return_v2_preimage_for(&decoded_v, from, false, pre_xfr) == 0);
+	nu54_keccak256(pre_recv, sizeof(pre_recv), dig_recv);
+	nu54_keccak256(pre_xfr, sizeof(pre_xfr), dig_xfr);
+	assert(nu54_sig_recover(dig_recv, rep_v + 2, 65, rec_ok) == NU54_SIG_OK && memcmp(rec_ok, from, 20) == 0);
+	assert(nu54_sig_recover(dig_xfr, rep_v + 2, 65, rec_bad) != NU54_SIG_OK || memcmp(rec_bad, from, 20) != 0);
+
+	/* 7b: StableNet 0x87 targeting non-vault registered EOA -> TransferWithAuthorization */
+	send_frame_calls = 0;
+	last_sent_frame_len = 0;
+	prompt = NU54_PILOT_PROMPT_MASK | 8u;
+	memset(req_id, 0x52, sizeof(req_id));
+	link.pending_expiry = trusted_now() + 60;
+	memcpy(link.pending_id, req_id, sizeof(req_id));
+	atomic_set(&pending_prompt, (atomic_val_t)prompt);
+	memcpy(wire_v + 34, reg_ret, 20);
+	memset(wire_v + 102, 0x32, 32);
+	memcpy(v2req.id, req_id, sizeof(req_id));
+	assert(nu54_spend_stage(&spend_action, &link, &v2req, trusted_now(), device_install_earliest(),
+				vault.record.generation, prompt) == 0);
+	assert(spending_button(prompt, true) == 0);
+	assert(send_frame_calls == 1 && last_sent_frame_len >= NU54_RETURN_V2_REPLY_SIZE);
+	const uint8_t *rep_e = last_sent_frame + (last_sent_frame_len - NU54_RETURN_V2_REPLY_SIZE);
+	assert(rep_e[0] == NU54_SPEND_RETURN_V2_OP && rep_e[1] == 0u);
+	assert(nu54_hw_v2_return_v2_decode(wire_v, 148u, &decoded_v) == 0);
+	assert(nu54_hw_v2_return_v2_preimage_for(&decoded_v, from, false, pre_xfr) == 0);
+	assert(nu54_hw_v2_return_v2_preimage_for(&decoded_v, from, true, pre_recv) == 0);
+	nu54_keccak256(pre_xfr, sizeof(pre_xfr), dig_xfr);
+	nu54_keccak256(pre_recv, sizeof(pre_recv), dig_recv);
+	assert(nu54_sig_recover(dig_xfr, rep_e + 2, 65, rec_ok) == NU54_SIG_OK && memcmp(rec_ok, from, 20) == 0);
+	assert(nu54_sig_recover(dig_recv, rep_e + 2, 65, rec_bad) != NU54_SIG_OK || memcmp(rec_bad, from, 20) != 0);
+
+	/* 7c: Precedence edge case when authorized_return_vault == registered_evm_return on StableNet -> ReceiveWithAuthorization */
+	uint8_t saved_vault[20];
+	memcpy(saved_vault, fake_return_vault, 20);
+	memcpy(fake_return_vault, reg_ret, 20);
+	send_frame_calls = 0;
+	last_sent_frame_len = 0;
+	prompt = NU54_PILOT_PROMPT_MASK | 9u;
+	memset(req_id, 0x53, sizeof(req_id));
+	link.pending_expiry = trusted_now() + 60;
+	memcpy(link.pending_id, req_id, sizeof(req_id));
+	atomic_set(&pending_prompt, (atomic_val_t)prompt);
+	memset(wire_v + 102, 0x33, 32);
+	memcpy(v2req.id, req_id, sizeof(req_id));
+	assert(nu54_spend_stage(&spend_action, &link, &v2req, trusted_now(), device_install_earliest(),
+				vault.record.generation, prompt) == 0);
+	assert(spending_button(prompt, true) == 0);
+	memcpy(fake_return_vault, saved_vault, 20);
+	assert(send_frame_calls == 1 && last_sent_frame_len >= NU54_RETURN_V2_REPLY_SIZE);
+	const uint8_t *rep_p = last_sent_frame + (last_sent_frame_len - NU54_RETURN_V2_REPLY_SIZE);
+	assert(rep_p[0] == NU54_SPEND_RETURN_V2_OP && rep_p[1] == 0u);
+	assert(nu54_hw_v2_return_v2_decode(wire_v, 148u, &decoded_v) == 0);
+	assert(nu54_hw_v2_return_v2_preimage_for(&decoded_v, from, true, pre_recv) == 0);
+	assert(nu54_hw_v2_return_v2_preimage_for(&decoded_v, from, false, pre_xfr) == 0);
+	nu54_keccak256(pre_recv, sizeof(pre_recv), dig_recv);
+	nu54_keccak256(pre_xfr, sizeof(pre_xfr), dig_xfr);
+	assert(nu54_sig_recover(dig_recv, rep_p + 2, 65, rec_ok) == NU54_SIG_OK && memcmp(rec_ok, from, 20) == 0);
+	assert(nu54_sig_recover(dig_xfr, rep_p + 2, 65, rec_bad) != NU54_SIG_OK || memcmp(rec_bad, from, 20) != 0);
+}
+
 int main(void)
 {
 	init_keys();
@@ -1175,10 +1335,11 @@ int main(void)
 	test_already_factory_and_already_released_vault_tolerance();
 	test_post_wipe_reboot_scheduling_and_led_preservation();
 	test_hw_02_account_statement_uses_p256_not_ed25519();
+	test_h01_device_pilot_0x87_receive_vs_transfer();
 
 	EVP_PKEY_free(p256_install_id);
 	EVP_PKEY_free(ed25519_device_key);
 	EVP_PKEY_free(ed25519_operator_key);
-	printf("test_hw_v2_boot_wipe: all 6 HW-01/HW-02 test suites passed\n");
+	printf("test_hw_v2_boot_wipe: all 7 HW-01/HW-02/H-01 test suites passed\n");
 	return 0;
 }

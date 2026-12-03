@@ -14,6 +14,7 @@ import (
 	"math/big"
 	"net"
 	"net/http"
+	"net/url"
 	"os"
 	"regexp"
 	"slices"
@@ -52,6 +53,21 @@ var (
 		"P05_EXCHANGE_DATABASE_URL",
 		"P05_SUPPORT_DATABASE_URL",
 		"P05_RENTAL_REDEEM_DATABASE_URL",
+		"P05_RECOVERY_DATABASE_URL",
+		"P05_SUBSCRIPTION_WORKER_DATABASE_URL",
+		"P05_RENTAL_AUTHORITY_DATABASE_URL",
+		"P05_RENTAL_WRITER_DATABASE_URL",
+		"P05_RENTAL_AUTHORITY_READ_DATABASE_URL",
+		"P05_RENTAL_PROTECTED_CLOSE_DATABASE_URL",
+		"P05_RENTAL_WITHDRAWAL_RECONCILER_DATABASE_URL",
+		"P05_SETTLEMENT_DATABASE_URL",
+		"P05_FINANCE_DATABASE_URL",
+		"P05_P07_RECONCILIATION_DATABASE_URL",
+		"P05_DISPATCH_DATABASE_URL",
+		"P05_RECEIVER_DATABASE_URL",
+		"P05_PAYOUT_DATABASE_URL",
+		"P05_PRINT_DATABASE_URL",
+		"P05_PRINT_STAFF_DATABASE_URL",
 		"DATABASE_URL",
 		"P05_DATABASE_URL",
 		"PGHOST",
@@ -61,6 +77,31 @@ var (
 	errDevModeUnsafeHost    = errors.New("dev mode refuses non-loopback listen address")
 	errDevModeProdEnvActive = errors.New("dev mode refuses startup while production database env var is set")
 )
+
+// staticOpenOrdersChecker and staticBoardBalanceReader are dev-mode-only simulation helpers.
+type staticOpenOrdersChecker struct {
+	counts map[common.Address]int
+}
+
+func (c staticOpenOrdersChecker) CountOpenOrders(_ context.Context, board common.Address) (int, error) {
+	if c.counts == nil {
+		return 0, nil
+	}
+	return c.counts[board], nil
+}
+
+type staticBoardBalanceReader struct {
+	balances map[common.Address]*big.Int
+}
+
+func (r staticBoardBalanceReader) ResidualWon(_ context.Context, board common.Address) (*big.Int, error) {
+	if r.balances != nil {
+		if v, ok := r.balances[board]; ok && v != nil {
+			return new(big.Int).Set(v), nil
+		}
+	}
+	return new(big.Int), nil
+}
 
 func isLoopbackListenAddr(addr string) bool {
 	host, port, err := net.SplitHostPort(strings.TrimSpace(addr))
@@ -214,6 +255,8 @@ type DevServer struct {
 	SupportSecret    []byte
 	DevDevicePubKey  ed25519.PublicKey
 	DevDevicePrivKey ed25519.PrivateKey
+	DevOpWipePubKey  ed25519.PublicKey
+	DevOpWipePrivKey ed25519.PrivateKey
 	DevBoardAddr     common.Address
 
 	mu             sync.RWMutex
@@ -266,6 +309,7 @@ func NewDevServer(ctx context.Context, allowedOrigin string) (*DevServer, error)
 	payerKey := devDeterministicKey("demo-payer")
 	boardKey := devDeterministicKey("demo-board")
 	devPub, devPriv := devDeterministicEd25519(devDeviceID)
+	opWipePub, opWipePriv := devDeterministicEd25519("operator-wipe-auth")
 
 	deploy := exchange.DefaultDeploymentConfig()
 	sim := exchange.NewSimulatedDualChain(
@@ -350,6 +394,13 @@ func NewDevServer(ctx context.Context, allowedOrigin string) (*DevServer, error)
 			}
 			return nil
 		},
+		OperatorWipeKey: opWipePriv,
+		BoardLookup: func(_ context.Context, branch, device string, _ int64) (common.Address, error) {
+			if strings.EqualFold(branch, devBranchID) && strings.EqualFold(device, devDeviceID) {
+				return boardAddr, nil
+			}
+			return common.Address{}, nil
+		},
 		Now:     time.Now,
 		DevMode: true,
 	}
@@ -365,6 +416,8 @@ func NewDevServer(ctx context.Context, allowedOrigin string) (*DevServer, error)
 		SupportSecret:    secretBytes,
 		DevDevicePubKey:  devPub,
 		DevDevicePrivKey: devPriv,
+		DevOpWipePubKey:  opWipePub,
+		DevOpWipePrivKey: opWipePriv,
 		DevBoardAddr:     boardAddr,
 		wonAssetAddr:     wonAssetHex,
 		receiptScope:     receiptScope,
@@ -544,11 +597,12 @@ func NewDevServer(ctx context.Context, allowedOrigin string) (*DevServer, error)
 	mux.HandleFunc("GET /v2/finance/overview", ds.handleFinanceOverview)
 	mux.HandleFunc("POST /v2/finance/{operation}", ds.handleFinancePost)
 
-	// Customer Commerce (instant tax-free reserve) & Public Store/Menu dev parity
+	// Customer Commerce (instant tax-free reserve) & Public Store/Menu/Travel dev parity
 	mux.HandleFunc("POST /v2/customer/commerce", ds.handleCustomerCommerce)
 	mux.HandleFunc("GET /v2/customer/stores", ds.handleCustomerStores)
 	mux.HandleFunc("GET /v2/customer/stores/{branch}", ds.handleCustomerStore)
 	mux.HandleFunc("GET /v2/customer/stores/{branch}/menu/{page}", ds.handleCustomerMenu)
+	mux.HandleFunc("GET /v2/customer/travel/{branch}/options", ds.handlePublicTravelOptions)
 
 	// Exchange, Support (including HMAC-authenticated /v2/internal/support/tickets/{id}/messages), Rental Redeem-Wipe
 	eng.RegisterPublic(mux)
@@ -632,13 +686,14 @@ func (ds *DevServer) handleFinanceScopes(w http.ResponseWriter, _ *http.Request)
 
 func (ds *DevServer) handleDevInfo(w http.ResponseWriter, _ *http.Request) {
 	writeDevJSON(w, http.StatusOK, map[string]any{
-		"status":          "ok",
-		"devMode":         true,
-		"branchId":        devBranchID,
-		"operatorId":      devOperatorID,
-		"deviceId":        devDeviceID,
-		"boardAddr":       strings.ToLower(ds.DevBoardAddr.Hex()),
-		"devicePubKeyHex": "0x" + hex.EncodeToString(ds.DevDevicePubKey),
+		"status":                "ok",
+		"devMode":               true,
+		"branchId":              devBranchID,
+		"operatorId":            devOperatorID,
+		"deviceId":              devDeviceID,
+		"boardAddr":             strings.ToLower(ds.DevBoardAddr.Hex()),
+		"devicePubKeyHex":       "0x" + hex.EncodeToString(ds.DevDevicePubKey),
+		"operatorWipePubKeyHex": "0x" + hex.EncodeToString(ds.DevOpWipePubKey),
 		"roles": map[string]string{
 			"quoter":  strings.ToLower(ds.Exchange.Quoter.Address().Hex()),
 			"witness": strings.ToLower(ds.Exchange.Witness.Address().Hex()),
@@ -1335,15 +1390,16 @@ func (ds *DevServer) handleGetRentalDevice(w http.ResponseWriter, r *http.Reques
 		return
 	}
 	writeDevJSON(w, http.StatusOK, map[string]any{
-		"status":          "ok",
-		"branch":          branch,
-		"device":          device,
-		"generation":      1,
-		"mode":            "RENTAL",
-		"boardAddr":       strings.ToLower(ds.DevBoardAddr.Hex()),
-		"devicePubKeyHex": "0x" + hex.EncodeToString(ds.DevDevicePubKey),
-		"openOrders":      0,
-		"remainingKrwc":   "1400000",
+		"status":                "ok",
+		"branch":                branch,
+		"device":                device,
+		"generation":            1,
+		"mode":                  "RENTAL",
+		"boardAddr":             strings.ToLower(ds.DevBoardAddr.Hex()),
+		"devicePubKeyHex":       "0x" + hex.EncodeToString(ds.DevDevicePubKey),
+		"operatorWipePubKeyHex": "0x" + hex.EncodeToString(ds.DevOpWipePubKey),
+		"openOrders":            0,
+		"remainingKrwc":         "1400000",
 	})
 }
 
@@ -1777,17 +1833,125 @@ func (ds *DevServer) handleCustomerMenu(w http.ResponseWriter, r *http.Request) 
 	})
 }
 
+func (ds *DevServer) handlePublicTravelOptions(w http.ResponseWriter, r *http.Request) {
+	if r.URL.RawQuery != "" {
+		http.NotFound(w, r)
+		return
+	}
+	branch := r.PathValue("branch")
+	if !devUUIDPattern.MatchString(branch) {
+		http.NotFound(w, r)
+		return
+	}
+	ds.mu.RLock()
+	_, ok := ds.branchState[branch]
+	asset := ds.wonAssetAddr
+	ds.mu.RUnlock()
+	if !ok {
+		http.NotFound(w, r)
+		return
+	}
+	base := time.Now().UTC().Truncate(time.Hour).Add(2 * time.Hour)
+	chainID := int32(8283)
+	priceVer := int64(1)
+	noShow := "full_deposit_forfeit"
+	slots := []commerce.TravelSlot{
+		{
+			ID:     "00000000-0000-4000-8000-000000000701",
+			Starts: base,
+			TravelTerms: commerce.TravelTerms{
+				Terms:        1,
+				Cancellation: "free_until_2h_before",
+				Asset:        asset,
+				Deposit:      "500000",
+				Balance:      "1500000",
+				PriceVersion: &priceVer,
+				NoShow:       &noShow,
+				ChainID:      &chainID,
+				Cutoff:       base.Add(-2 * time.Hour),
+			},
+			Remaining: 6,
+		},
+		{
+			ID:     "00000000-0000-4000-8000-000000000702",
+			Starts: base.Add(2 * time.Hour),
+			TravelTerms: commerce.TravelTerms{
+				Terms:        1,
+				Cancellation: "free_until_2h_before",
+				Asset:        asset,
+				Deposit:      "500000",
+				Balance:      "1500000",
+				PriceVersion: &priceVer,
+				NoShow:       &noShow,
+				ChainID:      &chainID,
+				Cutoff:       base,
+			},
+			Remaining: 4,
+		},
+	}
+	pickups := []commerce.TravelPickupWindow{
+		{
+			ID:       "00000000-0000-4000-8000-000000000801",
+			StartsAt: base,
+			EndsAt:   base.Add(30 * time.Minute),
+			Timezone: "Asia/Seoul",
+		},
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.Header().Set("Cache-Control", "public, max-age=15")
+	w.WriteHeader(http.StatusOK)
+	_ = json.NewEncoder(w).Encode(commerce.PublicTravelOptionsReply{
+		BookingWindow: commerce.BuildPublicTravelBookingWindow(slots),
+		Slots:         slots,
+		PickupWindows: pickups,
+	})
+}
+
+func isValidatedOriginURL(raw string) (*url.URL, bool) {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" || trimmed == "*" {
+		return nil, false
+	}
+	u, err := url.Parse(trimmed)
+	if err != nil || u.Host == "" || u.User != nil || u.RawQuery != "" || u.Fragment != "" {
+		return nil, false
+	}
+	if u.Path != "" && u.Path != "/" {
+		return nil, false
+	}
+	if u.Path == "/" {
+		return nil, false
+	}
+	if u.Scheme != "http" && u.Scheme != "https" {
+		return nil, false
+	}
+	return u, true
+}
+
+func isAllowedDevCORSOrigin(origin, allowedOrigin string) bool {
+	u, ok := isValidatedOriginURL(origin)
+	if !ok {
+		return false
+	}
+	host := u.Hostname()
+	if u.Scheme == "http" && (strings.EqualFold(host, "localhost") || host == "127.0.0.1" || host == "::1") {
+		return true
+	}
+	if allowedURL, allowedOK := isValidatedOriginURL(allowedOrigin); allowedOK {
+		return strings.EqualFold(u.Scheme, allowedURL.Scheme) && strings.EqualFold(u.Host, allowedURL.Host)
+	}
+	return false
+}
+
 func withDevCORS(next http.Handler, allowedOrigin string) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		origin := r.Header.Get("Origin")
-		if origin != "" {
-			if allowedOrigin == "" || origin == allowedOrigin ||
-				strings.HasPrefix(origin, "http://localhost:") || strings.HasPrefix(origin, "http://127.0.0.1:") {
-				w.Header().Set("Access-Control-Allow-Origin", origin)
-				w.Header().Set("Access-Control-Allow-Credentials", "true")
-				w.Header().Set("Access-Control-Allow-Methods", "GET, POST, PUT, DELETE, OPTIONS")
-				w.Header().Set("Access-Control-Allow-Headers", "Content-Type, Authorization, X-NU54-Signature, X-NU54-Timestamp")
-			}
+		w.Header().Add("Vary", "Origin")
+		origin := strings.TrimSpace(r.Header.Get("Origin"))
+		if origin != "" && isAllowedDevCORSOrigin(origin, allowedOrigin) {
+			w.Header().Set("Access-Control-Allow-Origin", origin)
+			w.Header().Set("Access-Control-Allow-Credentials", "true")
+			w.Header().Set("Access-Control-Allow-Methods", "GET, POST, PUT, DELETE, OPTIONS")
+			w.Header().Set("Access-Control-Allow-Headers", "Content-Type, Authorization, X-NU54-Signature, X-NU54-Timestamp")
 		}
 		if r.Method == http.MethodOptions {
 			w.WriteHeader(http.StatusNoContent)

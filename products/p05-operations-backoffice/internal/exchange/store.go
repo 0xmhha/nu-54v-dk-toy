@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/ethereum/go-ethereum/common"
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 )
 
@@ -84,6 +85,12 @@ type Store interface {
 
 	HasCompletedPair(ctx context.Context, payer, board common.Address) (bool, error)
 	DailyForwardUsage(ctx context.Context, board, payer common.Address, now time.Time) (DailyUsage, error)
+}
+
+// ActiveQuoteCounter is an optional Store extension counting active unsubmitted quotes
+// per board address to prevent quote-table exhaustion (H-05).
+type ActiveQuoteCounter interface {
+	CountActiveQuotesForBoard(ctx context.Context, board common.Address, now time.Time) (int, error)
 }
 
 // MemoryStore implements Store in memory for standalone dev mode and unit tests.
@@ -292,7 +299,13 @@ func (m *MemoryStore) DailyForwardUsage(_ context.Context, board, payer common.A
 	pHex := strings.ToLower(payer.Hex())
 	usage := DailyUsage{BoardWon: new(big.Int), PayerWon: new(big.Int), TotalWon: new(big.Int)}
 	for _, o := range m.forwards {
-		if o.CreatedAt.Before(cutoff) || o.State == "failed" || o.State == "refunded" {
+		if o.CreatedAt.Before(cutoff) {
+			continue
+		}
+		switch o.State {
+		case "deposited", "witnessed", "won_paid", "completed":
+		default:
+			// Exclude unsubmitted/expired 'quoted', 'failed', and 'refunded' rows (H-05).
 			continue
 		}
 		amt, ok := new(big.Int).SetString(o.WonAmount, 10)
@@ -308,6 +321,24 @@ func (m *MemoryStore) DailyForwardUsage(_ context.Context, board, payer common.A
 		}
 	}
 	return usage, nil
+}
+
+func (m *MemoryStore) CountActiveQuotesForBoard(_ context.Context, board common.Address, now time.Time) (int, error) {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	bHex := strings.ToLower(board.Hex())
+	count := 0
+	for _, o := range m.forwards {
+		if o.BoardAddr == bHex && o.State == "quoted" && o.QuoteExpiry.After(now) {
+			count++
+		}
+	}
+	for _, o := range m.reverses {
+		if o.BoardAddr == bHex && o.State == "quoted" && o.QuoteExpiry.After(now) {
+			count++
+		}
+	}
+	return count, nil
 }
 
 // PostgresStore persists exchange state through migration 131 SECURITY DEFINER functions.
@@ -588,4 +619,35 @@ func (p *PostgresStore) DailyForwardUsage(ctx context.Context, board, payer comm
 	py, _ := new(big.Int).SetString(pStr, 10)
 	tot, _ := new(big.Int).SetString(tStr, 10)
 	return DailyUsage{BoardWon: b, PayerWon: py, TotalWon: tot}, nil
+}
+
+func (p *PostgresStore) CountActiveQuotesForBoard(ctx context.Context, board common.Address, now time.Time) (int, error) {
+	var count int
+	err := p.DB.QueryRow(ctx, `SELECT ledger.exchange_active_quotes($1)`, board.Hex()).Scan(&count)
+	var pgErr *pgconn.PgError
+	if errors.As(err, &pgErr) && pgErr.Code == "42883" {
+		// Backward-compatible fallback for databases at migration 131/132 before 133.
+		bHex := strings.ToLower(board.Hex())
+		fwds, fErr := p.ListForwardOrders(ctx, 200)
+		if fErr != nil {
+			return 0, fErr
+		}
+		revs, rErr := p.ListReverseOrders(ctx, 200)
+		if rErr != nil {
+			return 0, rErr
+		}
+		total := 0
+		for _, o := range fwds {
+			if strings.EqualFold(o.BoardAddr, bHex) && o.State == "quoted" && o.QuoteExpiry.After(now) {
+				total++
+			}
+		}
+		for _, o := range revs {
+			if strings.EqualFold(o.BoardAddr, bHex) && o.State == "quoted" && o.QuoteExpiry.After(now) {
+				total++
+			}
+		}
+		return total, nil
+	}
+	return count, err
 }

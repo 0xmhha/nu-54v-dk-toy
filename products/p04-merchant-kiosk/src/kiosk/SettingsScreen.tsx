@@ -56,7 +56,7 @@ function Title({ children }: { children: ReactNode }) {
 
 const licenseHeight = 64;
 
-export function SettingsScreen({ client, terminal, policy, shopLabel, device, staff, target = '', locale: first = 'ko', requestId, close }: {
+export function SettingsScreen({ client, terminal, policy, shopLabel, device, staff, target = '', locale: first = 'ko', requestId, onActivity, close }: {
   client?: CommerceClient;
   /** This device is the customer terminal of the store. */
   terminal: boolean;
@@ -68,6 +68,7 @@ export function SettingsScreen({ client, terminal, policy, shopLabel, device, st
   target?: string;
   locale?: Locale;
   requestId: () => Promise<string>;
+  onActivity?: () => void;
   close: () => void;
 }) {
   const [section, setSection] = useState<Section>('shop');
@@ -92,8 +93,11 @@ export function SettingsScreen({ client, terminal, policy, shopLabel, device, st
 
   const latestClose = useRef(close);
   latestClose.current = close;
+  const latestActivity = useRef(onActivity);
+  latestActivity.current = onActivity;
   const timer = useRef<ReturnType<typeof setTimeout>>(undefined);
   const touch = useCallback(() => {
+    latestActivity.current?.();
     if (timer.current) clearTimeout(timer.current);
     timer.current = setTimeout(function idle() {
       // A change on its way to the server is not left without an answer.

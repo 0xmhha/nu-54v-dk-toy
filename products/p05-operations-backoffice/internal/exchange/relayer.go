@@ -62,9 +62,9 @@ type RedeemRoundReader interface {
 	ReadRedeemRound(ctx context.Context, redeemID common.Hash) (uint64, error)
 }
 
-// Relayer holds ONLY K_EXCH_RELAYER, serializing per-chain nonce usage and ensuring idempotent retries.
+// Relayer holds ONLY K_EXCH_RELAYER (behind DigestSigner), serializing per-chain nonce usage and ensuring idempotent retries.
 type Relayer struct {
-	key        *ecdsa.PrivateKey
+	signer     DigestSigner
 	address    common.Address
 	deployment DeploymentConfig
 	witness    *Witness
@@ -79,7 +79,7 @@ type Relayer struct {
 	inFlight    map[string]bool
 }
 
-// NewRelayer constructs an isolated Relayer component.
+// NewRelayer constructs an isolated Relayer component from an ECDSA private key.
 func NewRelayer(
 	relayerKey *ecdsa.PrivateKey,
 	deployment DeploymentConfig,
@@ -89,15 +89,32 @@ func NewRelayer(
 	store Store,
 	clock func() time.Time,
 ) (*Relayer, error) {
-	if relayerKey == nil || witness == nil || submitter == nil || breaker == nil || store == nil {
+	signer, err := SignerFromECDSA(relayerKey)
+	if err != nil {
+		return nil, err
+	}
+	return NewRelayerWithSigner(signer, deployment, witness, submitter, breaker, store, clock)
+}
+
+// NewRelayerWithSigner constructs an isolated Relayer component backed by an arbitrary DigestSigner.
+func NewRelayerWithSigner(
+	relayerSigner DigestSigner,
+	deployment DeploymentConfig,
+	witness *Witness,
+	submitter ChainSubmitter,
+	breaker *CircuitBreaker,
+	store Store,
+	clock func() time.Time,
+) (*Relayer, error) {
+	if relayerSigner == nil || relayerSigner.Address() == (common.Address{}) || witness == nil || submitter == nil || breaker == nil || store == nil {
 		return nil, ErrInvalidExchangeInput
 	}
 	if clock == nil {
 		clock = time.Now
 	}
 	return &Relayer{
-		key:        relayerKey,
-		address:    crypto.PubkeyToAddress(relayerKey.PublicKey),
+		signer:     relayerSigner,
+		address:    relayerSigner.Address(),
 		deployment: deployment,
 		witness:    witness,
 		submitter:  submitter,
@@ -179,6 +196,9 @@ func (r *Relayer) SubmitForward(ctx context.Context, depositIDHex, authSigHex st
 		r.sepoliaMu.Lock()
 		tx11155111, subErr := r.submitter.SubmitDepositWithAuthorization(ctx, cq, quoterSig, authSig)
 		r.sepoliaMu.Unlock()
+		if errors.Is(subErr, ErrInvalidAuthSig) {
+			return order, ErrInvalidAuthSig
+		}
 		if errors.Is(subErr, ErrReceiptNotFinal) {
 			if tx11155111 != (common.Hash{}) {
 				order, _ = r.store.UpdateForwardState(ctx, order.DepositID, "deposited", tx11155111.Hex(), "", "", "")
@@ -364,6 +384,9 @@ func (r *Relayer) SubmitReverse(ctx context.Context, in ReverseSubmitInput) (Red
 			authSig,
 		)
 		r.stablenetMu.Unlock()
+		if errors.Is(initErr, ErrInvalidAuthSig) {
+			return order, ErrInvalidAuthSig
+		}
 		if errors.Is(initErr, ErrReceiptNotFinal) {
 			if tx8283 != (common.Hash{}) {
 				order, _ = r.store.UpdateReverseState(ctx, order.RedeemID, "won_locked_8283", tx8283.Hex(), "", "", "")
@@ -622,7 +645,7 @@ var (
 		{"inputs":[{"components":[{"name":"chainId","type":"uint256"},{"name":"deposit","type":"address"}],"name":"origin","type":"tuple"},{"components":[{"name":"method","type":"uint8"},{"name":"usdc","type":"address"},{"name":"payer","type":"address"},{"name":"usdcAmount","type":"uint256"},{"name":"wonChainId","type":"uint256"},{"name":"pool","type":"address"},{"name":"won","type":"address"},{"name":"board","type":"address"},{"name":"wonAmount","type":"uint256"},{"name":"rate","type":"uint256"},{"name":"feeWon","type":"uint256"},{"name":"expiresAt","type":"uint64"},{"name":"payBy","type":"uint64"},{"name":"number","type":"bytes32"}],"name":"quote","type":"tuple"},{"name":"quoteSignature","type":"bytes"},{"components":[{"name":"fast","type":"bool"},{"name":"sourceBlockHash","type":"bytes32"},{"name":"until","type":"uint256"}],"name":"confirmation","type":"tuple"},{"name":"witnessSignature","type":"bytes"}],"name":"pay","outputs":[],"stateMutability":"nonpayable","type":"function"}
 	]`))
 	wonReturnVaultABI, _ = abi.JSON(strings.NewReader(`[
-		{"inputs":[{"components":[{"name":"originDepositId","type":"bytes32"},{"name":"board","type":"address"},{"name":"beneficiary","type":"address"},{"name":"wonAmount","type":"uint256"},{"name":"usdcAmount","type":"uint256"},{"name":"rate","type":"uint256"},{"name":"quoteExpiry","type":"uint64"},{"name":"salt","type":"bytes32"}],"name":"quote","type":"tuple"},{"name":"quoterSig","type":"bytes"},{"name":"validAfter","type":"uint256"},{"name":"validBefore","type":"uint256"},{"name":"authNonce","type":"bytes32"},{"name":"v","type":"uint8"},{"name":"r","type":"bytes32"},{"name":"s","type":"bytes32"}],"name":"initiateRedeemWithAuthorization","outputs":[{"name":"redeemId","type":"bytes32"}],"stateMutability":"nonpayable","type":"function"},
+		{"inputs":[{"components":[{"name":"originDepositId","type":"bytes32"},{"name":"board","type":"address"},{"name":"beneficiary","type":"address"},{"name":"wonAmount","type":"uint256"},{"name":"usdcAmount","type":"uint256"},{"name":"rate","type":"uint256"},{"name":"quoteExpiry","type":"uint64"},{"name":"salt","type":"bytes32"}],"name":"quote","type":"tuple"},{"name":"quoterSig","type":"bytes"},{"name":"validAfter","type":"uint256"},{"name":"validBefore","type":"uint256"},{"name":"authNonce","type":"bytes32"},{"name":"v","type":"uint8"},{"name":"r","type":"bytes32"},{"name":"s","type":"bytes32"}],"name":"initiateRedeemWithReceiveAuthorization","outputs":[{"name":"redeemId","type":"bytes32"}],"stateMutability":"nonpayable","type":"function"},
 		{"inputs":[{"name":"redeemId","type":"bytes32"},{"name":"sepoliaBlockHash","type":"bytes32"},{"name":"until","type":"uint256"},{"name":"witnessSignature","type":"bytes"}],"name":"completeRedeem","outputs":[],"stateMutability":"nonpayable","type":"function"},
 		{"inputs":[{"name":"redeemId","type":"bytes32"}],"name":"redeemOf","outputs":[{"components":[{"name":"originDepositId","type":"bytes32"},{"name":"board","type":"address"},{"name":"beneficiary","type":"address"},{"name":"wonAmount","type":"uint256"},{"name":"assetAmount","type":"uint256"},{"name":"usdcAmount","type":"uint256"},{"name":"rate","type":"uint256"},{"name":"quoteExpiry","type":"uint64"},{"name":"initiatedAt","type":"uint64"},{"name":"round","type":"uint32"},{"name":"state","type":"uint8"}],"name":"","type":"tuple"}],"stateMutability":"view","type":"function"}
 	]`))
@@ -637,9 +660,68 @@ type EVMChainSubmitter struct {
 	Sepolia        *ethclient.Client
 	StableNet      *ethclient.Client
 	RelayerKey     *ecdsa.PrivateKey
+	RelayerSigner  DigestSigner
+	Metadata       TokenMetadataReader
 	Deployment     DeploymentConfig
 	ReceiptTimeout time.Duration
 	PollInterval   time.Duration
+}
+
+func (e *EVMChainSubmitter) resolveMetadata(ctx context.Context) TokenMetadata {
+	if e.Metadata != nil {
+		return e.Metadata.ReadTokenMetadata(ctx)
+	}
+	base := defaultTokenMetadata(e.Deployment)
+	meta := base
+	meta.USDCName = ReadTokenName(ctx, e.Sepolia, e.Deployment.SepoliaUSDCAddr, base.USDCName)
+	meta.USDCVersion = ReadTokenVersion(ctx, e.Sepolia, e.Deployment.SepoliaUSDCAddr, base.USDCVersion)
+	meta.USDCDecimals = ReadTokenDecimals(ctx, e.Sepolia, e.Deployment.SepoliaUSDCAddr, base.USDCDecimals)
+	meta.KRWCName = ReadTokenName(ctx, e.StableNet, e.Deployment.WonAssetAddr, base.KRWCName)
+	meta.KRWCVersion = ReadTokenVersion(ctx, e.StableNet, e.Deployment.WonAssetAddr, base.KRWCVersion)
+	meta.KRWCDecimals = ReadTokenDecimals(ctx, e.StableNet, e.Deployment.WonAssetAddr, base.KRWCDecimals)
+	if e.StableNet != nil && e.Deployment.WonPoolAddr != (common.Address{}) {
+		if scale, err := callUint256(ctx, e.StableNet, e.Deployment.WonPoolAddr, wonPoolReadABI, "unitScale"); err == nil && scale != nil && scale.Sign() > 0 {
+			meta.KRWCUnitScale = scale
+		} else {
+			meta.KRWCUnitScale = fallbackUnitScale(meta.KRWCDecimals)
+		}
+	} else {
+		meta.KRWCUnitScale = fallbackUnitScale(meta.KRWCDecimals)
+	}
+	return meta
+}
+
+func (e *EVMChainSubmitter) relayerFrom() (common.Address, error) {
+	if e.RelayerSigner != nil {
+		addr := e.RelayerSigner.Address()
+		if addr == (common.Address{}) {
+			return common.Address{}, ErrChainSubmitFailed
+		}
+		return addr, nil
+	}
+	if e.RelayerKey != nil {
+		return crypto.PubkeyToAddress(e.RelayerKey.PublicKey), nil
+	}
+	return common.Address{}, ErrChainSubmitFailed
+}
+
+func (e *EVMChainSubmitter) signTransaction(ctx context.Context, tx *types.Transaction, txSigner types.Signer) (*types.Transaction, error) {
+	if e.RelayerSigner != nil {
+		sig, err := e.RelayerSigner.SignDigest(ctx, txSigner.Hash(tx))
+		if err != nil || len(sig) != 65 {
+			return nil, ErrChainSubmitFailed
+		}
+		norm := make([]byte, 65)
+		copy(norm, sig)
+		if norm[64] >= 27 {
+			norm[64] -= 27
+		}
+		return tx.WithSignature(txSigner, norm)
+	}
+	if e.RelayerKey == nil {
+		return nil, ErrChainSubmitFailed
+	}
+	return types.SignTx(tx, txSigner, e.RelayerKey)
 }
 
 func (e *EVMChainSubmitter) receiptTimeout() time.Duration {
@@ -669,10 +751,13 @@ func clampGasLimit(estimated uint64) uint64 {
 }
 
 func (e *EVMChainSubmitter) sendTx(ctx context.Context, client *ethclient.Client, chainID uint64, to common.Address, data []byte) (common.Hash, error) {
-	if client == nil || e.RelayerKey == nil {
+	if client == nil {
 		return common.Hash{}, ErrChainSubmitFailed
 	}
-	from := crypto.PubkeyToAddress(e.RelayerKey.PublicKey)
+	from, err := e.relayerFrom()
+	if err != nil {
+		return common.Hash{}, err
+	}
 	nonce, err := client.PendingNonceAt(ctx, from)
 	if err != nil {
 		return common.Hash{}, err
@@ -700,7 +785,7 @@ func (e *EVMChainSubmitter) sendTx(ctx context.Context, client *ethclient.Client
 
 	tx := types.NewTransaction(nonce, to, big.NewInt(0), gasLimit, gasPrice, data)
 	signer := types.LatestSignerForChainID(new(big.Int).SetUint64(chainID))
-	signed, err := types.SignTx(tx, signer, e.RelayerKey)
+	signed, err := e.signTransaction(ctx, tx, signer)
 	if err != nil {
 		return common.Hash{}, err
 	}
@@ -899,6 +984,27 @@ func toABIAttestation(att ReverseAttestation) abiWitnessAttestation {
 }
 
 func (e *EVMChainSubmitter) SubmitDepositWithAuthorization(ctx context.Context, q charge.Quote, quoterSig, authSig []byte) (common.Hash, error) {
+	if len(authSig) != 65 {
+		return common.Hash{}, ErrInvalidAuthSig
+	}
+	sepDomain, err := charge.Domain(new(big.Int).SetUint64(e.Deployment.SourceChainID), e.Deployment.ChargeDepositAddr)
+	if err != nil {
+		return common.Hash{}, ErrInvalidAuthSig
+	}
+	depositID, err := charge.QuoteDigest(sepDomain, q)
+	if err != nil {
+		return common.Hash{}, ErrInvalidAuthSig
+	}
+	meta := e.resolveMetadata(ctx)
+	authDigest, err := charge.ReceiveWithAuthorizationDigest(
+		meta.USDCName, meta.USDCVersion,
+		new(big.Int).SetUint64(e.Deployment.SourceChainID),
+		q.USDC, q.Payer, e.Deployment.ChargeDepositAddr,
+		q.USDCAmount, big.NewInt(0), new(big.Int).SetUint64(q.ExpiresAt), depositID,
+	)
+	if err != nil || !charge.VerifySignature(authDigest, authSig, q.Payer) {
+		return common.Hash{}, ErrInvalidAuthSig
+	}
 	data, err := chargeDepositABI.Pack("depositWithAuthorization", toABIQuote(q), quoterSig, authSig)
 	if err != nil {
 		return common.Hash{}, err
@@ -935,11 +1041,26 @@ func (e *EVMChainSubmitter) SubmitInitiateRedeem(ctx context.Context, rq charge.
 	if len(authSig) != 65 {
 		return common.Hash{}, ErrInvalidAuthSig
 	}
+	meta := e.resolveMetadata(ctx)
+	scale := meta.KRWCUnitScale
+	if scale == nil || scale.Sign() <= 0 {
+		scale = fallbackUnitScale(meta.KRWCDecimals)
+	}
+	assetAmt := new(big.Int).Mul(rq.WonAmount, scale)
+	authDigest, err := charge.ReceiveWithAuthorizationDigest(
+		meta.KRWCName, meta.KRWCVersion,
+		new(big.Int).SetUint64(e.Deployment.WonChainID),
+		e.Deployment.WonAssetAddr, rq.Board, e.Deployment.ReturnVaultAddr,
+		assetAmt, validAfter, validBefore, authNonce,
+	)
+	if err != nil || !charge.VerifySignature(authDigest, authSig, rq.Board) {
+		return common.Hash{}, ErrInvalidAuthSig
+	}
 	var r32, s32 [32]byte
 	copy(r32[:], authSig[:32])
 	copy(s32[:], authSig[32:64])
 	v := authSig[64]
-	data, err := wonReturnVaultABI.Pack("initiateRedeemWithAuthorization", toABIRedeemQuote(rq), quoterSig, validAfter, validBefore, [32]byte(authNonce), v, r32, s32)
+	data, err := wonReturnVaultABI.Pack("initiateRedeemWithReceiveAuthorization", toABIRedeemQuote(rq), quoterSig, validAfter, validBefore, [32]byte(authNonce), v, r32, s32)
 	if err != nil {
 		return common.Hash{}, err
 	}
@@ -1059,6 +1180,27 @@ func (s *SimulatedDualChain) ChargeDepositAvailableUSDC(_ context.Context) (*big
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 	return new(big.Int).Set(s.chargeDepUSDC), nil
+}
+
+// ReadTokenMetadata returns the simulated Sepolia USDC and StableNet KRWC EIP-712 domain metadata (Contract B).
+func (s *SimulatedDualChain) ReadTokenMetadata(_ context.Context) TokenMetadata {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	base := defaultTokenMetadata(s.deployment)
+	if isSafeDomainMetaString(s.SepoliaUSDName) {
+		base.USDCName = s.SepoliaUSDName
+	}
+	if isSafeDomainMetaString(s.SepoliaUSDVersion) {
+		base.USDCVersion = s.SepoliaUSDVersion
+	}
+	if isSafeDomainMetaString(s.WonTokenName) {
+		base.KRWCName = s.WonTokenName
+	}
+	if isSafeDomainMetaString(s.WonTokenVersion) {
+		base.KRWCVersion = s.WonTokenVersion
+	}
+	base.KRWCUnitScale = fallbackUnitScale(base.KRWCDecimals)
+	return base
 }
 
 // VaultLockedWon returns the KRWC (in 0.01 won) currently locked inside WonReturnVault.
@@ -1218,7 +1360,7 @@ func (s *SimulatedDualChain) SubmitInitiateRedeem(_ context.Context, rq charge.R
 		}
 		scale := fallbackUnitScale(s.deployment.WonAssetDecimals)
 		assetAmt := new(big.Int).Mul(rq.WonAmount, scale)
-		authDigest, err := charge.TransferWithAuthorizationDigest(s.WonTokenName, ver, new(big.Int).SetUint64(s.deployment.WonChainID), s.deployment.WonAssetAddr, rq.Board, s.deployment.ReturnVaultAddr, assetAmt, validAfter, validBefore, authNonce)
+		authDigest, err := charge.ReceiveWithAuthorizationDigest(s.WonTokenName, ver, new(big.Int).SetUint64(s.deployment.WonChainID), s.deployment.WonAssetAddr, rq.Board, s.deployment.ReturnVaultAddr, assetAmt, validAfter, validBefore, authNonce)
 		if err != nil || !charge.VerifySignature(authDigest, authSig, rq.Board) {
 			return common.Hash{}, ErrInvalidAuthSig
 		}

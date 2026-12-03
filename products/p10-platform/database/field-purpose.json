@@ -2283,6 +2283,19 @@
       "introducedVersion": 21,
       "basisRef": "docs/design-v3/DESIGN-V3.1-GAP-CLOSURE-AND-VERIFICATION.md#43-p09-additive-migration-021_concierge_worker_and_recapsql-g4",
       "periodRef": "P09-OPTIONAL-CONTENT-EXPIRY"
+    },
+    {
+      "table": "ledger.rental_return_settlement",
+      "columns": [
+        "wipe_nonce"
+      ],
+      "purpose": "Bind the single-use 32-byte wipe challenge nonce to a rental return settlement row in PostgreSQL so replay detection survives orchestrator restarts without bounded row scans.",
+      "retentionTrigger": "the rental return is closed and the rental reconciliation and audit window has ended",
+      "disposal": "dispose with the rental audit records; contains an ephemeral cryptographic challenge nonce only",
+      "owner": "p05",
+      "introducedVersion": 133,
+      "basisRef": "docs/design-v3/PHASE1-SECURITY-HARDENING-DESIGN.md#15-contract-e-p05-01--h-05-p05-additive-migration-133_rental_redeem_wipe_hardeningsql--field-purposejson",
+      "periodRef": "p05-deployment-policy:commercial-record-retention"
     }
   ]
 }

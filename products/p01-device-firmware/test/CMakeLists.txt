@@ -621,7 +621,8 @@ add_custom_command(OUTPUT ${CMAKE_CURRENT_BINARY_DIR}/board_hw_v2_boot_wipe.h
     hw_v2_wipe_verify_absent hw_v2_wipe_zeroize_ram device_pilot_hw_v2_boot_check
     hw_v2_reboot_fn hw_v2_schedule_factory_reboot
     hw_v2_load_accounts hw_v2_btc_hash256 hw_v2_btc_derive_cb hw_v2_btc_sign_cb hw_v2_btc_policy_build
-    hw_v2_handle_mode_lifecycle hw_v2_button stream poll_tls device_pilot_button device_pilot_device_id receive_bytes
+    hw_v2_handle_mode_lifecycle hw_v2_button reset_of_released spending_button
+    stream poll_tls device_pilot_button device_pilot_device_id receive_bytes
   DEPENDS extract_c.py ../app/src/device_pilot.c VERBATIM)
 add_executable(test_hw_v2_boot_wipe test_hw_v2_boot_wipe.c
   ${CMAKE_CURRENT_BINARY_DIR}/board_hw_v2_install.h ${CMAKE_CURRENT_BINARY_DIR}/board_hw_v2_boot_wipe.h
@@ -638,3 +639,56 @@ target_compile_definitions(test_hw_v2_boot_wipe PRIVATE CONFIG_NU54_SPENDING_PRO
 target_link_libraries(test_hw_v2_boot_wipe PRIVATE nu54_crypto OpenSSL::Crypto)
 target_compile_options(test_hw_v2_boot_wipe PRIVATE -Wall -Wextra -Werror)
 add_test(NAME hw_v2_boot_wipe COMMAND test_hw_v2_boot_wipe)
+
+# Phase 1 HW-04: BLE TX backpressure & bounded retries over extracted device_pilot.c & ble_links.c.
+add_custom_command(OUTPUT ${CMAKE_CURRENT_BINARY_DIR}/board_tx_backpressure.h
+  COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/extract_c.py ${CMAKE_CURRENT_BINARY_DIR}/board_tx_backpressure.h
+    ${CMAKE_CURRENT_SOURCE_DIR}/../app/src/device_pilot.c push send_frame
+    ${CMAKE_CURRENT_SOURCE_DIR}/../app/src/ble_links.c ble_links_send_epoch
+  DEPENDS extract_c.py ../app/src/device_pilot.c ../app/src/ble_links.c VERBATIM)
+add_executable(test_hw_tx_backpressure test_hw_tx_backpressure.c
+  ${CMAKE_CURRENT_BINARY_DIR}/board_tx_backpressure.h ../core/src/nu54_frame.c)
+target_include_directories(test_hw_tx_backpressure PRIVATE ../core/include ../../../packages/protocol/c/include
+  ${CMAKE_CURRENT_BINARY_DIR})
+target_compile_options(test_hw_tx_backpressure PRIVATE -Wall -Wextra -Werror)
+add_test(NAME hw_tx_backpressure COMMAND test_hw_tx_backpressure)
+
+# Phase 1 HW-05: MCUboot health confirmation gate across all 3 Kconfig profiles
+# (non-spending CI release, pilot-only, and full spending).
+add_custom_command(OUTPUT ${CMAKE_CURRENT_BINARY_DIR}/board_boot_health.h
+  COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/extract_c.py ${CMAKE_CURRENT_BINARY_DIR}/board_boot_health.h
+    ${CMAKE_CURRENT_SOURCE_DIR}/../app/src/device_update.c device_update_boot_healthy
+  DEPENDS extract_c.py ../app/src/device_update.c VERBATIM)
+add_custom_command(OUTPUT ${CMAKE_CURRENT_BINARY_DIR}/board_pilot_initialized.h
+  COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/extract_c.py ${CMAKE_CURRENT_BINARY_DIR}/board_pilot_initialized.h
+    ${CMAKE_CURRENT_SOURCE_DIR}/../app/src/device_pilot.c device_pilot_initialized
+  DEPENDS extract_c.py ../app/src/device_pilot.c VERBATIM)
+
+add_executable(test_boot_health_release test_boot_health_gate.c
+  ${CMAKE_CURRENT_BINARY_DIR}/board_boot_health.h)
+target_include_directories(test_boot_health_release PRIVATE ../app/src ../core/include
+  ../../../packages/protocol/c/include ${CMAKE_CURRENT_BINARY_DIR})
+target_compile_options(test_boot_health_release PRIVATE -Wall -Wextra -Werror)
+add_test(NAME boot_health_release COMMAND test_boot_health_release)
+
+add_executable(test_boot_health_pilot test_boot_health_gate.c
+  ${CMAKE_CURRENT_BINARY_DIR}/board_boot_health.h ${CMAKE_CURRENT_BINARY_DIR}/board_pilot_initialized.h)
+target_include_directories(test_boot_health_pilot PRIVATE ../app/src ../core/include
+  ../../../packages/protocol/c/include ${CMAKE_CURRENT_BINARY_DIR})
+target_compile_definitions(test_boot_health_pilot PRIVATE CONFIG_NU54_PILOT_TLS=1)
+target_compile_options(test_boot_health_pilot PRIVATE -Wall -Wextra -Werror)
+add_test(NAME boot_health_pilot COMMAND test_boot_health_pilot)
+
+add_executable(test_boot_health_spending test_boot_health_gate.c
+  ${CMAKE_CURRENT_BINARY_DIR}/board_boot_health.h ${CMAKE_CURRENT_BINARY_DIR}/board_pilot_initialized.h
+  ../app/src/device_spending.c ../app/src/device_order.c
+  ../core/src/nu54_spending.c ../core/src/nu54_order.c ../core/src/nu54_pilot.c
+  ../core/src/nu54_local_approval.c ../core/src/nu54_vault.c
+  ../../../packages/protocol/c/src/nu54_quote_v2.c)
+target_include_directories(test_boot_health_spending BEFORE PRIVATE fakes-spending ../app/src
+  ${CMAKE_CURRENT_BINARY_DIR})
+target_compile_definitions(test_boot_health_spending PRIVATE CONFIG_NU54_PILOT_TLS=1
+  CONFIG_NU54_SPENDING_PROFILE=1 CONFIG_NU54_SPENDING_DAILY_CAP=100)
+target_link_libraries(test_boot_health_spending PRIVATE nu54_crypto)
+target_compile_options(test_boot_health_spending PRIVATE -Wall -Wextra -Werror)
+add_test(NAME boot_health_spending COMMAND test_boot_health_spending)

@@ -4,9 +4,13 @@ import { useAuthorizedBranches } from "./BranchPicker";
 import { formatUsdcUnits, formatWonUnits, shortHex } from "./exchangeOpsLogic";
 import {
   buildRedeemWipePayload,
+  buildWipeAuthPayload,
   inspectWipeAttestationHex,
+  isValidOperatorWipeBundle,
+  parseMobileWipeAttestationBundle,
   rentalStateMeta,
   type RentalRedeemRecord,
+  type RentalWipeAuthBundle,
 } from "./rentalReturnLogic";
 
 export * from "./rentalReturnLogic";
@@ -57,6 +61,10 @@ export function RentalReturnConsole({
   const [validBefore, setValidBefore] = useState("");
   const [authNonce, setAuthNonce] = useState("");
   const [eip3009AuthSig, setEip3009AuthSig] = useState("");
+  const [hwUidHex, setHwUidHex] = useState("");
+  const [issuedWipeAuth, setIssuedWipeAuth] = useState<RentalWipeAuthBundle>();
+  const [wipeAuthBusy, setWipeAuthBusy] = useState(false);
+  const [wipeAuthCopied, setWipeAuthCopied] = useState(false);
   const [wipeNonce, setWipeNonce] = useState("");
   const [wipeAttestationHex, setWipeAttestationHex] = useState("");
 
@@ -106,6 +114,19 @@ export function RentalReturnConsole({
     return inspectWipeAttestationHex(wipeAttestationHex, genNum);
   }, [wipeAttestationHex, generation]);
 
+  const builtWipeAuth = useMemo(
+    () =>
+      buildWipeAuthPayload({
+        branchId,
+        deviceId,
+        assignmentId,
+        generation,
+        hwUidHex,
+        boardAddr,
+      }),
+    [branchId, deviceId, assignmentId, generation, hwUidHex, boardAddr]
+  );
+
   const built = useMemo(
     () =>
       buildRedeemWipePayload({
@@ -141,6 +162,91 @@ export function RentalReturnConsole({
       wipeAttestationHex,
     ]
   );
+
+  async function issueWipeAuthorization() {
+    setErrorText("");
+    setNotice("");
+    setWipeAuthCopied(false);
+    if (builtWipeAuth.error || !builtWipeAuth.path || !builtWipeAuth.payload) {
+      setErrorText(builtWipeAuth.error ?? "초기화 권한 발급 입력값을 확인하세요.");
+      return;
+    }
+    setWipeAuthBusy(true);
+    try {
+      const reply = await apiFetch(builtWipeAuth.path, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(builtWipeAuth.payload),
+      });
+      const data = await safeJson<{
+        status?: string;
+        error?: string;
+        detail?: string;
+        branchId?: string;
+        deviceId?: string;
+        assignmentId?: string;
+        generation?: number;
+        hwUidHex?: string;
+        wipeNonce?: string;
+        operatorWipeSigHex?: string;
+        expiresAt?: string;
+      }>(reply);
+      if (!reply.ok || !isValidOperatorWipeBundle(data)) {
+        throw new Error(data?.detail || data?.error || `초기화 권한 발급 실패 (HTTP ${reply.status})`);
+      }
+      setIssuedWipeAuth(data);
+      setWipeNonce(data.wipeNonce);
+      setNotice("운영자 0x8d 초기화 서명 번들이 발급되었습니다. 모바일 앱으로 전달 후 128B 증명을 붙여넣으세요.");
+    } catch (error) {
+      setErrorText(error instanceof Error ? error.message : "초기화 권한을 발급하지 못했습니다.");
+    } finally {
+      setWipeAuthBusy(false);
+    }
+  }
+
+  async function copyIssuedWipeAuth() {
+    if (!issuedWipeAuth) return;
+    const bundleJson = JSON.stringify(
+      {
+        assignmentId: issuedWipeAuth.assignmentId ?? assignmentId,
+        generation: issuedWipeAuth.generation ?? Number(generation),
+        hwUidHex: issuedWipeAuth.hwUidHex ?? hwUidHex,
+        wipeNonce: issuedWipeAuth.wipeNonce,
+        operatorWipeSigHex: issuedWipeAuth.operatorWipeSigHex,
+        expiresAt: issuedWipeAuth.expiresAt,
+      },
+      null,
+      2
+    );
+    try {
+      if (typeof navigator !== "undefined" && navigator.clipboard?.writeText) {
+        await navigator.clipboard.writeText(bundleJson);
+        setWipeAuthCopied(true);
+      } else {
+        setErrorText("클립보드 API를 사용할 수 없습니다. 아래 JSON을 직접 복사하세요.");
+      }
+    } catch {
+      setErrorText("클립보드 복사에 실패했습니다. 아래 JSON을 직접 복사하세요.");
+    }
+  }
+
+  function handleWipeAttestationInput(rawValue: string) {
+    if (rawValue.trim().startsWith("{")) {
+      const parsed = parseMobileWipeAttestationBundle(rawValue);
+      if (parsed.error) {
+        setErrorText(parsed.error);
+        setWipeAttestationHex(rawValue);
+        return;
+      }
+      setErrorText("");
+      if (parsed.assignmentId) setAssignmentId(parsed.assignmentId);
+      if (parsed.generation) setGeneration(parsed.generation);
+      if (parsed.wipeNonce) setWipeNonce(parsed.wipeNonce);
+      if (parsed.wipeAttestationHex) setWipeAttestationHex(parsed.wipeAttestationHex);
+      return;
+    }
+    setWipeAttestationHex(rawValue);
+  }
 
   async function executeRedeemWipe() {
     if (!confirming) return;
@@ -380,6 +486,51 @@ export function RentalReturnConsole({
             )}
 
             <label>
+              하드웨어 UID (16B hex, 운영자 0x8d 초기화 권한 발급용)
+              <input
+                value={hwUidHex}
+                maxLength={34}
+                placeholder="0x00112233445566778899aabbccddeeff"
+                onChange={(e) => setHwUidHex(e.target.value)}
+              />
+            </label>
+            <button
+              type="button"
+              className="secondary"
+              disabled={busy || wipeAuthBusy || Boolean(builtWipeAuth.error)}
+              onClick={() => void issueWipeAuthorization()}
+            >
+              {wipeAuthBusy ? "초기화 권한 발급 중…" : "운영자 0x8d 초기화 권한 발급 (Wipe Auth)"}
+            </button>
+            {issuedWipeAuth && (
+              <div className="handed" role="region" aria-label="발급된 0x8d 초기화 권한 번들">
+                <p>
+                  <strong>0x8d 초기화 권한 발급 완료</strong> · 만료 <code>{formatTime(issuedWipeAuth.expiresAt)}</code>
+                </p>
+                <textarea
+                  readOnly
+                  rows={4}
+                  aria-label="운영자 초기화 서명 JSON 번들"
+                  value={JSON.stringify(
+                    {
+                      assignmentId: issuedWipeAuth.assignmentId ?? assignmentId,
+                      generation: issuedWipeAuth.generation ?? Number(generation),
+                      hwUidHex: issuedWipeAuth.hwUidHex ?? hwUidHex,
+                      wipeNonce: issuedWipeAuth.wipeNonce,
+                      operatorWipeSigHex: issuedWipeAuth.operatorWipeSigHex,
+                      expiresAt: issuedWipeAuth.expiresAt,
+                    },
+                    null,
+                    2
+                  )}
+                />
+                <button type="button" className="quiet" onClick={() => void copyIssuedWipeAuth()}>
+                  {wipeAuthCopied ? "서명 번들 복사됨" : "서명 번들 JSON 복사"}
+                </button>
+              </div>
+            )}
+
+            <label>
               0x8d Wipe Nonce (32B hex, 초기화 증명 검증 시 리플레이 방지 필수)
               <input
                 value={wipeNonce}
@@ -393,12 +544,12 @@ export function RentalReturnConsole({
             </button>
 
             <label>
-              0x8d 128바이트 공장 초기화 증명 Hex (선택 또는 확정 시 필수)
+              0x8d 128바이트 공장 초기화 증명 Hex 또는 모바일 JSON 번들
               <textarea
                 rows={3}
                 value={wipeAttestationHex}
-                placeholder="0x8d040001..."
-                onChange={(e) => setWipeAttestationHex(e.target.value)}
+                placeholder="0x8d040001... 또는 {&quot;wipeNonce&quot;:...,&quot;wipeAttestationHex&quot;:...}"
+                onChange={(e) => handleWipeAttestationInput(e.target.value)}
               />
             </label>
             {wipeInspection && (

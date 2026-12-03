@@ -168,3 +168,57 @@ func TestPlacesDevServerCatalogAndMapProxyEndToEnd(t *testing.T) {
 		t.Fatalf("second tile request expected cache hit, got code=%d source=%q", tRec2.Code, tRec2.Header().Get("X-NU54-Tile-Source"))
 	}
 }
+
+func TestPlacesDevCORSOriginValidation(t *testing.T) {
+	for _, k := range forbiddenPlacesDevEnvVars {
+		t.Setenv(k, "")
+	}
+	srv, err := NewDevPlacesServer(DevPlacesConfig{
+		ListenAddr:      "127.0.0.1:8098",
+		CacheDir:        t.TempDir(),
+		PrimaryUpstream: "none",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer srv.Close()
+
+	allowed := []string{
+		"http://localhost:5173",
+		"http://127.0.0.1:8080",
+		"http://[::1]:5173",
+		"http://10.0.2.2:8081",
+	}
+	for _, origin := range allowed {
+		req := httptest.NewRequest(http.MethodGet, "/healthz", nil)
+		req.Header.Set("Origin", origin)
+		rec := httptest.NewRecorder()
+		srv.Handler.ServeHTTP(rec, req)
+		if rec.Header().Get("Access-Control-Allow-Origin") != origin {
+			t.Errorf("allowed origin %q rejected, got %q", origin, rec.Header().Get("Access-Control-Allow-Origin"))
+		}
+		if rec.Header().Get("Vary") != "Origin" {
+			t.Errorf("expected Vary: Origin for %q, got %q", origin, rec.Header().Get("Vary"))
+		}
+	}
+
+	rejected := []string{
+		"http://localhost:80.attacker.com",
+		"http://localhost.attacker.com",
+		"http://127.0.0.1.attacker.com",
+		"http://localhost:80@attacker.com",
+		"https://evil.example",
+		"http://localhost:5173/path",
+		"http://localhost:5173?x=1",
+		"*",
+	}
+	for _, origin := range rejected {
+		req := httptest.NewRequest(http.MethodGet, "/healthz", nil)
+		req.Header.Set("Origin", origin)
+		rec := httptest.NewRecorder()
+		srv.Handler.ServeHTTP(rec, req)
+		if got := rec.Header().Get("Access-Control-Allow-Origin"); got != "" {
+			t.Errorf("malicious origin %q was allowed in CORS: %q", origin, got)
+		}
+	}
+}

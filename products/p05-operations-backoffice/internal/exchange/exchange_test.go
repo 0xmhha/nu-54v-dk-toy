@@ -101,7 +101,7 @@ func newTestFixture(t *testing.T, withSecondary bool) *testFixture {
 	f.mux = http.NewServeMux()
 	eng.RegisterPublic(f.mux)
 	eng.RegisterOperations(f.mux, func(*http.Request) (service.Principal, bool) {
-		return service.Principal{Tenant: "11111111-1111-4111-8111-111111111111", Subject: "22222222-2222-4222-8222-222222222222", Role: "operator"}, true
+		return service.Principal{Tenant: "11111111-1111-4111-8111-111111111111", Subject: "22222222-2222-4222-8222-222222222222", Role: "exchange-admin"}, true
 	}, f.origin)
 	return f
 }
@@ -205,10 +205,10 @@ func TestForwardAndReverseEndToEndWithFirstPairCap(t *testing.T) {
 		t.Fatalf("unexpected reverse usdcAmount: %s", revQ.Quote.USDCAmount)
 	}
 
-	// Board signs 0x87 EIP-3009 transferWithAuthorization to WonReturnVault
+	// Board signs 0x87 EIP-3009 receiveWithAuthorization to WonReturnVault (Contract A / H-01)
 	nonce := crypto.Keccak256Hash([]byte("board-return-nonce-1"))
 	validBefore := uint64(f.now.Add(15 * time.Minute).Unix())
-	revAuthDigest, err := charge.TransferWithAuthorizationDigest(
+	revAuthDigest, err := charge.ReceiveWithAuthorizationDigest(
 		f.sim.WonTokenName, "1",
 		big.NewInt(int64(f.engine.Deployment.WonChainID)),
 		f.engine.Deployment.WonAssetAddr,
@@ -473,7 +473,7 @@ func TestReverseSwapCallsSubmitCompleteRedeemAndSweepsWonPool(t *testing.T) {
 	}
 	nonce := crypto.Keccak256Hash([]byte("complete-redeem-nonce"))
 	validBefore := uint64(f.now.Add(15 * time.Minute).Unix())
-	revDigest, err := charge.TransferWithAuthorizationDigest(
+	revDigest, err := charge.ReceiveWithAuthorizationDigest(
 		f.sim.WonTokenName, "1", big.NewInt(int64(f.engine.Deployment.WonChainID)),
 		f.engine.Deployment.WonAssetAddr, boardAddr, f.engine.Deployment.ReturnVaultAddr,
 		big.NewInt(1_400_000), big.NewInt(0), new(big.Int).SetUint64(validBefore), nonce,
@@ -1093,5 +1093,471 @@ func TestDefaultDeploymentConfigAndProductionValidation(t *testing.T) {
 				t.Fatalf("expected error for %s, got nil", tc.name)
 			}
 		})
+	}
+}
+
+type mockRemoteSigner struct {
+	key   *ecdsa.PrivateKey
+	calls atomic.Int32
+}
+
+func (m *mockRemoteSigner) Address() common.Address {
+	return crypto.PubkeyToAddress(m.key.PublicKey)
+}
+
+func (m *mockRemoteSigner) SignDigest(_ context.Context, digest common.Hash) ([]byte, error) {
+	m.calls.Add(1)
+	return charge.SignDigest(m.key, digest)
+}
+
+func TestDigestSignerIsolationAndCustomSigners(t *testing.T) {
+	qSig := &mockRemoteSigner{key: mustKey(t)}
+	wSig := &mockRemoteSigner{key: mustKey(t)}
+	rSig := &mockRemoteSigner{key: mustKey(t)}
+	payerKey := mustKey(t)
+	boardKey := mustKey(t)
+
+	deploy := DefaultDeploymentConfig()
+	sim := NewSimulatedDualChain(deploy, qSig.Address(), wSig.Address(), nil, nil)
+	sim.VerifyAuthSig = true
+
+	// Shared DigestSigner addresses MUST fail closed with ErrSharedRoleKeys.
+	if _, err := NewEngine(EngineConfig{
+		Deployment:    deploy,
+		QuoterSigner:  qSig,
+		WitnessSigner: qSig,
+		RelayerSigner: rSig,
+		Liquidity:     sim,
+		Verifier:      sim,
+		Submitter:     sim,
+	}); !errors.Is(err, ErrSharedRoleKeys) {
+		t.Fatalf("expected ErrSharedRoleKeys for shared DigestSigner, got %v", err)
+	}
+
+	eng, err := NewEngine(EngineConfig{
+		Deployment:    deploy,
+		QuoterSigner:  qSig,
+		WitnessSigner: wSig,
+		RelayerSigner: rSig,
+		Store:         NewMemoryStore(nil),
+		Liquidity:     sim,
+		Verifier:      sim,
+		Submitter:     sim,
+	})
+	if err != nil {
+		t.Fatalf("NewEngine with DigestSigners failed: %v", err)
+	}
+
+	ctx := context.Background()
+	payerAddr := crypto.PubkeyToAddress(payerKey.PublicKey)
+	boardAddr := crypto.PubkeyToAddress(boardKey.PublicKey)
+	fq, err := eng.Quoter.QuoteForward(ctx, ForwardQuoteRequest{
+		Board:      boardAddr.Hex(),
+		Payer:      payerAddr.Hex(),
+		USDCAmount: "10000000",
+	})
+	if err != nil {
+		t.Fatalf("QuoteForward with custom DigestSigner failed: %v", err)
+	}
+	if qSig.calls.Load() != 1 {
+		t.Fatalf("expected 1 quoter signer call, got %d", qSig.calls.Load())
+	}
+	depID := common.HexToHash(fq.DepositID)
+	authDigest, err := charge.ReceiveWithAuthorizationDigest(
+		fq.USDCTokenName, fq.USDCTokenVersion,
+		big.NewInt(int64(deploy.SourceChainID)),
+		deploy.SepoliaUSDCAddr, payerAddr, deploy.ChargeDepositAddr,
+		big.NewInt(10_000_000), big.NewInt(0), new(big.Int).SetUint64(fq.ExpiresAt), depID,
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	authSig, err := charge.SignDigest(payerKey, authDigest)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ord, err := eng.Relayer.SubmitForward(ctx, fq.DepositID, "0x"+hex.EncodeToString(authSig), false)
+	if err != nil || ord.State != "completed" {
+		t.Fatalf("SubmitForward with custom DigestSigners failed: %+v (%v)", ord, err)
+	}
+	if wSig.calls.Load() < 2 {
+		t.Fatalf("expected >=2 witness signer calls (confirm+paid), got %d", wSig.calls.Load())
+	}
+}
+
+func TestReverseRedeemRejectsTransferWithAuthorizationAndPacksReceiveMethod(t *testing.T) {
+	f := newTestFixture(t, false)
+	ctx := context.Background()
+	payerAddr := crypto.PubkeyToAddress(f.payerKey.PublicKey)
+	boardAddr := crypto.PubkeyToAddress(f.boardKey.PublicKey)
+
+	revQ, err := f.engine.Quoter.QuoteReverse(ctx, ReverseQuoteRequest{
+		Board:       boardAddr.Hex(),
+		Beneficiary: payerAddr.Hex(),
+		WonAmount:   "1400000",
+	})
+	if err != nil {
+		t.Fatalf("QuoteReverse failed: %v", err)
+	}
+	// Verify Contract B metadata fields are populated cleanly.
+	if revQ.KRWCTokenName != f.sim.WonTokenName || revQ.KRWCTokenVersion != "1" ||
+		revQ.KRWCDecimals != 2 || revQ.KRWCUnitScale != "1" {
+		t.Fatalf("unexpected reverse quote metadata: %+v", revQ)
+	}
+
+	nonce := crypto.Keccak256Hash([]byte("h01-reject-transfer-nonce"))
+	validBefore := uint64(f.now.Add(15 * time.Minute).Unix())
+	transferDigest, err := charge.TransferWithAuthorizationDigest(
+		revQ.KRWCTokenName, revQ.KRWCTokenVersion,
+		big.NewInt(int64(f.engine.Deployment.WonChainID)),
+		f.engine.Deployment.WonAssetAddr, boardAddr, f.engine.Deployment.ReturnVaultAddr,
+		big.NewInt(1_400_000), big.NewInt(0), new(big.Int).SetUint64(validBefore), nonce,
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	transferSig, err := charge.SignDigest(f.boardKey, transferDigest)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Legacy TransferWithAuthorization signature MUST fail closed with ErrInvalidAuthSig (HTTP 400 INVALID_AUTHORIZATION_SIG).
+	body, _ := json.Marshal(ReverseSubmitInput{
+		RedeemID:    revQ.RedeemID,
+		ValidAfter:  0,
+		ValidBefore: validBefore,
+		AuthNonce:   nonce.Hex(),
+		AuthSig:     "0x" + hex.EncodeToString(transferSig),
+	})
+	rec := httptest.NewRecorder()
+	f.mux.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/v2/exchange/reverse/submit", bytes.NewReader(body)))
+	if rec.Code != http.StatusBadRequest || !strings.Contains(rec.Body.String(), "INVALID_AUTHORIZATION_SIG") {
+		t.Fatalf("expected 400 INVALID_AUTHORIZATION_SIG for TransferWithAuthorization sig, got %d: %s", rec.Code, rec.Body.String())
+	}
+
+	// Verify ABI selector of initiateRedeemWithReceiveAuthorization is 0x34be9cbf matching WonReturnVault.sol.
+	method, ok := wonReturnVaultABI.Methods["initiateRedeemWithReceiveAuthorization"]
+	if !ok {
+		t.Fatal("wonReturnVaultABI missing initiateRedeemWithReceiveAuthorization")
+	}
+	if got := "0x" + hex.EncodeToString(method.ID); got != "0x34be9cbf" {
+		t.Fatalf("initiateRedeemWithReceiveAuthorization selector = %s, want 0x34be9cbf", got)
+	}
+}
+
+func TestExchangeQuotaExcludesQuotedRowsAndEnforcesActiveCapAndRateLimits(t *testing.T) {
+	now := time.Date(2026, 12, 3, 12, 0, 0, 0, time.UTC)
+	clock := func() time.Time { return now }
+	qKey, wKey, rKey := mustKey(t), mustKey(t), mustKey(t)
+	payerKey, boardKey := mustKey(t), mustKey(t)
+	payerAddr := crypto.PubkeyToAddress(payerKey.PublicKey)
+	boardAddr := crypto.PubkeyToAddress(boardKey.PublicKey)
+
+	deploy := DefaultDeploymentConfig()
+	sim := NewSimulatedDualChain(deploy, crypto.PubkeyToAddress(qKey.PublicKey), crypto.PubkeyToAddress(wKey.PublicKey), nil, nil)
+	store := NewMemoryStore(clock)
+	eng, err := NewEngine(EngineConfig{
+		Deployment: deploy,
+		Limits: LimitsConfig{
+			TotalDailyWon:           big.NewInt(5_000_000), // tight 50,000 KRW global daily cap
+			MaxActiveQuotesPerBoard: 3,
+		},
+		RateLimits: RateLimitConfig{
+			QuoteIPBurst:        10,
+			QuoteIPPerMinute:    10,
+			QuoteBoardBurst:     10,
+			QuoteBoardPerMinute: 10,
+			SubmitIPBurst:       2,
+			SubmitIPPerMinute:   1,
+			StatusIPBurst:       2,
+			StatusIPPerMinute:   1,
+			MaxActiveQuotesIP:   4,
+		},
+		QuoterKey:  qKey,
+		WitnessKey: wKey,
+		RelayerKey: rKey,
+		Store:      store,
+		Liquidity:  sim,
+		Verifier:   sim,
+		Submitter:  sim,
+		Clock:      clock,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := context.Background()
+
+	// 1. Three unsubmitted quotes of 28,000 KRW each (= 84,000 KRW > 50,000 KRW daily cap) MUST NOT exhaust daily quota!
+	for i := 0; i < 3; i++ {
+		if _, err := eng.Quoter.QuoteForward(ctx, ForwardQuoteRequest{
+			Board:      boardAddr.Hex(),
+			Payer:      payerAddr.Hex(),
+			USDCAmount: "20000000", // 28,000 KRW
+		}); err != nil {
+			t.Fatalf("quote %d should succeed (quoted rows do not count against daily cap): %v", i+1, err)
+		}
+	}
+	// Daily usage must still be 0 because none were deposited/committed.
+	usage, err := store.DailyForwardUsage(ctx, boardAddr, payerAddr, now)
+	if err != nil || usage.TotalWon.Sign() != 0 {
+		t.Fatalf("expected 0 daily usage for unsubmitted quotes, got %+v (%v)", usage, err)
+	}
+
+	// 2. 4th active quote for the same board MUST hit MaxActiveQuotesPerBoard (= 3) -> ErrTooManyActiveQuotes!
+	if _, err := eng.Quoter.QuoteForward(ctx, ForwardQuoteRequest{
+		Board:      boardAddr.Hex(),
+		Payer:      payerAddr.Hex(),
+		USDCAmount: "20000000",
+	}); !errors.Is(err, ErrTooManyActiveQuotes) {
+		t.Fatalf("expected ErrTooManyActiveQuotes on 4th active board quote, got %v", err)
+	}
+
+	// 3. After quotes expire (6m later), active quote slots are freed cleanly!
+	now = now.Add(6 * time.Minute)
+	fq, err := eng.Quoter.QuoteForward(ctx, ForwardQuoteRequest{
+		Board:      boardAddr.Hex(),
+		Payer:      payerAddr.Hex(),
+		USDCAmount: "20000000",
+	})
+	if err != nil {
+		t.Fatalf("quote after expiry should succeed, got %v", err)
+	}
+	// Verify Contract B forward metadata fields.
+	if fq.USDCTokenName != sim.SepoliaUSDName || fq.USDCTokenVersion != "1" || fq.USDCDecimals != 6 {
+		t.Fatalf("unexpected forward quote metadata: %+v", fq)
+	}
+
+	// 4. Per-IP rate limiting on status & submit routes returns 429 RATE_LIMITED with Retry-After.
+	mux := http.NewServeMux()
+	eng.RegisterPublic(mux)
+	for i := 0; i < 2; i++ {
+		req := httptest.NewRequest(http.MethodGet, "/v2/exchange/status/"+fq.DepositID, nil)
+		req.RemoteAddr = "203.0.113.10:40000"
+		rec := httptest.NewRecorder()
+		mux.ServeHTTP(rec, req)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("status call %d expected 200, got %d", i+1, rec.Code)
+		}
+	}
+	reqLimited := httptest.NewRequest(http.MethodGet, "/v2/exchange/status/"+fq.DepositID, nil)
+	reqLimited.RemoteAddr = "203.0.113.10:40001"
+	recLimited := httptest.NewRecorder()
+	mux.ServeHTTP(recLimited, reqLimited)
+	if recLimited.Code != http.StatusTooManyRequests || !strings.Contains(recLimited.Body.String(), "RATE_LIMITED") || recLimited.Header().Get("Retry-After") == "" {
+		t.Fatalf("3rd status call from same IP expected 429 RATE_LIMITED + Retry-After, got %d: %s", recLimited.Code, recLimited.Body.String())
+	}
+
+	// Different IP is unaffected.
+	reqOtherIP := httptest.NewRequest(http.MethodGet, "/v2/exchange/status/"+fq.DepositID, nil)
+	reqOtherIP.RemoteAddr = "203.0.113.20:40002"
+	recOther := httptest.NewRecorder()
+	mux.ServeHTTP(recOther, reqOtherIP)
+	if recOther.Code != http.StatusOK {
+		t.Fatalf("status call from distinct IP expected 200, got %d", recOther.Code)
+	}
+}
+
+func TestEVMChainSubmitterPreBroadcastEcrecoverAndSanitizedErrors(t *testing.T) {
+	ctx := context.Background()
+	relKey := mustKey(t)
+	payerKey := mustKey(t)
+	wrongKey := mustKey(t)
+	boardKey := mustKey(t)
+	deploy := DefaultDeploymentConfig()
+
+	var sendCalls atomic.Int32
+	client := newInProcEthClient(t, func(w http.ResponseWriter, r *http.Request) {
+		var req struct {
+			ID     any               `json:"id"`
+			Method string            `json:"method"`
+			Params []json.RawMessage `json:"params"`
+		}
+		_ = json.NewDecoder(r.Body).Decode(&req)
+		if req.Method == "eth_sendRawTransaction" || req.Method == "eth_estimateGas" {
+			sendCalls.Add(1)
+		}
+		// Return empty for eth_call so metadata falls back to DeploymentConfig defaults cleanly.
+		_ = json.NewEncoder(w).Encode(map[string]any{"jsonrpc": "2.0", "id": req.ID, "result": "0x"})
+	})
+
+	sub := &EVMChainSubmitter{
+		Sepolia:    client,
+		StableNet:  client,
+		RelayerKey: relKey,
+		Deployment: deploy,
+	}
+
+	// 1. Forward submit with signature from wrongKey MUST fail with ErrInvalidAuthSig BEFORE any broadcast/gas estimation!
+	q := charge.Quote{
+		Method:     charge.MethodAuthorization,
+		USDC:       deploy.SepoliaUSDCAddr,
+		Payer:      crypto.PubkeyToAddress(payerKey.PublicKey),
+		USDCAmount: big.NewInt(10_000_000),
+		WonChainID: big.NewInt(int64(deploy.WonChainID)),
+		Pool:       deploy.WonPoolAddr,
+		Won:        deploy.WonAssetAddr,
+		Board:      crypto.PubkeyToAddress(boardKey.PublicKey),
+		WonAmount:  big.NewInt(1_400_000),
+		Rate:       big.NewInt(140_000),
+		FeeWon:     big.NewInt(0),
+		ExpiresAt:  1800000000,
+		PayBy:      1800007200,
+		Number:     crypto.Keccak256Hash([]byte("pre-verify-fwd")),
+	}
+	wrongSig, _ := charge.SignDigest(wrongKey, crypto.Keccak256Hash([]byte("wrong-msg")))
+	if _, err := sub.SubmitDepositWithAuthorization(ctx, q, make([]byte, 65), wrongSig); !errors.Is(err, ErrInvalidAuthSig) {
+		t.Fatalf("expected ErrInvalidAuthSig on forged forward sig, got %v", err)
+	}
+	if sendCalls.Load() != 0 {
+		t.Fatalf("forged forward sig must never call estimateGas/sendRawTransaction, got %d calls", sendCalls.Load())
+	}
+
+	// 2. Reverse submit with signature from wrongKey MUST fail with ErrInvalidAuthSig BEFORE any broadcast!
+	rq := charge.RedeemOrderQuote{
+		Board:       crypto.PubkeyToAddress(boardKey.PublicKey),
+		Beneficiary: crypto.PubkeyToAddress(payerKey.PublicKey),
+		WonAmount:   big.NewInt(1_400_000),
+		USDCAmount:  big.NewInt(10_000_000),
+		Rate:        big.NewInt(140_000),
+		QuoteExpiry: 1800000000,
+		Salt:        crypto.Keccak256Hash([]byte("pre-verify-rev")),
+	}
+	if _, err := sub.SubmitInitiateRedeem(ctx, rq, make([]byte, 65), big.NewInt(0), big.NewInt(1800000000), crypto.Keccak256Hash([]byte("n")), wrongSig); !errors.Is(err, ErrInvalidAuthSig) {
+		t.Fatalf("expected ErrInvalidAuthSig on forged reverse sig, got %v", err)
+	}
+	if sendCalls.Load() != 0 {
+		t.Fatalf("forged reverse sig must never call estimateGas/sendRawTransaction, got %d calls", sendCalls.Load())
+	}
+
+	// 3. writeExchangeError MUST NOT leak raw RPC node URLs or internal error strings.
+	rec := httptest.NewRecorder()
+	writeExchangeError(rec, errors.New(`Post "https://sepolia.secret-rpc.internal/v3/api-key-999": dial tcp 10.0.0.5:443: connection refused`))
+	if rec.Code != http.StatusInternalServerError {
+		t.Fatalf("unknown RPC error expected 500, got %d", rec.Code)
+	}
+	if strings.Contains(rec.Body.String(), "secret-rpc") || strings.Contains(rec.Body.String(), "api-key-999") ||
+		!strings.Contains(rec.Body.String(), "internal settlement error") {
+		t.Fatalf("writeExchangeError leaked raw error or omitted generic message: %s", rec.Body.String())
+	}
+}
+
+func TestCircuitBreakerRequiresExchangeAdminRole(t *testing.T) {
+	f := newTestFixture(t, false)
+	mux := http.NewServeMux()
+	var currentRole string
+	var currentGrants []service.Grant
+	f.engine.RegisterOperations(mux, func(*http.Request) (service.Principal, bool) {
+		return service.Principal{
+			Tenant:  "11111111-1111-4111-8111-111111111111",
+			Subject: "22222222-2222-4222-8222-222222222222",
+			Role:    currentRole,
+			Grants:  currentGrants,
+		}, true
+	}, f.origin)
+
+	tripBody, _ := json.Marshal(map[string]any{"action": "trip", "reason": "rbac test"})
+	callTrip := func() int {
+		req := httptest.NewRequest(http.MethodPost, "/v2/operations/exchange/circuit-breaker", bytes.NewReader(tripBody))
+		req.Header.Set("Origin", f.origin)
+		req.Header.Set("Content-Type", "application/json")
+		rec := httptest.NewRecorder()
+		mux.ServeHTTP(rec, req)
+		return rec.Code
+	}
+	callOverview := func() int {
+		rec := httptest.NewRecorder()
+		mux.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/v2/operations/exchange/overview", nil))
+		return rec.Code
+	}
+
+	// 1. Plain "operator" can inspect overview (200) but CANNOT trip circuit breaker (404).
+	currentRole = "operator"
+	currentGrants = nil
+	if code := callOverview(); code != http.StatusOK {
+		t.Fatalf("operator overview expected 200, got %d", code)
+	}
+	if code := callTrip(); code != http.StatusNotFound {
+		t.Fatalf("plain operator circuit-breaker trip expected 404, got %d", code)
+	}
+
+	// 2. "exchange-admin" can both inspect overview (200) and trip circuit breaker (200).
+	currentRole = "exchange-admin"
+	if code := callOverview(); code != http.StatusOK {
+		t.Fatalf("exchange-admin overview expected 200, got %d", code)
+	}
+	if code := callTrip(); code != http.StatusOK {
+		t.Fatalf("exchange-admin circuit-breaker trip expected 200, got %d", code)
+	}
+
+	// 3. "operator" with explicit "exchange:circuit-breaker" grant operation succeeds (200).
+	currentRole = "operator"
+	currentGrants = []service.Grant{{Domain: "11111111-1111-4111-8111-111111111111", Operations: []string{"exchange:circuit-breaker"}}}
+	if code := callTrip(); code != http.StatusOK {
+		t.Fatalf("operator with exchange:circuit-breaker grant expected 200, got %d", code)
+	}
+}
+
+func TestRPCLiquidityReaderReadsTokenNameDecimalsAndCaches(t *testing.T) {
+	ctx := context.Background()
+	deploy := DefaultDeploymentConfig()
+	var callCount atomic.Int32
+
+	nameBytes, _ := erc20LiquidityABI.Methods["name"].Outputs.Pack("LiveTestUSDC")
+	verBytes, _ := erc20LiquidityABI.Methods["version"].Outputs.Pack("2")
+	decBytes, _ := erc20LiquidityABI.Methods["decimals"].Outputs.Pack(uint8(6))
+	krwcNameBytes, _ := erc20LiquidityABI.Methods["name"].Outputs.Pack("LiveTestKRWC")
+	krwcDecBytes, _ := erc20LiquidityABI.Methods["decimals"].Outputs.Pack(uint8(2))
+	scaleBytes, _ := wonPoolReadABI.Methods["unitScale"].Outputs.Pack(big.NewInt(1))
+
+	client := newInProcEthClient(t, func(w http.ResponseWriter, r *http.Request) {
+		callCount.Add(1)
+		var req struct {
+			ID     any               `json:"id"`
+			Method string            `json:"method"`
+			Params []json.RawMessage `json:"params"`
+		}
+		_ = json.NewDecoder(r.Body).Decode(&req)
+		var callObj struct {
+			To    string `json:"to"`
+			Data  string `json:"data"`
+			Input string `json:"input"`
+		}
+		if len(req.Params) > 0 {
+			_ = json.Unmarshal(req.Params[0], &callObj)
+		}
+		to := common.HexToAddress(callObj.To)
+		sel := strings.ToLower(callObj.Input)
+		if sel == "" {
+			sel = strings.ToLower(callObj.Data)
+		}
+		var out []byte
+		switch {
+		case to == deploy.SepoliaUSDCAddr && strings.HasPrefix(sel, "0x06fdde03"):
+			out = nameBytes
+		case to == deploy.SepoliaUSDCAddr && strings.HasPrefix(sel, "0x54fd4d50"):
+			out = verBytes
+		case to == deploy.SepoliaUSDCAddr && strings.HasPrefix(sel, "0x313ce567"):
+			out = decBytes
+		case to == deploy.WonAssetAddr && strings.HasPrefix(sel, "0x06fdde03"):
+			out = krwcNameBytes
+		case to == deploy.WonAssetAddr && strings.HasPrefix(sel, "0x54fd4d50"):
+			out = verBytes
+		case to == deploy.WonAssetAddr && strings.HasPrefix(sel, "0x313ce567"):
+			out = krwcDecBytes
+		case to == deploy.WonPoolAddr && strings.HasPrefix(sel, "0x"):
+			out = scaleBytes
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{"jsonrpc": "2.0", "id": req.ID, "result": "0x" + hex.EncodeToString(out)})
+	})
+
+	reader := &RPCLiquidityReader{Sepolia: client, StableNet: client, Deployment: deploy}
+	meta1 := reader.ReadTokenMetadata(ctx)
+	if meta1.USDCName != "LiveTestUSDC" || meta1.USDCVersion != "2" || meta1.USDCDecimals != 6 ||
+		meta1.KRWCName != "LiveTestKRWC" || meta1.KRWCVersion != "2" || meta1.KRWCDecimals != 2 || meta1.KRWCUnitScale.String() != "1" {
+		t.Fatalf("unexpected RPC token metadata: %+v", meta1)
+	}
+	firstCalls := callCount.Load()
+	meta2 := reader.ReadTokenMetadata(ctx)
+	if meta2.USDCName != "LiveTestUSDC" || callCount.Load() != firstCalls {
+		t.Fatalf("expected cached token metadata without extra RPC calls (before=%d after=%d)", firstCalls, callCount.Load())
 	}
 }

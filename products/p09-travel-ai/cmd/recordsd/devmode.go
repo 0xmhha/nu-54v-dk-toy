@@ -14,10 +14,12 @@ import (
 	"log"
 	"net"
 	"net/http"
+	"net/url"
 	"os"
 	"os/signal"
 	"regexp"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"syscall"
@@ -187,6 +189,7 @@ func NewDevServer(ctx context.Context, cfg DevConfig) (*DevServer, error) {
 	svc.SetConciergeStore(store)
 	svc.SetMemoryStore(store)
 	svc.SetRecommendationCheck(store.checkRecommendationConsent)
+	svc.SetNearbyConsentCheck(store.checkNearbyConsent)
 
 	catalog := places.SeedDevCatalog(now)
 	svc.EnableCatalog(func(context.Context) (places.Catalog, error) {
@@ -292,7 +295,7 @@ func serveDevMode(cfg DevConfig) error {
 		Handler:           ds.Handler,
 		ReadHeaderTimeout: 5 * time.Second,
 		ReadTimeout:       10 * time.Second,
-		WriteTimeout:      15 * time.Second,
+		WriteTimeout:      20 * time.Second,
 	}
 
 	errCh := make(chan error, 1)
@@ -332,12 +335,34 @@ func withDevLoopbackTLS(next http.Handler, leaf *x509.Certificate) http.Handler 
 	})
 }
 
+func isAllowedDevCORSOrigin(origin string) bool {
+	if origin == "" {
+		return false
+	}
+	u, err := url.Parse(origin)
+	if err != nil || (u.Scheme != "http" && u.Scheme != "https") ||
+		u.User != nil || u.Host == "" || u.Path != "" || u.RawQuery != "" || u.Fragment != "" {
+		return false
+	}
+	if portStr := u.Port(); portStr != "" {
+		port, err := strconv.Atoi(portStr)
+		if err != nil || port < 1 || port > 65535 {
+			return false
+		}
+	}
+	switch strings.ToLower(u.Hostname()) {
+	case "localhost", "127.0.0.1", "::1", "10.0.2.2":
+		return true
+	default:
+		return false
+	}
+}
+
 func withDevCORS(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		origin := r.Header.Get("Origin")
-		if origin != "" && (strings.HasPrefix(origin, "http://localhost:") ||
-			strings.HasPrefix(origin, "http://127.0.0.1:") ||
-			strings.HasPrefix(origin, "http://10.0.2.2:")) {
+		w.Header().Add("Vary", "Origin")
+		if isAllowedDevCORSOrigin(origin) {
 			w.Header().Set("Access-Control-Allow-Origin", origin)
 			w.Header().Set("Access-Control-Allow-Credentials", "true")
 			w.Header().Set("Access-Control-Allow-Methods", "GET, POST, PUT, DELETE, OPTIONS")
@@ -521,6 +546,28 @@ func (m *devMemoryStore) checkRecommendationConsent(_ context.Context, subject s
 	activeRev, expires, ok := m.activeConsentLocked(subject, "recommendation")
 	if !ok || activeRev != revision || until.After(expires) {
 		return &pgconn.PgError{Code: "42501", Message: "recommendation scope unavailable"}
+	}
+	return nil
+}
+
+func (m *devMemoryStore) checkNearbyConsent(_ context.Context, subject string) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if _, _, ok := m.activeConsentLocked(subject, "location"); ok {
+		return nil
+	}
+	if _, _, ok := m.activeConsentLocked(subject, "recommendation"); ok {
+		return nil
+	}
+	return &pgconn.PgError{Code: "42501", Message: "nearby consent scope unavailable"}
+}
+
+func (m *devMemoryStore) CheckConsent(_ context.Context, subject, purpose string, revision int64) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	activeRev, _, ok := m.activeConsentLocked(subject, purpose)
+	if !ok || activeRev != revision {
+		return &pgconn.PgError{Code: "42501", Message: "memory consent scope unavailable"}
 	}
 	return nil
 }

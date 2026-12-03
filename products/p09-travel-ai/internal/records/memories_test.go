@@ -11,6 +11,7 @@ import (
 	"os"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -92,6 +93,15 @@ func (m *memMemoryStore) LatestRecap(_ context.Context, subject string) (TripRec
 		return TripRecap{}, false, nil
 	}
 	return recap, true, nil
+}
+
+func (m *memMemoryStore) CheckConsent(_ context.Context, subject, purpose string, revision int64) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.activeRev(subject, purpose) != revision {
+		return &pgconn.PgError{Code: "42501", Message: "consent scope unavailable"}
+	}
+	return nil
 }
 
 func TestTravelMemoryValidation(t *testing.T) {
@@ -645,5 +655,71 @@ func TestErasureV3ObjectKindValidation(t *testing.T) {
 	})
 	if mixedAckRec.Code != http.StatusBadRequest {
 		t.Fatalf("expected 400 for mixing kind with localDeviceErased, got %d", mixedAckRec.Code)
+	}
+}
+
+func TestGenerateRecapConsentCheckedBeforeOpenAI(t *testing.T) {
+	now := time.Now().UTC().Truncate(time.Second)
+	svc, mux, ids := newTestServiceHarness(t, now)
+	store := newMemMemoryStore(func() time.Time { return now })
+	store.SetConsent(ids[0].subject, "memories", 1)
+	svc.SetMemoryStore(store)
+
+	var openAICalls atomic.Int32
+	mockOpenAI := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		openAICalls.Add(1)
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write(openAIChatSuccessBody(t, `{"narrativeSummary":"ok","farewellMessage":"bye"}`))
+	})
+	oa, err := NewOpenAIClient(OpenAIConfig{
+		APIKey:  "sk-recap-consent-test",
+		BaseURL: "http://127.0.0.1:18080/v1",
+		Client:  &http.Client{Transport: handlerRoundTripper{handler: mockOpenAI}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer oa.Close()
+	svc.EnableOpenAI(oa)
+
+	if rec := doAuthRequest(t, mux, &ids[0], http.MethodPost, "/v1/private/memories", map[string]any{
+		"consentRevision": 1,
+		"consentPurpose":  "memories",
+		"placeId":         "gyeongbokgung",
+		"region":          "jongno",
+		"title":           "Secret Palace Memory",
+		"mood":            "amazed",
+		"deleteAfter":     now.Add(24 * time.Hour),
+	}); rec.Code != 200 {
+		t.Fatalf("POST memory failed: %d %s", rec.Code, rec.Body.String())
+	}
+
+	// 1. Request recap with missing/revoked memory_journal consent -> MUST fail 404 WITHOUT calling OpenAI!
+	recNoJournal := doAuthRequest(t, mux, &ids[0], http.MethodPost, "/v1/private/recap/generate", map[string]any{
+		"consentRevision": 1,
+		"consentPurpose":  "memory_journal",
+		"tripTitle":       "My Journal",
+		"preferredLang":   "en",
+	})
+	if recNoJournal.Code != http.StatusNotFound {
+		t.Fatalf("expected 404 when memory_journal consent missing, got %d %s", recNoJournal.Code, recNoJournal.Body.String())
+	}
+	if openAICalls.Load() != 0 {
+		t.Fatalf("P09-H03 violation: OpenAI was called %d times without active memory_journal consent!", openAICalls.Load())
+	}
+
+	// 2. Withdraw memories consent -> MUST fail 404 WITHOUT calling OpenAI!
+	store.SetConsent(ids[0].subject, "memories", 0)
+	recRevoked := doAuthRequest(t, mux, &ids[0], http.MethodPost, "/v1/private/recap/generate", map[string]any{
+		"consentRevision": 1,
+		"consentPurpose":  "memories",
+		"tripTitle":       "My Memories",
+		"preferredLang":   "en",
+	})
+	if recRevoked.Code != http.StatusNotFound {
+		t.Fatalf("expected 404 when memories consent withdrawn, got %d", recRevoked.Code)
+	}
+	if openAICalls.Load() != 0 {
+		t.Fatalf("P09-H03 violation: OpenAI was called %d times after memories consent withdrawal!", openAICalls.Load())
 	}
 }

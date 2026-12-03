@@ -342,25 +342,71 @@ static void test_return_v2_0x87(void)
 				   now - 10, now + 300, nonce, "TestKRW3009", "1");
 	assert(!nu54_hw_v2_return_v2_decode(wire, wlen, &req));
 	assert(!nu54_hw_v2_return_v2_policy_check(&req, &accounts, reg_ret, true, vault_addr, true, true, now, now));
+	assert(nu54_hw_v2_return_v2_is_vault(&req, vault_addr, true));
+	assert(!nu54_hw_v2_return_v2_is_vault(&req, vault_addr, false));
+	const uint8_t zero20[20] = {0};
+	assert(!nu54_hw_v2_return_v2_is_vault(&req, zero20, true));
 
-	/* Sign with derived account index 1 on StableNet and verify secp256k1 recovery */
+	/* H-01: Verify ReceiveWithAuthorization typehash constant matches Contract A (0xd099cc...3de8),
+	 * vault destination preimage uses ReceiveWithAuthorization, and EOA preimage uses TransferWithAuthorization. */
+	static const char recv_type[] =
+		"ReceiveWithAuthorization(address from,address to,uint256 value,uint256 validAfter,uint256 validBefore,bytes32 nonce)";
+	static const uint8_t expected_recv_typehash[32] = {
+		0xd0, 0x99, 0xcc, 0x98, 0xef, 0x71, 0x10, 0x7a, 0x61, 0x6c, 0x4f, 0x0f, 0x94, 0x1f, 0x04, 0xc3,
+		0x22, 0xd8, 0xe2, 0x54, 0xfe, 0x26, 0xb3, 0xc6, 0x66, 0x8d, 0xb8, 0x7a, 0xae, 0x41, 0x3d, 0xe8,
+	};
+	uint8_t got_recv_typehash[32];
+	nu54_keccak256((const uint8_t *)recv_type, strlen(recv_type), got_recv_typehash);
+	assert(!memcmp(got_recv_typehash, expected_recv_typehash, 32));
+	/* Sign with derived account index 1 on StableNet targeting WonReturnVault -> ReceiveWithAuthorization */
 	uint8_t digest[32], raw_sig[64], sig65[65], recovered[20], reply[NU54_RETURN_V2_REPLY_SIZE];
+	uint8_t pre_vault[66], pre_eoa_type[66], wrong_digest[32], wrong_rec[20];
 	assert(!device_spending_hd_derive_account(NU54_SPEND_CHAIN_STABLENET, 1, pub, from));
+	assert(!nu54_hw_v2_return_v2_preimage_for(&req, from, true, pre_vault));
+	assert(!nu54_hw_v2_return_v2_preimage_for(&req, from, false, pre_eoa_type));
 	assert(!nu54_hw_v2_return_v2_preimage(&req, from, pre_v2));
-	nu54_keccak256(pre_v2, sizeof(pre_v2), digest);
+	assert(!memcmp(pre_eoa_type, pre_v2, 66)); /* Wrapper defaults to TransferWithAuthorization */
+	assert(!memcmp(pre_vault, pre_eoa_type, 34)); /* Identical 0x1901 || domainSeparator */
+	assert(memcmp(pre_vault + 34, pre_eoa_type + 34, 32) != 0); /* Distinct structHash */
+
+	/* Independently construct ReceiveWithAuthorization structHash and confirm byte-for-byte parity */
+	uint8_t recv_fields[224];
+	memset(recv_fields, 0, sizeof(recv_fields));
+	memcpy(recv_fields, got_recv_typehash, 32);
+	memcpy(recv_fields + 32 + 12, from, 20);
+	memcpy(recv_fields + 64 + 12, vault_addr, 20);
+	memcpy(recv_fields + 96, big_krwc, 32);
+	put64(recv_fields + 128 + 24, now - 10);
+	put64(recv_fields + 160 + 24, now + 300);
+	memcpy(recv_fields + 192, nonce, 32);
+	uint8_t expected_struct_hash[32];
+	nu54_keccak256(recv_fields, sizeof(recv_fields), expected_struct_hash);
+	assert(!memcmp(pre_vault + 34, expected_struct_hash, 32));
+
+	nu54_keccak256(pre_vault, sizeof(pre_vault), digest);
+	nu54_keccak256(pre_eoa_type, sizeof(pre_eoa_type), wrong_digest);
 	assert(!device_spending_hd_sign_account(NU54_SPEND_CHAIN_STABLENET, 1, digest, pub, from, raw_sig));
 	assert(nu54_sig_finish(digest, raw_sig, from, sig65) == NU54_SIG_OK);
 	assert(nu54_sig_recover(digest, sig65, 65, recovered) == NU54_SIG_OK && !memcmp(recovered, from, 20));
+	assert(nu54_sig_recover(wrong_digest, sig65, 65, wrong_rec) != NU54_SIG_OK || memcmp(wrong_rec, from, 20) != 0);
 	assert(!nu54_hw_v2_return_v2_encode_reply(0, sig65, reply) && reply[0] == 0x87 && reply[1] == 0);
+
+	/* Precedence edge case: when authorized_return_vault == registered_evm_return on StableNet,
+	 * nu54_hw_v2_return_v2_is_vault returns true (ReceiveWithAuthorization takes precedence);
+	 * on Sepolia, nu54_hw_v2_return_v2_is_vault returns false (TransferWithAuthorization). */
+	assert(nu54_hw_v2_return_v2_is_vault(&req, vault_addr, true));
+	assert(!nu54_hw_v2_return_v2_policy_check(&req, &accounts, vault_addr, true, vault_addr, true, false, now, now));
 
 	/* Sepolia 11155111 account index 1: vault (StableNet-only) rejected, registered EVM return accepted */
 	wlen = build_return_v2_req(wire, NU54_SPEND_CHAIN_ETHEREUM_SEPOLIA, 1, 11155111, token, vault_addr, amt_u64,
 				   0, now + 300, nonce, "TestUSDC3009", "2");
 	assert(!nu54_hw_v2_return_v2_decode(wire, wlen, &req));
+	assert(!nu54_hw_v2_return_v2_is_vault(&req, vault_addr, true));
 	assert(nu54_hw_v2_return_v2_policy_check(&req, &accounts, reg_ret, true, vault_addr, true, false, now, now) == -1);
 	wlen = build_return_v2_req(wire, NU54_SPEND_CHAIN_ETHEREUM_SEPOLIA, 1, 11155111, token, reg_ret, amt_u64,
 				   0, now + 300, nonce, "TestUSDC3009", "2");
 	assert(!nu54_hw_v2_return_v2_decode(wire, wlen, &req));
+	assert(!nu54_hw_v2_return_v2_is_vault(&req, vault_addr, true));
 	assert(!nu54_hw_v2_return_v2_policy_check(&req, &accounts, reg_ret, true, vault_addr, true, false, now, now));
 
 	/* Wrong chainCode (3 = BTC) or chainId mismatch (chainCode 1 with 11155111) rejected at decode */

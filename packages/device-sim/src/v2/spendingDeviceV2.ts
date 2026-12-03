@@ -647,14 +647,16 @@ export class SpendingDeviceV2 {
     if (req.validBefore <= now || req.validAfter > now || req.validBefore - now > RETURN_MAX_SECONDS) {
       throw new Error("RETURN_V2_TIME_BOUNDS");
     }
-    // Chip destination policy: MUST match registered EVM return address (0x7a) OR commissioned WonReturnVault on 8283
+    // Chip destination policy: MUST match commissioned WonReturnVault on 8283 OR registered EVM return address (0x7a).
+    // Contract A (H-01): matchesVault takes precedence on StableNet when both addresses coincide.
     const toLower = req.toAddress.toLowerCase();
-    const matchesRegistered = this.#evmReturnAddress !== null && toLower === this.#evmReturnAddress;
     const matchesVault =
       this.#authorizedReturnVault !== undefined &&
+      this.#authorizedReturnVault !== ZERO_ADDR &&
       req.chainCode === CHAIN_CODE.STABLENET &&
       toLower === this.#authorizedReturnVault;
-    if (!matchesRegistered && !matchesVault) {
+    const matchesRegistered = this.#evmReturnAddress !== null && toLower === this.#evmReturnAddress;
+    if (!matchesVault && !matchesRegistered) {
       this.panel.setLedPattern(LED_PATTERN_ID.P_FAILED, 11);
       throw new Error("RETURN_V2_UNAUTHORIZED_DESTINATION");
     }
@@ -673,7 +675,7 @@ export class SpendingDeviceV2 {
     }
 
     const account = this.#seedEngine.deriveAccount(req.chainCode, req.accountIndex);
-    const preimage = returnV2Preimage(req, account.address);
+    const preimage = returnV2Preimage(req, account.address, matchesVault);
     const digest = keccak_256(preimage);
     const sig = this.#seedEngine.signDigestWithAccount(req.chainCode, req.accountIndex, digest);
     if (locked) this.panel.markLockedReturned();

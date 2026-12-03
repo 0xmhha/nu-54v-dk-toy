@@ -1,5 +1,6 @@
 import {AppState, Image, Text, TextInput, View, type AppStateStatus} from 'react-native';
 import Renderer from 'react-test-renderer';
+import {CustomerEntrance, devEntrance} from '../src/merchant/customerEntrance.ts';
 import {TravelHome} from '../src/travel/TravelHome.tsx';
 
 const mockOrigin = 'https://places.example';
@@ -735,6 +736,128 @@ test.each(['customer', 'branch'])('the payment booking route drops a late respon
     mockBookingMode = false;
     publicSearch.mockRestore();
     listen.mockRestore();
+    await Renderer.act(async () => { app?.unmount(); });
+  }
+});
+
+test('H-03 falls back to public GET /v2/customer/travel/{branch}/options when customer enrollment is absent and requires enrollment to reserve', async () => {
+  mockHasEnrollment = false;
+  mockCalls.length = 0;
+  mockReadProfile.mockClear();
+
+  const publicRequests: {url: string; method?: string; credentials?: string}[] = [];
+  const publicFetch = jest.fn(async (input: string | URL | Request, init?: RequestInit) => {
+    const url = String(input);
+    publicRequests.push({url, method: init?.method, credentials: init?.credentials});
+    if (url === `http://127.0.0.1:8090/v2/customer/travel/${mockBranch}/options`) {
+      return {
+        ok: true,
+        status: 200,
+        headers: new Headers(),
+        json: async () => ({
+          booking_window: {from: '2026-12-01T00:00:00Z', to: '2026-12-07T00:00:00Z'},
+          slots: [
+            {
+              id: mockOriginalDeposit,
+              termsVersion: 2,
+              remaining: 4,
+              startsAt: '2026-12-02T11:00:00Z',
+              cancellation: '방문 24시간 전 전액 환불',
+              asset: mockAsset,
+              deposit: '10000000',
+              balance: '20000000',
+            },
+          ],
+        }),
+      } as unknown as Response;
+    }
+    return {ok: false, status: 404, headers: new Headers(), json: async () => null} as unknown as Response;
+  });
+
+  const devPost = devEntrance('http://127.0.0.1:8090', publicFetch as unknown as typeof fetch);
+  expect(devPost).toBeDefined();
+  const publicEntrance = new CustomerEntrance(devPost!);
+
+  // Strict UUIDv4 path guard rejects non-UUID branch references before making any request
+  await expect(publicEntrance.travelOptions('not-a-uuid')).rejects.toMatchObject({code: 'REFUSED'});
+  await expect(publicEntrance.travelOptions(`${mockBranch}?extra=1`)).rejects.toMatchObject({code: 'REFUSED'});
+  expect(publicRequests).toHaveLength(0);
+
+  const catalogFetch = jest.spyOn(globalThis, 'fetch').mockImplementation(async input => {
+    const url = String(input);
+    if (url.endsWith('/v1/region-options')) {
+      return {ok: true, url, json: async () => [{code: 'seoul', name: '서울'}]} as Response;
+    }
+    return {
+      ok: true,
+      url,
+      json: async () => ({
+        environment: 'public',
+        places: [
+          {
+            id: 'dining-public',
+            region: 'seoul',
+            name: '공개예약식당',
+            address: '서울 중구',
+            category: 'restaurant',
+            source: '공개 자료',
+            updatedAt: '2026-11-20T00:00:00Z',
+            branchRef: mockBranch,
+            capabilities: ['booking'],
+          },
+        ],
+      }),
+    } as Response;
+  });
+
+  let app!: Renderer.ReactTestRenderer;
+  try {
+    await Renderer.act(async () => {
+      app = Renderer.create(
+        <TravelHome back={() => {}} permission={async () => false} publicTravelEntrance={publicEntrance} />,
+      );
+    });
+    const press = async (label: string) => {
+      const btn = app.root.findAll(
+        node => node.props.accessibilityLabel === label && typeof node.props.onPress === 'function',
+      )[0];
+      expect(btn).toBeDefined();
+      await Renderer.act(async () => { btn.props.onPress(); });
+    };
+
+    await press('서울');
+    await press('공개예약식당');
+    await press('예약 가능한 시간');
+
+    // Checked customerEnrollment first, found absent, then called public GET /v2/customer/travel/{branch}/options
+    expect(mockReadProfile).toHaveBeenCalledTimes(1);
+    expect(mockCalls).toEqual([]);
+    expect(publicRequests).toEqual([
+      {
+        url: `http://127.0.0.1:8090/v2/customer/travel/${mockBranch}/options`,
+        method: 'GET',
+        credentials: 'omit',
+      },
+    ]);
+
+    const contents = read(app);
+    expect(contents).toContain('잔여 4석');
+    expect(contents).toContain('방문 24시간 전 전액 환불');
+    expect(JSON.stringify(app.toJSON())).toContain('travel-public-booking-browse');
+
+    // Tapping Reserve before branch enrollment guides enrollment without issuing mTLS hold
+    await press('이 조건으로 예약 보류');
+    expect(mockCalls).toEqual([]);
+    expect(read(app)).toContain('고객 등록');
+
+    // Once enrolled at the branch, mTLS options takes precedence and does NOT hit public options again
+    mockHasEnrollment = true;
+    await press('예약 가능한 시간');
+    expect(mockCalls).toEqual([`customer/options/${mockBranch}`]);
+    expect(publicRequests).toHaveLength(1);
+  } finally {
+    mockHasEnrollment = false;
+    catalogFetch.mockRestore();
     await Renderer.act(async () => { app?.unmount(); });
   }
 });

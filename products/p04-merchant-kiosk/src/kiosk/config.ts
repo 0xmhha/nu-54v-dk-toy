@@ -10,6 +10,7 @@ import { hexToBytes } from "@nu54/protocol";
 import type { Hex } from "../chain/rpc.ts";
 import type { Attestation, TimeAnchor } from "../payment/session.ts";
 import { fromBase64, toBase64 } from "@nu54/protocol";
+import { isValidStaffPinHash, STAFF_PIN_SETTING_KEY } from "./staffAuth.ts";
 
 export interface KioskConfig {
   rpc: string;
@@ -37,6 +38,8 @@ export interface Provision {
   config: KioskConfig;
   /** Raw secp256k1 keys, hex. */
   keys: { gas: string; merchant: string };
+  /** Optional pre-enrolled local staff PIN hash (`nu54-pin-v1:...`). */
+  staffPinHash?: string;
 }
 
 /** The native vault, as the app sees it; tests pass a fake. */
@@ -46,6 +49,7 @@ export interface Vault {
   putSetting(name: string, value: string): Promise<void>;
   getSetting(name: string): Promise<string | null>;
   takeFile(name: string): Promise<string | null>;
+  randomBytes?(n: number): Promise<string>;
 }
 
 export interface Loaded {
@@ -63,6 +67,9 @@ function checkProvision(p: Provision): void {
   for (const k of ["gas", "merchant"] as const) {
     if (hexToBytes(p.keys?.[k] ?? "").length !== 32) throw new Error(`provision.json: keys.${k} is not a 32-byte key`);
   }
+  if (p.staffPinHash !== undefined && !isValidStaffPinHash(p.staffPinHash)) {
+    throw new Error("provision.json: staffPinHash is invalid");
+  }
 }
 
 /** Imports a pending provision.json, then loads settings and keys. Null when not provisioned. */
@@ -74,6 +81,9 @@ export async function loadKiosk(vault: Vault): Promise<Loaded | null> {
     await vault.wrapKey("gas", toBase64(hexToBytes(p.keys.gas)));
     await vault.wrapKey("merchant", toBase64(hexToBytes(p.keys.merchant)));
     await vault.putSetting("config", JSON.stringify(p.config));
+    if (p.staffPinHash) {
+      await vault.putSetting(STAFF_PIN_SETTING_KEY, p.staffPinHash);
+    }
   }
   const config = await vault.getSetting("config");
   const gas = await vault.unwrapKey("gas");

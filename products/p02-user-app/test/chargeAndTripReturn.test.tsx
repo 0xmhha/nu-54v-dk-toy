@@ -1,7 +1,9 @@
 import React from 'react';
 import Renderer from 'react-test-renderer';
 import {TextInput} from 'react-native';
+import {addressOfPrivateKey, bytesToHex, hexToBytes, signDigest} from '@nu54/protocol';
 import {
+  assertSafeEip712Meta,
   boardConfirmationWords,
   ExchangeClient,
   ExchangeError,
@@ -13,11 +15,19 @@ import {
   isFastPathEligible,
   parseUsdcInputToUnits,
   parseWholeWonInputToUnits,
+  resolveForwardEip712Meta,
+  resolveReverseEip712Meta,
   type ExchangeStatusResponse,
   type ForwardQuoteResponse,
   type ReverseQuoteResponse,
 } from '../src/wallet/exchangeClient.ts';
-import {ChargeSwapScreen} from '../src/wallet/ChargeSwapScreen.tsx';
+import {
+  ChargeSwapScreen,
+  createWalletConnectForwardSigner,
+  forwardReceiveAuthorizationDigest,
+  type ExternalForwardSigner,
+  type ExternalForwardTypedData,
+} from '../src/wallet/ChargeSwapScreen.tsx';
 import {TripEndReturnScreen} from '../src/wallet/TripEndReturnScreen.tsx';
 import {
   DEVICE_MODE,
@@ -25,6 +35,7 @@ import {
   HW_V2_OPCODES,
   MODE_SUBOP,
   PIN_WAIT_LOCKED,
+  type ReturnV2Request,
 } from '../src/wallet/hwV2Wire.ts';
 
 const BOARD_ADDR = '0x1111111111111111111111111111111111111111';
@@ -500,6 +511,272 @@ describe('Sepolia USDC <-> StableNet KRWC Exchange & Trip-End Return', () => {
       const btn = findButton(tree, '잔액 전액 역환전 견적 받기');
       expect(btn.props.disabled).toBe(true);
       expect(quoteSpy).not.toHaveBeenCalled();
+    } finally {
+      await Renderer.act(async () => tree.unmount());
+    }
+  });
+
+  test('H-06 validates dynamic EIP-712 domain metadata and rejects malformed server overrides', async () => {
+    // 1. Valid server-supplied metadata takes precedence over hardcoded defaults
+    const fwdMeta = resolveForwardEip712Meta({
+      ...makeForwardQuote('3500000', '25000000'),
+      usdcTokenName: 'TestUSDC',
+      usdcTokenVersion: '2',
+      usdcDecimals: 6,
+    });
+    expect(fwdMeta).toEqual({tokenName: 'TestUSDC', tokenVersion: '2', decimals: 6});
+
+    const revMeta = resolveReverseEip712Meta({
+      ...makeReverseQuote('2100000', '15000000'),
+      krwcTokenName: 'TestKRW3009',
+      krwcTokenVersion: '3',
+      krwcDecimals: 18,
+      krwcUnitScale: '10000000000000000',
+    });
+    expect(revMeta).toEqual({
+      tokenName: 'TestKRW3009',
+      tokenVersion: '3',
+      decimals: 18,
+      unitScale: 10_000_000_000_000_000n,
+    });
+
+    // 2. Omitted optional metadata safely falls back to defaults
+    expect(resolveForwardEip712Meta(makeForwardQuote('3500000', '25000000'))).toEqual({
+      tokenName: 'NU54 Test USD',
+      tokenVersion: '1',
+      decimals: 6,
+    });
+    expect(resolveReverseEip712Meta(makeReverseQuote('2100000', '15000000'))).toEqual({
+      tokenName: 'KRWC',
+      tokenVersion: '1',
+      decimals: 2,
+      unitScale: 1n,
+    });
+
+    // 3. Rejects empty string, control chars, >64 chars, out-of-range decimals, non-positive unitScale
+    const defaults = {tokenName: 'KRWC', tokenVersion: '1', decimals: 2, unitScale: 1n};
+    expect(() => assertSafeEip712Meta({tokenName: ''}, defaults)).toThrow(ExchangeError);
+    expect(() => assertSafeEip712Meta({tokenName: '   '}, defaults)).toThrow(ExchangeError);
+    expect(() => assertSafeEip712Meta({tokenName: 'Bad\u0000Name'}, defaults)).toThrow(ExchangeError);
+    expect(() => assertSafeEip712Meta({tokenName: 'Bad\nName'}, defaults)).toThrow(ExchangeError);
+    expect(() => assertSafeEip712Meta({tokenName: 'A'.repeat(65)}, defaults)).toThrow(ExchangeError);
+    expect(() => assertSafeEip712Meta({tokenVersion: ''}, defaults)).toThrow(ExchangeError);
+    expect(() => assertSafeEip712Meta({decimals: -1}, defaults)).toThrow(ExchangeError);
+    expect(() => assertSafeEip712Meta({decimals: 19}, defaults)).toThrow(ExchangeError);
+    expect(() => assertSafeEip712Meta({decimals: 6.5}, defaults)).toThrow(ExchangeError);
+    expect(() => assertSafeEip712Meta({unitScale: '0'}, defaults)).toThrow(ExchangeError);
+    expect(() => assertSafeEip712Meta({unitScale: '-10'}, defaults)).toThrow(ExchangeError);
+    expect(() => assertSafeEip712Meta({unitScale: '01'}, defaults)).toThrow(ExchangeError);
+
+    // 4. ExchangeClient rejects malformed metadata returned by server
+    const badClient = new ExchangeClient('https://ops.example.test', async url => {
+      if (url.endsWith('/v2/exchange/forward/quote')) {
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({...makeForwardQuote('3500000', '25000000'), usdcTokenName: 'bad\u0007token'}),
+        };
+      }
+      return {
+        ok: true,
+        status: 200,
+        json: async () => ({...makeReverseQuote('2100000', '15000000'), krwcUnitScale: '0'}),
+      };
+    });
+    await expect(badClient.quoteForward({board: BOARD_ADDR, payer: PAYER_ADDR, usdcAmount: '25000000'})).rejects.toMatchObject({
+      code: 'INVALID_EIP712_META',
+    });
+    await expect(badClient.quoteReverse({board: BOARD_ADDR, beneficiary: PAYER_ADDR, wonAmount: '2100000'})).rejects.toMatchObject({
+      code: 'INVALID_EIP712_META',
+    });
+  });
+
+  test('C-01 + H-06 ChargeSwapScreen verifies ecrecover(digest, sig) === quote.quote.payer with dynamic EIP-712 domain and WalletConnect eth_signTypedData_v4', async () => {
+    const payerPriv = hexToBytes('0x' + '22'.repeat(32));
+    const wrongPriv = hexToBytes('0x' + '33'.repeat(32));
+    const payerAddr = addressOfPrivateKey(payerPriv);
+
+    const dynamicQuote: ForwardQuoteResponse = {
+      ...makeForwardQuote('3500000', '25000000'),
+      usdcTokenName: 'TestUSDC',
+      usdcTokenVersion: '2',
+      usdcDecimals: 6,
+    };
+    dynamicQuote.quote.payer = payerAddr;
+
+    const submitForward = jest.fn(async () => ({
+      depositId: DEPOSIT_ID,
+      state: 'deposited' as const,
+      usdcAmount: '25000000',
+      wonAmount: '3500000',
+      rate: '140000',
+    }));
+    const mockClient = {
+      quoteForward: jest.fn(async () => dynamicQuote),
+      submitForward,
+      getStatus: jest.fn(),
+    } as unknown as ExchangeClient;
+
+    // 1. Wrong signer (mismatched ecrecover) MUST be rejected before submitForward!
+    const capturedTypedData: ExternalForwardTypedData[] = [];
+    const mismatchedSigner: ExternalForwardSigner = jest.fn(async (q, td) => {
+      capturedTypedData.push(td);
+      const digest = forwardReceiveAuthorizationDigest(q, td);
+      return bytesToHex(signDigest(digest, wrongPriv), true) as `0x${string}`;
+    });
+
+    let tree!: Renderer.ReactTestRenderer;
+    await Renderer.act(async () => {
+      tree = Renderer.create(
+        <ChargeSwapScreen
+          boardAddress={BOARD_ADDR}
+          defaultPayerAddress={payerAddr}
+          client={mockClient}
+          externalForwardSigner={mismatchedSigner}
+        />,
+      );
+    });
+    try {
+      await Renderer.act(async () => {
+        findButton(tree, '실시간 환율 견적 받기').props.onPress();
+      });
+      await Renderer.act(async () => {
+        findButton(tree, 'EIP-3009 서명 후 충전 시작').props.onPress();
+      });
+      expect(capturedTypedData).toHaveLength(1);
+      expect(capturedTypedData[0]?.domain).toEqual({
+        name: 'TestUSDC',
+        version: '2',
+        chainId: 11155111,
+        verifyingContract: dynamicQuote.usdcAddr,
+      });
+      expect(submitForward).not.toHaveBeenCalled();
+      expect(JSON.stringify(tree.toJSON())).toContain('charge-swap-error');
+    } finally {
+      await Renderer.act(async () => tree.unmount());
+    }
+
+    // 2. WalletConnect eth_signTypedData_v4 adapter with matching payer key passes ecrecover & submits cleanly
+    const wcRequests: {method: string; params: readonly [string, string]; chainId: string}[] = [];
+    const wcSigner = createWalletConnectForwardSigner({
+      request: async args => {
+        wcRequests.push(args);
+        const parsed = JSON.parse(args.params[1]) as ExternalForwardTypedData;
+        const digest = forwardReceiveAuthorizationDigest(dynamicQuote, parsed);
+        return bytesToHex(signDigest(digest, payerPriv), true);
+      },
+    });
+
+    await Renderer.act(async () => {
+      tree = Renderer.create(
+        <ChargeSwapScreen
+          boardAddress={BOARD_ADDR}
+          defaultPayerAddress={payerAddr}
+          client={mockClient}
+          externalForwardSigner={wcSigner}
+        />,
+      );
+    });
+    try {
+      await Renderer.act(async () => {
+        findButton(tree, '실시간 환율 견적 받기').props.onPress();
+      });
+      await Renderer.act(async () => {
+        findButton(tree, 'EIP-3009 서명 후 충전 시작').props.onPress();
+      });
+      expect(wcRequests).toHaveLength(1);
+      expect(wcRequests[0]?.method).toBe('eth_signTypedData_v4');
+      expect(wcRequests[0]?.chainId).toBe('eip155:11155111');
+      expect(wcRequests[0]?.params[0]).toBe(payerAddr.toLowerCase());
+      expect(submitForward).toHaveBeenCalledTimes(1);
+    } finally {
+      await Renderer.act(async () => tree.unmount());
+    }
+
+    // 3. No signer attached fails closed (FORWARD_SIGNER_REQUIRED) without calling submitForward
+    submitForward.mockClear();
+    await Renderer.act(async () => {
+      tree = Renderer.create(
+        <ChargeSwapScreen
+          boardAddress={BOARD_ADDR}
+          defaultPayerAddress={payerAddr}
+          client={mockClient}
+        />,
+      );
+    });
+    try {
+      await Renderer.act(async () => {
+        findButton(tree, '실시간 환율 견적 받기').props.onPress();
+      });
+      await Renderer.act(async () => {
+        findButton(tree, 'EIP-3009 서명 후 충전 시작').props.onPress();
+      });
+      expect(submitForward).not.toHaveBeenCalled();
+      expect(JSON.stringify(tree.toJSON())).toContain('charge-swap-error');
+    } finally {
+      await Renderer.act(async () => tree.unmount());
+    }
+  });
+
+  test('H-06 TripEndReturnScreen prefers validated server krwcTokenName/Version/UnitScale over fallback props', async () => {
+    const signedReqs: ReturnV2Request[] = [];
+    const serverQuote: ReverseQuoteResponse = {
+      ...makeReverseQuote('1000000', '7142857'),
+      krwcTokenName: 'TestKRW3009',
+      krwcTokenVersion: '2',
+      krwcDecimals: 6,
+      krwcUnitScale: '10000',
+    };
+    const mockClient = {
+      quoteReverse: jest.fn(async () => serverQuote),
+      submitReverse: jest.fn(async () => ({
+        redeemId: REDEEM_ID,
+        state: 'won_locked_8283' as const,
+        usdcAmount: '7142857',
+        wonAmount: '1000000',
+      })),
+      getStatus: jest.fn(),
+    } as unknown as ExchangeClient;
+
+    const signReturnV2 = jest.fn(async (req: ReturnV2Request) => {
+      signedReqs.push(req);
+      return {
+        validAfter: 0,
+        validBefore: Math.floor(Date.now() / 1000) + 600,
+        authNonce: '0x' + '99'.repeat(32),
+        authSig: '0x' + '88'.repeat(65),
+      };
+    });
+
+    let tree!: Renderer.ReactTestRenderer;
+    await Renderer.act(async () => {
+      tree = Renderer.create(
+        <TripEndReturnScreen
+          boardAddress={BOARD_ADDR}
+          returnBeneficiaryAddress={PAYER_ADDR}
+          remainingWonHundredths={1_000_000n}
+          remainingWonBaseUnits={10_000n * 10n ** 6n}
+          wonTokenName="FallbackKRW"
+          wonTokenVersion="1"
+          wonUnitScale={1n}
+          openOrderCount={0}
+          deviceMode={DEVICE_MODE.PERSONAL}
+          client={mockClient}
+          signReturnV2={signReturnV2}
+        />,
+      );
+    });
+    try {
+      await Renderer.act(async () => {
+        findButton(tree, '잔액 전액 역환전 견적 받기').props.onPress();
+      });
+      await Renderer.act(async () => {
+        findButton(tree, '보드 0x87 반납 서명 및 역환전 실행').props.onPress();
+      });
+      expect(signedReqs).toHaveLength(1);
+      expect(signedReqs[0]?.tokenName).toBe('TestKRW3009');
+      expect(signedReqs[0]?.tokenVersion).toBe('2');
+      expect(signedReqs[0]?.amount).toBe(1_000_000n * 10_000n);
     } finally {
       await Renderer.act(async () => tree.unmount());
     }

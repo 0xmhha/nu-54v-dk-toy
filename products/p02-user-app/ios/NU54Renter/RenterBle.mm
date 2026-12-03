@@ -273,7 +273,9 @@ RCT_EXPORT_MODULE(RenterBle)
   if (error || !c.isNotifying) { [self closePeer]; return; }
   RCTPromiseResolveBlock resolve = _connectResolve;
   _connectResolve = nil; _connectReject = nil;
-  if (resolve) resolve(@([p maximumWriteValueLengthForType:CBCharacteristicWriteWithResponse]+3));
+  NSUInteger maxPayload = [p maximumWriteValueLengthForType:CBCharacteristicWriteWithoutResponse];
+  NSUInteger attMtu = MAX((NSUInteger)23, MIN(maxPayload + 3, (NSUInteger)247));
+  if (resolve) resolve(@(attMtu));
 }
 - (void)peripheral:(CBPeripheral *)p didUpdateValueForCharacteristic:(CBCharacteristic *)c error:(NSError *)error {
   if (_peer==p && [c.UUID isEqual:_notifyID] && !error && c.value.length)

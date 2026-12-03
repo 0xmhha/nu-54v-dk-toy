@@ -8,7 +8,9 @@ import {
   DEFAULT_EXPLORER_BASE,
   getApiBase,
   getExplorerBase,
+  isLoopbackOrigin,
   isOrderStateShape,
+  parseAllowlistedOrigins,
   refreshOrderStateAfterCancel,
   safeJson,
 } from "../src/api.ts";
@@ -33,6 +35,76 @@ try {
   globalThis.window = { location: { search: "?explorer=javascript:alert(1)&api=ftp://bad.example" } };
   assert.equal(getExplorerBase(), "http://127.0.0.1:8081");
   assert.equal(getApiBase(), "");
+
+  // P05-04: Reject arbitrary non-loopback / unallowlisted origin hijacks in ALL modes (including dev/test)
+  for (const evilOrigin of [
+    "https://evil.example",
+    "http://attacker.com:8090",
+    "http://localhost.evil.com",
+    "http://127.0.0.1.nip.io",
+    "http://user:pass@127.0.0.1:8090",
+    "http://127.0.0.1:8090/extra/path",
+    "http://127.0.0.1:8090?nested=1",
+  ]) {
+    globalThis.window = {
+      location: {
+        origin: "https://ops.nu54.test",
+        search: `?api=${encodeURIComponent(evilOrigin)}&explorer=${encodeURIComponent(evilOrigin)}`,
+      },
+    };
+    assert.equal(getApiBase({ PROD: false }), "", `must reject ${evilOrigin} in dev/test`);
+    assert.equal(getExplorerBase({ PROD: false }), DEFAULT_EXPLORER_BASE, `must reject explorer ${evilOrigin} in dev/test`);
+    assert.equal(getApiBase({ PROD: true }), "", `must reject ${evilOrigin} in prod`);
+    assert.equal(getExplorerBase({ PROD: true }), DEFAULT_EXPLORER_BASE, `must reject explorer ${evilOrigin} in prod`);
+  }
+
+  // P05-04: In PROD mode, ignore even loopback ?api=/?explorer= unless explicitly opted in or allowlisted
+  globalThis.window = {
+    location: {
+      origin: "https://ops.nu54.test",
+      search: "?api=http://127.0.0.1:8090&explorer=http://localhost:18081",
+    },
+  };
+  assert.equal(getApiBase({ PROD: true, VITE_API_BASE: "https://ops.nu54.test" }), "https://ops.nu54.test");
+  assert.equal(getExplorerBase({ PROD: true }), DEFAULT_EXPLORER_BASE);
+
+  // Explicit opt-in VITE_ALLOW_LOOPBACK_OVERRIDE=1 enables validated loopback in PROD
+  assert.equal(getApiBase({ PROD: true, VITE_ALLOW_LOOPBACK_OVERRIDE: "1" }), "http://127.0.0.1:8090");
+  assert.equal(getExplorerBase({ PROD: true, VITE_ALLOW_LOOPBACK_OVERRIDE: "1" }), "http://localhost:18081");
+
+  // Explicit HTTPS entry in VITE_ALLOWED_ORIGINS is permitted in PROD; non-HTTPS entries in allowlist are ignored
+  globalThis.window = {
+    location: {
+      origin: "https://ops.nu54.test",
+      search: "?api=https://ops-staging.nu54.test&explorer=https://explorer.nu54.test",
+    },
+  };
+  const allowEnv = {
+    PROD: true,
+    VITE_ALLOWED_ORIGINS: "https://ops-staging.nu54.test, http://insecure.example, https://explorer.nu54.test",
+  };
+  assert.deepEqual(parseAllowlistedOrigins(allowEnv.VITE_ALLOWED_ORIGINS), [
+    "https://ops-staging.nu54.test",
+    "https://explorer.nu54.test",
+  ]);
+  assert.equal(getApiBase(allowEnv), "https://ops-staging.nu54.test");
+  assert.equal(getExplorerBase(allowEnv), "https://explorer.nu54.test");
+
+  // Same-origin query override is allowed in PROD
+  globalThis.window = {
+    location: {
+      origin: "https://ops.nu54.test",
+      search: "?api=https://ops.nu54.test",
+    },
+  };
+  assert.equal(getApiBase({ PROD: true }), "https://ops.nu54.test");
+
+  // Loopback helper checks
+  assert.equal(isLoopbackOrigin("http://127.0.0.1:8090"), true);
+  assert.equal(isLoopbackOrigin("http://localhost:5173"), true);
+  assert.equal(isLoopbackOrigin("http://[::1]:8090"), true);
+  assert.equal(isLoopbackOrigin("https://evil.example"), false);
+  assert.equal(isLoopbackOrigin("http://localhost.evil.com"), false);
 } finally {
   if (originalWindow === undefined) delete globalThis.window;
   else globalThis.window = originalWindow;
@@ -211,3 +283,12 @@ assert.match(exchangeSrc, /127\.0\.0\.1:8081/);
 const storeStateSrc = readFileSync(resolve(webSrc, "StoreState.tsx"), "utf8");
 assert.match(storeStateSrc, /refreshOrderStateAfterCancel/);
 assert.doesNotMatch(storeStateSrc, /return\s+state\s*;/, "StoreState.tsx cancel handler must never return stale closure state");
+
+// 6. P05-04: vercel.json defines strict CSP, HSTS, and X-Frame-Options: DENY
+const vercelRaw = JSON.parse(readFileSync(resolve(webSrc, "../vercel.json"), "utf8"));
+const allHeaders = vercelRaw.headers?.flatMap((rule) => rule.headers ?? []) ?? [];
+const headerMap = new Map(allHeaders.map((h) => [h.key, h.value]));
+assert.match(headerMap.get("Content-Security-Policy") ?? "", /default-src 'none'/);
+assert.match(headerMap.get("Content-Security-Policy") ?? "", /frame-ancestors 'none'/);
+assert.match(headerMap.get("Strict-Transport-Security") ?? "", /max-age=31536000/);
+assert.equal(headerMap.get("X-Frame-Options"), "DENY");

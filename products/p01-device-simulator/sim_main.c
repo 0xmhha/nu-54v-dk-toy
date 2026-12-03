@@ -1195,9 +1195,10 @@ static int handle_opcode(const uint8_t *req, size_t req_len, uint8_t *reply, siz
 		hal_panel_set_led_pattern(NU54_LED_PAT_PRESSED, locked ? 16 : 4);
 		if (!locked && verify_queued_pin(err_out) != 0) return -1;
 
+		const bool to_vault = nu54_hw_v2_return_v2_is_vault(&r, s_return_vault, s_has_return_vault);
 		uint8_t pub[33], from[20], pre[NU54_LOCAL_PREIMAGE_SIZE], dig[32], raw[64], sig65[65];
 		if (device_spending_hd_derive_account(r.chain_code, r.account_index, pub, from) != 0 ||
-		    nu54_hw_v2_return_v2_preimage(&r, from, pre) != 0) {
+		    nu54_hw_v2_return_v2_preimage_for(&r, from, to_vault, pre) != 0) {
 			*err_out = "RETURN_V2_PREIMAGE";
 			return -1;
 		}

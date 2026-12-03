@@ -52,9 +52,122 @@ export type WipeInspection = {
 
 const uuidV4 = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
 const evmAddr = /^0x[0-9a-fA-F]{40}$/;
+const hex16 = /^0x[0-9a-fA-F]{32}$/;
 const hex32 = /^0x[0-9a-fA-F]{64}$/;
+const hexSig64 = /^0x[0-9a-fA-F]{128}$/;
 const hexSig65 = /^0x[0-9a-fA-F]{130}$/;
 const nonNegDigits = /^[0-9]{1,36}$/;
+
+export type RentalWipeAuthInput = {
+  branchId: string;
+  deviceId: string;
+  assignmentId: string;
+  generation: string;
+  hwUidHex: string;
+  boardAddr?: string;
+};
+
+export type RentalWipeAuthBundle = {
+  status?: string;
+  branchId?: string;
+  deviceId?: string;
+  assignmentId?: string;
+  generation?: number;
+  hwUidHex?: string;
+  wipeNonce: string;
+  operatorWipeSigHex: string;
+  expiresAt: string;
+};
+
+/** Validates and builds strict JSON payload matching Go RentalWipeAuthRequest (Contract C). */
+export function buildWipeAuthPayload(input: RentalWipeAuthInput): {
+  path?: string;
+  payload?: Record<string, unknown>;
+  error?: string;
+} {
+  const branchId = input.branchId.trim();
+  const deviceId = input.deviceId.trim();
+  const assignmentId = input.assignmentId.trim();
+  const generation = Number(input.generation.trim());
+  const hwUidHex = input.hwUidHex.trim();
+  const boardAddr = input.boardAddr?.trim() ?? "";
+
+  if (!uuidV4.test(branchId)) return { error: "지점 참조(UUID v4)를 확인하세요." };
+  if (!deviceId || deviceId.length > 120) return { error: "기기 ID를 입력하세요." };
+  if (!uuidV4.test(assignmentId)) return { error: "대여 배정 ID(UUID v4)를 확인하세요." };
+  if (!Number.isSafeInteger(generation) || generation <= 0) return { error: "대여 세대는 1 이상의 정수여야 합니다." };
+  if (!hex16.test(hwUidHex) || /^0x0{32}$/i.test(hwUidHex)) {
+    return { error: "하드웨어 UID(hwUidHex)는 0이 아닌 16바이트 0x hex(32자리)여야 합니다." };
+  }
+  if (boardAddr && (!evmAddr.test(boardAddr) || /^0x0{40}$/i.test(boardAddr))) {
+    return { error: "보드 EVM 주소(0x...)를 확인하세요." };
+  }
+
+  const payload: Record<string, unknown> = {
+    assignmentId,
+    generation,
+    hwUidHex: hwUidHex.toLowerCase(),
+  };
+  if (boardAddr) {
+    payload.boardAddr = boardAddr.toLowerCase();
+  }
+  return {
+    path: `/v2/operations/rental/${encodeURIComponent(branchId)}/${encodeURIComponent(deviceId)}/wipe-authorization`,
+    payload,
+  };
+}
+
+/** Parses either a raw 128B 0x8d attestation hex or a mobile-copied JSON bundle `{assignmentId, generation, wipeNonce, wipeAttestationHex}`. */
+export function parseMobileWipeAttestationBundle(raw: string): {
+  wipeAttestationHex?: string;
+  wipeNonce?: string;
+  assignmentId?: string;
+  generation?: string;
+  error?: string;
+} {
+  const trimmed = raw.trim();
+  if (!trimmed) return { error: "붙여넣을 초기화 증명 또는 JSON 번들이 비어 있습니다." };
+  if (!trimmed.startsWith("{")) {
+    return { wipeAttestationHex: trimmed };
+  }
+  try {
+    const parsed = JSON.parse(trimmed) as Record<string, unknown>;
+    const wipeAttestationHex = typeof parsed.wipeAttestationHex === "string" ? parsed.wipeAttestationHex.trim() : "";
+    const wipeNonce = typeof parsed.wipeNonce === "string" ? parsed.wipeNonce.trim() : "";
+    const assignmentId = typeof parsed.assignmentId === "string" ? parsed.assignmentId.trim() : "";
+    const genVal = parsed.generation;
+    const generation =
+      typeof genVal === "number" && Number.isSafeInteger(genVal) && genVal > 0
+        ? String(genVal)
+        : typeof genVal === "string" && /^[1-9][0-9]*$/.test(genVal.trim())
+          ? genVal.trim()
+          : "";
+    if (!wipeAttestationHex) {
+      return { error: "JSON 번들에 wipeAttestationHex 필드가 없습니다." };
+    }
+    return {
+      wipeAttestationHex,
+      ...(wipeNonce ? { wipeNonce } : {}),
+      ...(assignmentId ? { assignmentId } : {}),
+      ...(generation ? { generation } : {}),
+    };
+  } catch {
+    return { error: "초기화 증명 JSON 번들 형식을 해석할 수 없습니다." };
+  }
+}
+
+export function isValidOperatorWipeBundle(bundle: Partial<RentalWipeAuthBundle> | null | undefined): bundle is RentalWipeAuthBundle {
+  if (!bundle) return false;
+  return (
+    typeof bundle.wipeNonce === "string" &&
+    hex32.test(bundle.wipeNonce.trim()) &&
+    !/^0x0{64}$/i.test(bundle.wipeNonce.trim()) &&
+    typeof bundle.operatorWipeSigHex === "string" &&
+    hexSig64.test(bundle.operatorWipeSigHex.trim()) &&
+    typeof bundle.expiresAt === "string" &&
+    bundle.expiresAt.trim().length > 0
+  );
+}
 
 export function rentalStateMeta(state: string): { label: string; tone: "ok" | "warn" | "danger" | "neutral" } {
   switch (state) {

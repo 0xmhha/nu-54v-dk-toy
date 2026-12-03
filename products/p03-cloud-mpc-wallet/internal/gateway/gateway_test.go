@@ -14,6 +14,7 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -260,5 +261,256 @@ func TestIdentityAndIndependentApprovalDeviceFlows(t *testing.T) {
 	if outcome := poll(h, code, verifier, 200); outcome["state"] != "resolved" || outcome["proof"] != "" {
 		t.Fatal("sign refusal conflict was misreported as a committed refusal")
 	}
+}
 
+func TestStartPerIPActiveFlowCapAndRateLimit(t *testing.T) {
+	_, identity, _ := ed25519.GenerateKey(rand.Reader)
+	secret := token()
+	hash, err := bcrypt.GenerateFromPassword([]byte(secret), bcrypt.MinCost)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	var clockMu sync.Mutex
+	now := time.Unix(1_750_000_000, 0)
+	realm := &Realm{
+		Role:         "identity",
+		Origin:       "https://identity.test",
+		Subject:      uuid.NewString(),
+		Credential:   uuid.NewString(),
+		Username:     "test-owner",
+		PasswordHash: string(hash),
+		Key:          identity,
+		Now: func() time.Time {
+			clockMu.Lock()
+			defer clockMu.Unlock()
+			return now
+		},
+	}
+	h := realm.Handler()
+
+	verifier := token()
+	digest := sha256.Sum256([]byte(verifier))
+	payload, _ := json.Marshal(map[string]any{
+		"request":             map[string]string{"action": "login", "audience": wallet.Audience},
+		"codeChallenge":       encoding.EncodeToString(digest[:]),
+		"codeChallengeMethod": "S256",
+	})
+
+	startFrom := func(remoteAddr, spoofXFF string) int {
+		t.Helper()
+		req := httptest.NewRequest(http.MethodPost, "/p03/device/start", bytes.NewReader(payload))
+		req.RemoteAddr = remoteAddr
+		if spoofXFF != "" {
+			req.Header.Set("X-Forwarded-For", spoofXFF)
+		}
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, req)
+		return rec.Code
+	}
+
+	// 1. Abusive IP can open at most maxActiveFlowsPerIP (8) active flows; 9th is capped with 429.
+	for i := 0; i < maxActiveFlowsPerIP; i++ {
+		if code := startFrom("198.51.100.10:1234", ""); code != http.StatusOK {
+			t.Fatalf("abusive IP flow %d returned %d, want 200", i+1, code)
+		}
+	}
+	if code := startFrom("198.51.100.10:5678", ""); code != http.StatusTooManyRequests {
+		t.Fatalf("9th flow from abusive IP returned %d, want 429", code)
+	}
+	// Spoofing X-Forwarded-For MUST NOT bypass per-IP quota when TrustForwardedFor is false.
+	if code := startFrom("198.51.100.10:9999", "203.0.113.77"); code != http.StatusTooManyRequests {
+		t.Fatalf("spoofed XFF from abusive IP returned %d, want 429", code)
+	}
+
+	// 2. Second legitimate IP still succeeds cleanly (global 128-slot pool is not exhausted).
+	if code := startFrom("203.0.113.50:4321", ""); code != http.StatusOK {
+		t.Fatalf("legitimate IP returned %d, want 200", code)
+	}
+
+	// 3. Sliding-window rate limit (15/min) triggers even with rejected requests (400s) and resets after 1m.
+	badStart := func(remoteAddr string) int {
+		req := httptest.NewRequest(http.MethodPost, "/p03/device/start", strings.NewReader(`{}`))
+		req.RemoteAddr = remoteAddr
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, req)
+		return rec.Code
+	}
+	for i := 0; i < maxStartPerIPPerMin; i++ {
+		if code := badStart("198.51.100.30:1111"); code != http.StatusBadRequest {
+			t.Fatalf("bad start %d returned %d, want 400", i+1, code)
+		}
+	}
+	if code := badStart("198.51.100.30:1111"); code != http.StatusTooManyRequests {
+		t.Fatalf("16th start within 1m returned %d, want 429", code)
+	}
+	clockMu.Lock()
+	now = now.Add(rateLimitWindow + time.Second)
+	clockMu.Unlock()
+	if code := badStart("198.51.100.30:1111"); code != http.StatusBadRequest {
+		t.Fatalf("start after 1m rate window reset returned %d, want 400", code)
+	}
+}
+
+func TestCrossFlowAccountLockout(t *testing.T) {
+	_, keyA, _ := ed25519.GenerateKey(rand.Reader)
+	_, keyB, _ := ed25519.GenerateKey(rand.Reader)
+	secretA := token()
+	secretB := token()
+	hashA, _ := bcrypt.GenerateFromPassword([]byte(secretA), bcrypt.MinCost)
+	hashB, _ := bcrypt.GenerateFromPassword([]byte(secretB), bcrypt.MinCost)
+
+	ownerA := uuid.NewString()
+	ownerB := uuid.NewString()
+
+	var clockMu sync.Mutex
+	now := time.Unix(1_750_000_000, 0)
+	realm := &Realm{
+		Role:   "approval",
+		Origin: "https://approve.test",
+		Accounts: []Account{
+			{Subject: ownerA, Username: "alice", PasswordHash: string(hashA), Key: keyA},
+			{Subject: ownerB, Username: "bob", PasswordHash: string(hashB), Key: keyB},
+		},
+		Now: func() time.Time {
+			clockMu.Lock()
+			defer clockMu.Unlock()
+			return now
+		},
+	}
+	h := realm.Handler()
+
+	verifier := token()
+	digest := sha256.Sum256([]byte(verifier))
+	startFlow := func(owner, ip string) string {
+		t.Helper()
+		session := ceremony.Session{
+			ID:      uuid.NewString(),
+			Wallet:  uuid.NewString(),
+			Kind:    ceremony.DKG,
+			Epoch:   1,
+			Expires: now.Add(4 * time.Minute).Unix(),
+			Peers:   []ceremony.Peer{{ID: "a1", Role: ceremony.A, Epoch: 1}, {ID: "b1", Role: ceremony.B, Epoch: 1}, {ID: "c1", Role: ceremony.C, Epoch: 1}},
+		}
+		fp, err := session.Fingerprint(now)
+		if err != nil {
+			t.Fatal(err)
+		}
+		raw, _ := json.Marshal(map[string]any{
+			"request":             map[string]any{"action": "dkg", "session": session, "fingerprint": fp, "owner": owner},
+			"codeChallenge":       encoding.EncodeToString(digest[:]),
+			"codeChallengeMethod": "S256",
+		})
+		req := httptest.NewRequest(http.MethodPost, "/p03/device/start", bytes.NewReader(raw))
+		req.RemoteAddr = ip
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, req)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("startFlow(%s) returned %d: %s", owner, rec.Code, rec.Body.String())
+		}
+		var out struct {
+			Code string `json:"deviceCode"`
+		}
+		if err := json.Unmarshal(rec.Body.Bytes(), &out); err != nil {
+			t.Fatal(err)
+		}
+		return out.Code
+	}
+	confirmFlow := func(code, user, password, ip string) int {
+		t.Helper()
+		form := url.Values{"user": {user}, "password": {password}, "code": {code}, "decision": {"allow"}}
+		req := httptest.NewRequest(http.MethodPost, "/p03/device/verify", strings.NewReader(form.Encode()))
+		req.RemoteAddr = ip
+		req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+		req.Header.Set("Origin", realm.Origin)
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, req)
+		return rec.Code
+	}
+
+	// 5 wrong passwords across 5 fresh deviceCode flows (even from rotating IPs) lock ownerA.
+	for i := 0; i < accountLockoutThreshold; i++ {
+		ip := "198.51.100." + string(rune('1'+i)) + ":1000"
+		code := startFlow(ownerA, ip)
+		if status := confirmFlow(code, "alice", "wrong-password", ip); status != http.StatusForbidden {
+			t.Fatalf("failed attempt %d returned %d, want 403", i+1, status)
+		}
+	}
+
+	// 6th fresh flow for ownerA with the CORRECT password MUST be locked out with 429!
+	lockedCode := startFlow(ownerA, "203.0.113.9:1000")
+	if status := confirmFlow(lockedCode, "alice", secretA, "203.0.113.9:1000"); status != http.StatusTooManyRequests {
+		t.Fatalf("6th flow for locked ownerA returned %d, want 429", status)
+	}
+
+	// Unrelated account ownerB is NOT locked out and succeeds with 200.
+	bobCode := startFlow(ownerB, "203.0.113.10:1000")
+	if status := confirmFlow(bobCode, "bob", secretB, "203.0.113.10:1000"); status != http.StatusOK {
+		t.Fatalf("unrelated ownerB returned %d, want 200", status)
+	}
+
+	// After lockout cooldown expires, ownerA can authenticate again cleanly.
+	clockMu.Lock()
+	now = now.Add(accountLockoutCooldown + time.Second)
+	clockMu.Unlock()
+	recoveredCode := startFlow(ownerA, "203.0.113.11:1000")
+	if status := confirmFlow(recoveredCode, "alice", secretA, "203.0.113.11:1000"); status != http.StatusOK {
+		t.Fatalf("ownerA after cooldown returned %d, want 200", status)
+	}
+}
+
+func TestGatewayConcurrentRateAndLockoutRace(t *testing.T) {
+	_, identity, _ := ed25519.GenerateKey(rand.Reader)
+	secret := token()
+	hash, _ := bcrypt.GenerateFromPassword([]byte(secret), bcrypt.MinCost)
+	realm := &Realm{
+		Role:         "identity",
+		Origin:       "https://identity.test",
+		Subject:      uuid.NewString(),
+		Credential:   uuid.NewString(),
+		Username:     "test-owner",
+		PasswordHash: string(hash),
+		Key:          identity,
+	}
+	h := realm.Handler()
+
+	verifier := token()
+	digest := sha256.Sum256([]byte(verifier))
+	payload, _ := json.Marshal(map[string]any{
+		"request":             map[string]string{"action": "login", "audience": wallet.Audience},
+		"codeChallenge":       encoding.EncodeToString(digest[:]),
+		"codeChallengeMethod": "S256",
+	})
+
+	var wg sync.WaitGroup
+	for g := 0; g < 16; g++ {
+		wg.Add(1)
+		go func(idx int) {
+			defer wg.Done()
+			ip := "198.51.100.1:1000"
+			if idx%2 == 1 {
+				ip = "203.0.113.2:2000"
+			}
+			req := httptest.NewRequest(http.MethodPost, "/p03/device/start", bytes.NewReader(payload))
+			req.RemoteAddr = ip
+			rec := httptest.NewRecorder()
+			h.ServeHTTP(rec, req)
+			if rec.Code != http.StatusOK && rec.Code != http.StatusTooManyRequests {
+				t.Errorf("unexpected concurrent start status %d", rec.Code)
+			}
+			var out struct {
+				Code string `json:"deviceCode"`
+			}
+			if rec.Code == http.StatusOK && json.Unmarshal(rec.Body.Bytes(), &out) == nil && out.Code != "" {
+				form := url.Values{"user": {"test-owner"}, "password": {"bad"}, "code": {out.Code}, "decision": {"allow"}}
+				cReq := httptest.NewRequest(http.MethodPost, "/p03/device/verify", strings.NewReader(form.Encode()))
+				cReq.RemoteAddr = ip
+				cReq.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+				cReq.Header.Set("Origin", realm.Origin)
+				cRec := httptest.NewRecorder()
+				h.ServeHTTP(cRec, cReq)
+			}
+		}(g)
+	}
+	wg.Wait()
 }

@@ -14,6 +14,8 @@
  * an owner it removes any key and any PIN it finds; with one, a missing key fails and is not
  * replaced. */
 int device_spending_init(void);
+/* True once device_spending_init() loaded consistent storage (including factory-fresh unowned boards). */
+bool device_spending_ready(void);
 /* Makes the key for the first owner. Call it while the board has no owner, right before the vault
  * takes one. A power cut in between leaves a key and a PIN without an owner, which the next start
  * removes. */

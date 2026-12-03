@@ -1,14 +1,21 @@
 import React from 'react';
+import {readFileSync} from 'node:fs';
+import {resolve} from 'node:path';
+import {TextInput} from 'react-native';
 import Renderer from 'react-test-renderer';
 import {ed25519} from '@noble/curves/ed25519';
-import {bytesToHex, hexToBytes, utf8Encode} from '@nu54/protocol';
+import {addressOfPrivateKey, bytesToHex, hexToBytes, utf8Encode} from '@nu54/protocol';
 import {
   BoardLife,
   configureExchangeBaseUrl,
+  parseOperatorWipeAuthorization,
   resolveExchangeBaseUrl,
   signEip3009ForwardAuthorization,
   type BoardLifeProps,
+  type ExternalForwardSigner,
+  type RentalWipeAttestationBundle,
 } from '../src/wallet/BoardLife';
+import {OperatorWipeAuthError} from '../src/wallet/rentalWipe';
 import {
   configureSimV2DevBridge,
   discoverSimV2Board,
@@ -76,6 +83,10 @@ const DEVICE_FP = 'ab'.repeat(32);
 const RETURN_HOME = '0x' + 'cd'.repeat(20);
 const DEPOSIT_ID = '0x' + 'aa'.repeat(32);
 const TEST_SEPOLIA_KEY = '0x' + '11'.repeat(32);
+const TEST_SEPOLIA_PAYER = addressOfPrivateKey(hexToBytes(TEST_SEPOLIA_KEY));
+const TEST_WRONG_SEPOLIA_KEY = '0x' + '22'.repeat(32);
+const TEST_WIPE_NONCE = '0x' + '9a'.repeat(32);
+const TEST_OP_WIPE_SIG = '0x' + '66'.repeat(64);
 
 const baseStorage: WalletStorage = {
   version: 2,
@@ -391,7 +402,12 @@ describe('Hardware Wallet V2 Wire, Simulator Bridge & BoardLife V3 Screens (P02)
     expect(unsubscribeMock).toHaveBeenCalledTimes(1);
   });
 
-  test('ChargeSwapLifePage uses configurable exchange URL and real non-throwing EIP-3009 signer wiring', async () => {
+  test('C-01 ChargeSwapLifePage removes Anvil fallback & 0x87 misuse, enforces externalForwardSigner + ecrecover match', async () => {
+    // 0. Source code MUST NOT contain hardcoded Anvil private key fallback
+    const boardLifeSrc = readFileSync(resolve(__dirname, '../src/wallet/BoardLife.tsx'), 'utf8');
+    expect(boardLifeSrc).not.toContain('DEV_ANVIL_TEST_KEY_HEX');
+    expect(boardLifeSrc).not.toContain('ac0974bec39a17e36ba4a6b4d238ff944bacb478cbed5efcae784d7bf4f2ff80');
+
     // 1. Default exchange URL is local opsd (NEVER https://exchange.nu54.local)
     const defaultUrl = resolveExchangeBaseUrl();
     expect(defaultUrl).not.toContain('exchange.nu54.local');
@@ -400,12 +416,17 @@ describe('Hardware Wallet V2 Wire, Simulator Bridge & BoardLife V3 Screens (P02)
     configureExchangeBaseUrl('http://127.0.0.1:9090/');
     expect(resolveExchangeBaseUrl()).toBe('http://127.0.0.1:9090');
 
-    // 2. Direct real secp256k1 EIP-3009 signer produces valid 65-byte hex signature (r || s || v)
-    const quote = makeForwardQuote();
+    // 2. Direct real secp256k1 EIP-3009 signer produces valid 65-byte hex signature (r || s || v) with dynamic domain
+    const quote: ForwardQuoteResponse = {
+      ...makeForwardQuote(),
+      quote: {...makeForwardQuote().quote, payer: TEST_SEPOLIA_PAYER},
+      usdcTokenName: 'TestUSDC',
+      usdcTokenVersion: '1',
+      usdcDecimals: 6,
+    };
     const realSig = signEip3009ForwardAuthorization(quote, hexToBytes(TEST_SEPOLIA_KEY));
     expect(realSig).toMatch(/^0x[0-9a-f]{130}$/);
 
-    // 3. Full ChargeSwapLifePage flow with devForwardSignerKeyHex (zero stub throw!)
     const submitPayloads: Record<string, unknown>[] = [];
     const onChargeCompleted = jest.fn();
     const completedStatus: ExchangeStatusResponse = {
@@ -431,11 +452,84 @@ describe('Hardware Wallet V2 Wire, Simulator Bridge & BoardLife V3 Screens (P02)
       throw new Error(`unexpected exchange url ${url}`);
     });
 
+    const payerStorage: WalletStorage = {
+      ...baseStorage,
+      spendingBoard: {...baseStorage.spendingBoard!, returnAddress: TEST_SEPOLIA_PAYER},
+    };
+
+    // 3A. Without externalForwardSigner, even with a discovered BLE board, MUST fail closed (NO 0x87 board call, NO Anvil key!)
+    const signReturnV2Spy = jest.fn();
+    const withBoardSpy = jest.fn(async (_handle: string, run: (session: OwnerSession) => Promise<unknown>) =>
+      run({signReturnV2: signReturnV2Spy} as unknown as OwnerSession),
+    );
+    let noSignerTree!: Renderer.ReactTestRenderer;
+    try {
+      await Renderer.act(async () => {
+        noSignerTree = Renderer.create(
+          <BoardLife
+            {...makeBaseBoardLifeProps({
+              screen: 'charge-swap',
+              stored: payerStorage,
+              found: [{address: 'ble-board-1', name: 'NU54-V2'}],
+              withBoard: withBoardSpy as BoardLifeProps['withBoard'],
+              exchangeClient: mockExchangeClient,
+            })}
+          />,
+        );
+      });
+      await flushMicrotasks();
+      await pressControl(noSignerTree, '실시간 환율 견적 받기');
+      await flushMicrotasks();
+      await pressControl(noSignerTree, 'EIP-3009 서명 후 충전 시작');
+      await flushMicrotasks();
+
+      expect(withBoardSpy).not.toHaveBeenCalled();
+      expect(signReturnV2Spy).not.toHaveBeenCalled();
+      expect(submitPayloads).toHaveLength(0);
+      expect(treeText(noSignerTree)).toContain('charge-swap-error');
+    } finally {
+      await Renderer.act(async () => { noSignerTree?.unmount(); });
+    }
+
+    // 3B. Mismatched externalForwardSigner (wrong private key -> ecrecover !== quote.quote.payer) MUST be rejected!
+    const badSigner: ExternalForwardSigner = async q =>
+      signEip3009ForwardAuthorization(q, hexToBytes(TEST_WRONG_SEPOLIA_KEY)) as `0x${string}`;
+    let badSignerTree!: Renderer.ReactTestRenderer;
+    try {
+      await Renderer.act(async () => {
+        badSignerTree = Renderer.create(
+          <BoardLife
+            {...makeBaseBoardLifeProps({
+              screen: 'charge-swap',
+              stored: payerStorage,
+              found: [],
+              exchangeClient: mockExchangeClient,
+              externalForwardSigner: badSigner,
+            })}
+          />,
+        );
+      });
+      await flushMicrotasks();
+      await pressControl(badSignerTree, '실시간 환율 견적 받기');
+      await flushMicrotasks();
+      await pressControl(badSignerTree, 'EIP-3009 서명 후 충전 시작');
+      await flushMicrotasks();
+
+      expect(submitPayloads).toHaveLength(0);
+      expect(treeText(badSignerTree)).toContain('charge-swap-error');
+    } finally {
+      await Renderer.act(async () => { badSignerTree?.unmount(); });
+    }
+
+    // 3C. Full ChargeSwapLifePage flow with matching injected externalForwardSigner passes ecrecover & completes
+    const matchingSigner: ExternalForwardSigner = async q =>
+      signEip3009ForwardAuthorization(q, hexToBytes(TEST_SEPOLIA_KEY)) as `0x${string}`;
     const props = makeBaseBoardLifeProps({
       screen: 'charge-swap',
-      found: [], // no BLE board connected -> delegates cleanly to devForwardSignerKeyHex
+      stored: payerStorage,
+      found: [],
       exchangeClient: mockExchangeClient,
-      devForwardSignerKeyHex: TEST_SEPOLIA_KEY,
+      externalForwardSigner: matchingSigner,
       onChargeCompleted,
     });
 
@@ -450,7 +544,6 @@ describe('Hardware Wallet V2 Wire, Simulator Bridge & BoardLife V3 Screens (P02)
       await flushMicrotasks();
       expect(treeText(tree)).toContain('charge-quote-card');
 
-      // Press sign & submit -> signs real EIP-3009 authorization without throwing!
       await pressControl(tree, 'EIP-3009 서명 후 충전 시작');
       await flushMicrotasks();
 
@@ -463,7 +556,12 @@ describe('Hardware Wallet V2 Wire, Simulator Bridge & BoardLife V3 Screens (P02)
     }
   });
 
-  test('TripReturnLifePage handles empty found=[] without crash, shows board selector, runs RENTAL 0x8d wipe + P05 redeem-wipe, and invokes onOpenRecap', async () => {
+  test('C-03 TripReturnLifePage enforces operator-authorized 98B 0x8d wipe without direct /redeem-wipe fetch and renders copyable 128B attestation', async () => {
+    // 0. Source code MUST NOT fetch mTLS /v2/operations/rental/.../redeem-wipe directly from mobile!
+    const boardLifeSrc = readFileSync(resolve(__dirname, '../src/wallet/BoardLife.tsx'), 'utf8');
+    expect(boardLifeSrc).not.toContain('/v2/operations/rental/');
+    expect(boardLifeSrc).not.toContain('/redeem-wipe');
+
     // Case A: Empty found=[] MUST NOT crash; renders scan CTA!
     const scanMock = jest.fn();
     let tree!: Renderer.ReactTestRenderer;
@@ -506,7 +604,7 @@ describe('Hardware Wallet V2 Wire, Simulator Bridge & BoardLife V3 Screens (P02)
       await Renderer.act(async () => { tree?.unmount(); });
     }
 
-    // Case C: RENTAL mode wipe sends non-zero 32B wipeNonce + operatorSig, POSTs P05 redeem-wipe, and fires onOpenRecap
+    // Case C: Unknown spending.deviceMode while rentalContext is active MUST warn & refuse wipe without operator auth!
     const modeLifecycleCalls: {subOp: number; payload: Uint8Array}[] = [];
     const wipeAttestation: ModeAttestation = {
       subOp: MODE_SUBOP.ZEROIZE_FACTORY_RESET,
@@ -528,41 +626,30 @@ describe('Hardware Wallet V2 Wire, Simulator Bridge & BoardLife V3 Screens (P02)
       return run(fakeSession);
     });
 
-    const p05Calls: {url: string; body: Record<string, unknown>}[] = [];
+    const fetchSpy = jest.fn();
     const originalFetch = global.fetch;
-    global.fetch = jest.fn(async (url: string, init?: {body?: string}) => {
-      p05Calls.push({url, body: JSON.parse(init?.body ?? '{}') as Record<string, unknown>});
-      return {ok: true, status: 200, json: async () => ({ok: true})};
-    }) as unknown as typeof fetch;
+    global.fetch = fetchSpy as unknown as typeof fetch;
 
+    const copyMock = jest.fn();
     const onOpenRecap = jest.fn();
     let rentalTree!: Renderer.ReactTestRenderer;
     try {
+      // C1. spending is undefined, rentalContext lacks wipeNonce/operatorWipeSigHex -> shows warning, blocks wipe!
       await Renderer.act(async () => {
         rentalTree = Renderer.create(
           <BoardLife
             {...makeBaseBoardLifeProps({
               screen: 'trip-return',
               found: [{address: 'ble-rental-1', name: 'NU54-Rental'}],
-              exchangeBaseUrl: 'http://127.0.0.1:8090',
-              spending: {
-                account: payer,
-                perPayment: 30_000_000n,
-                daily: 100_000_000n,
-                pinWait: 0,
-                orderOpen: false,
-                leftToday: 100_000_000n,
-                returnAddress: RETURN_HOME,
-                sends: true,
-                deviceMode: DEVICE_MODE.RENTAL,
-              },
+              spending: undefined,
               rentalContext: {
                 branchId: 'incheon-t2',
                 deviceId: 'dk-0042',
                 assignmentId: 'assign-99',
-                operatorWipeSigHex: '0x' + '66'.repeat(64),
+                generation: 2,
               },
               withBoard: withBoardMock as BoardLifeProps['withBoard'],
+              copy: copyMock,
               onOpenRecap,
             })}
           />,
@@ -570,22 +657,79 @@ describe('Hardware Wallet V2 Wire, Simulator Bridge & BoardLife V3 Screens (P02)
       });
       await flushMicrotasks();
 
-      // Remaining balance is 0n & open orders is 0 -> Step 4 Rental wipe card is ready
+      expect(treeText(rentalTree)).toContain('trip-return-mode-warning');
+      await pressControl(rentalTree, '대여 기기 보안 소거(0x8d) 실행');
+      await flushMicrotasks();
+      expect(modeLifecycleCalls).toHaveLength(0);
+      expect(fetchSpy).not.toHaveBeenCalled();
+      expect(treeText(rentalTree)).toContain('trip-return-error');
+
+      // C2. Paste expired operator wipe authorization -> MUST reject without calling board!
+      const authInput = rentalTree.root
+        .findAllByType(TextInput)
+        .find(node => node.props.testID === 'rental-wipe-auth-input');
+      expect(authInput).toBeDefined();
+      await Renderer.act(async () => {
+        authInput!.props.onChangeText(
+          JSON.stringify({
+            branchId: 'incheon-t2',
+            deviceId: 'dk-0042',
+            assignmentId: 'assign-99',
+            generation: 2,
+            wipeNonce: TEST_WIPE_NONCE,
+            operatorWipeSigHex: TEST_OP_WIPE_SIG,
+            expiresAt: '2020-01-01T00:00:00Z',
+          }),
+        );
+      });
+      await pressControl(rentalTree, '대여 기기 보안 소거(0x8d) 실행');
+      await flushMicrotasks();
+      expect(modeLifecycleCalls).toHaveLength(0);
+      expect(treeText(rentalTree)).toContain('trip-return-error');
+
+      // C3. Paste valid operator wipe authorization -> executes 98B 0x8d with EXACT operator wipeNonce, ZERO fetch(), copyable 128B bundle!
+      const futureExpiry = new Date(Date.now() + 10 * 60 * 1000).toISOString();
+      await Renderer.act(async () => {
+        authInput!.props.onChangeText(
+          JSON.stringify({
+            branchId: 'incheon-t2',
+            deviceId: 'dk-0042',
+            assignmentId: 'assign-99',
+            generation: 2,
+            wipeNonce: TEST_WIPE_NONCE,
+            operatorWipeSigHex: TEST_OP_WIPE_SIG,
+            expiresAt: futureExpiry,
+          }),
+        );
+      });
       await pressControl(rentalTree, '대여 기기 보안 소거(0x8d) 실행');
       await flushMicrotasks();
 
       expect(modeLifecycleCalls).toHaveLength(1);
       expect(modeLifecycleCalls[0]?.subOp).toBe(MODE_SUBOP.ZEROIZE_FACTORY_RESET);
-      // Payload = wipeNonce(32) || operatorSig(64) = 96 bytes, with non-zero nonce!
+      // Payload = exact wipeNonce(32) || operatorSig(64) = 96 bytes (98B total frame with opcode+subOp)!
       expect(modeLifecycleCalls[0]?.payload.length).toBe(96);
-      expect(modeLifecycleCalls[0]?.payload.subarray(0, 32).some(b => b !== 0)).toBe(true);
+      expect(bytesToHex(modeLifecycleCalls[0]!.payload.subarray(0, 32), true)).toBe(TEST_WIPE_NONCE);
+      expect(bytesToHex(modeLifecycleCalls[0]!.payload.subarray(32, 96), true)).toBe(TEST_OP_WIPE_SIG);
 
-      // P05 redeem-wipe endpoint called with 128B wipeAttestationHex & wipeNonce
-      expect(p05Calls).toHaveLength(1);
-      expect(p05Calls[0]?.url).toBe('http://127.0.0.1:8090/v2/operations/rental/incheon-t2/dk-0042/redeem-wipe');
-      expect(String(p05Calls[0]?.body.wipeAttestationHex)).toMatch(/^0x[0-9a-f]{256}$/);
-      expect(String(p05Calls[0]?.body.wipeNonce)).toMatch(/^0x[0-9a-f]{64}$/);
-      expect(treeText(rentalTree)).toContain('공장 초기화 증명 확인 완료');
+      // ZERO direct mobile fetch to mTLS /redeem-wipe!
+      expect(fetchSpy).not.toHaveBeenCalled();
+
+      // Renders verified 128B attestation + copyable JSON handoff bundle for operator RentalReturnConsole
+      const rendered = treeText(rentalTree);
+      expect(rendered).toContain('공장 초기화 증명 확인 완료');
+      expect(rendered).toContain('trip-return-wipe-attestation-hex');
+      expect(rendered).toContain('trip-return-wipe-bundle-json');
+
+      await pressControl(rentalTree, '초기화 증명 번들 복사');
+      expect(copyMock).toHaveBeenCalledTimes(1);
+      const copiedBundle = JSON.parse(copyMock.mock.calls[0][0] as string) as RentalWipeAttestationBundle;
+      expect(copiedBundle.assignmentId).toBe('assign-99');
+      expect(copiedBundle.branchId).toBe('incheon-t2');
+      expect(copiedBundle.deviceId).toBe('dk-0042');
+      expect(copiedBundle.generation).toBe(2);
+      expect(copiedBundle.wipeNonce).toBe(TEST_WIPE_NONCE);
+      expect(copiedBundle.wipeAttestationHex).toMatch(/^0x[0-9a-f]{256}$/);
 
       // Tap Trip Recap button -> invokes onOpenRecap cleanly
       await pressControl(rentalTree, '한국 여행 리캡 보기');
@@ -933,6 +1077,107 @@ describe('Hardware Wallet V2 Wire, Simulator Bridge & BoardLife V3 Screens (P02)
       expect(ws.closed).toBe(true);
     } finally {
       bridge.close();
+    }
+  });
+
+  test('C-03 parseOperatorWipeAuthorization enforces fail-closed validation and ResetPage blocks personal reset on rental boards', async () => {
+    const activeCtx = {
+      branchId: 'incheon-t2',
+      deviceId: 'dk-0042',
+      assignmentId: 'assign-99',
+      generation: 2,
+    };
+    const nowMs = Date.parse('2026-12-04T00:00:00Z');
+    const validFuture = '2026-12-04T00:15:00Z';
+
+    // Rejects missing/empty/malformed/zero-nonce/bad-sig/expired/context-mismatch
+    expect(() => parseOperatorWipeAuthorization(undefined, nowMs, activeCtx)).toThrow(OperatorWipeAuthError);
+    expect(() => parseOperatorWipeAuthorization('   ', nowMs, activeCtx)).toThrow(
+      expect.objectContaining({code: 'OPERATOR_WIPE_AUTH_REQUIRED'}),
+    );
+    expect(() => parseOperatorWipeAuthorization('not-json', nowMs, activeCtx)).toThrow(
+      expect.objectContaining({code: 'OPERATOR_WIPE_AUTH_INVALID'}),
+    );
+    expect(() =>
+      parseOperatorWipeAuthorization(
+        JSON.stringify({wipeNonce: '0x' + '00'.repeat(32), operatorWipeSigHex: TEST_OP_WIPE_SIG}),
+        nowMs,
+        activeCtx,
+      ),
+    ).toThrow(expect.objectContaining({code: 'OPERATOR_WIPE_NONCE_INVALID'}));
+    expect(() =>
+      parseOperatorWipeAuthorization(
+        JSON.stringify({wipeNonce: TEST_WIPE_NONCE, operatorWipeSigHex: '0x1234'}),
+        nowMs,
+        activeCtx,
+      ),
+    ).toThrow(expect.objectContaining({code: 'OPERATOR_WIPE_SIG_INVALID'}));
+    expect(() =>
+      parseOperatorWipeAuthorization(
+        JSON.stringify({
+          wipeNonce: TEST_WIPE_NONCE,
+          operatorWipeSigHex: TEST_OP_WIPE_SIG,
+          expiresAt: '2026-12-03T23:59:59Z',
+        }),
+        nowMs,
+        activeCtx,
+      ),
+    ).toThrow(expect.objectContaining({code: 'OPERATOR_WIPE_AUTH_EXPIRED'}));
+    expect(() =>
+      parseOperatorWipeAuthorization(
+        JSON.stringify({
+          assignmentId: 'assign-OTHER',
+          wipeNonce: TEST_WIPE_NONCE,
+          operatorWipeSigHex: TEST_OP_WIPE_SIG,
+          expiresAt: validFuture,
+        }),
+        nowMs,
+        activeCtx,
+      ),
+    ).toThrow(expect.objectContaining({code: 'OPERATOR_WIPE_CONTEXT_MISMATCH'}));
+
+    // Normalizes uppercase/unprefixed hex and inherits missing context fields cleanly
+    const parsed = parseOperatorWipeAuthorization(
+      JSON.stringify({
+        wipeNonce: '9A'.repeat(32),
+        operatorWipeSigHex: '0X' + '66'.repeat(64),
+        expiresAt: validFuture,
+      }),
+      nowMs,
+      activeCtx,
+    );
+    expect(parsed).toEqual({
+      wipeNonce: TEST_WIPE_NONCE,
+      operatorWipeSigHex: TEST_OP_WIPE_SIG,
+      branchId: 'incheon-t2',
+      deviceId: 'dk-0042',
+      assignmentId: 'assign-99',
+      generation: 2,
+      expiresAt: validFuture,
+    });
+
+    // ResetPage blocks personal reset when rentalContext is active and routes to trip-return
+    const goMock = jest.fn();
+    let resetTree!: Renderer.ReactTestRenderer;
+    try {
+      await Renderer.act(async () => {
+        resetTree = Renderer.create(
+          <BoardLife
+            {...makeBaseBoardLifeProps({
+              screen: 'reset',
+              rentalContext: activeCtx,
+              go: goMock,
+            })}
+          />,
+        );
+      });
+      await flushMicrotasks();
+      expect(treeText(resetTree)).toContain('대여 보드 초기화 안내');
+      expect(findControl(resetTree, '앱에서 초기화 계속')).toBeUndefined();
+      await pressControl(resetTree, '출국 반납·대여 초기화로 이동');
+      expect(goMock).toHaveBeenCalledWith('trip-return');
+    } finally {
+      await Renderer.act(async () => { resetTree?.unmount(); });
     }
   });
 });

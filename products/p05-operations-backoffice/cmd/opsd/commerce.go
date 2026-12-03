@@ -482,7 +482,7 @@ func serveCommerce(lifetime context.Context, addr, database string, mux *http.Se
 		if origin == "" || !filepath.IsAbs(directory) {
 			return errors.New("console requires an absolute build directory and operator origin")
 		}
-		mux.Handle("GET /ops/", http.StripPrefix("/ops/", http.FileServer(http.Dir(directory))))
+		mux.Handle("GET /ops/", opsConsoleSecurityHeaders(http.StripPrefix("/ops/", http.FileServer(http.Dir(directory)))))
 	}
 	rental, err := loadRentalController(ctx)
 	if err != nil {

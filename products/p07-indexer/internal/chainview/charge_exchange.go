@@ -146,15 +146,92 @@ var validExchangeStates = map[string]bool{
 	"refunded_8283":     true,
 }
 
+var (
+	ErrFinalityRegression = errors.New("finalized block height regressed")
+	ErrFinalityConflict   = errors.New("finalized block hash conflict at height")
+)
+
+// ChainWatermark is one persisted row in chainview.chain_watermark.
+type ChainWatermark struct {
+	ChainID         uint64
+	RPCTag          string
+	FinalizedHeight int64
+	FinalizedHash   string
+}
+
+// ValidateWatermarkTransition verifies that a newly observed finalized checkpoint does not regress
+// in height or equivocate (different hash at the same finalized height).
+func ValidateWatermarkTransition(prev *ChainWatermark, nextHeight int64, nextHash string) error {
+	if prev == nil {
+		return nil
+	}
+	hashLower := strings.ToLower(strings.TrimSpace(nextHash))
+	if nextHeight < prev.FinalizedHeight {
+		return fmt.Errorf("%w: chain %d height %d < persisted %d",
+			ErrFinalityRegression, prev.ChainID, nextHeight, prev.FinalizedHeight)
+	}
+	if nextHeight == prev.FinalizedHeight && !strings.EqualFold(hashLower, prev.FinalizedHash) {
+		return fmt.Errorf("%w: chain %d height %d hash %s != persisted %s",
+			ErrFinalityConflict, prev.ChainID, nextHeight, hashLower, prev.FinalizedHash)
+	}
+	return nil
+}
+
+// GetChainWatermark loads the persisted finalized checkpoint for chainID from chainview.chain_watermark.
+func (r *Repository) GetChainWatermark(ctx context.Context, chainID uint64) (*ChainWatermark, bool, error) {
+	if chainID == 0 {
+		return nil, false, errors.New("invalid chain id")
+	}
+	if r == nil || r.db == nil {
+		return nil, false, errors.New("repository database not initialized")
+	}
+	var (
+		cid    int64
+		tag    string
+		height int64
+		hash   string
+	)
+	err := r.db.QueryRow(ctx,
+		`SELECT chain_id, rpc_tag, finalized_height, finalized_hash
+		 FROM chainview.chain_watermark
+		 WHERE chain_id = $1`,
+		int64(chainID),
+	).Scan(&cid, &tag, &height, &hash)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, false, nil
+	}
+	if err != nil {
+		return nil, false, err
+	}
+	if cid <= 0 || height < 0 {
+		return nil, false, errors.New("corrupt chain watermark row")
+	}
+	return &ChainWatermark{
+		ChainID:         uint64(cid),
+		RPCTag:          tag,
+		FinalizedHeight: height,
+		FinalizedHash:   strings.ToLower(strings.TrimSpace(hash)),
+	}, true, nil
+}
+
 // UpsertChainWatermark records the latest finalized block height & hash observed for one chain
-// via migration 023's SECURITY DEFINER RPC.
+// via migration 023's SECURITY DEFINER RPC, failing closed on height regression or hash conflict.
 func (r *Repository) UpsertChainWatermark(ctx context.Context, chainID uint64, rpcTag string, finalizedHeight int64, finalizedHash string) error {
 	rpcTag = strings.TrimSpace(rpcTag)
 	hashLower := strings.ToLower(strings.TrimSpace(finalizedHash))
 	if chainID == 0 || rpcTag == "" || len(rpcTag) > 64 || finalizedHeight < 0 || !hexKey(hashLower, 64) {
 		return errors.New("invalid chain watermark")
 	}
-	_, err := r.db.Exec(ctx, `SELECT chainview.upsert_chain_watermark($1,$2,$3,$4)`,
+	prev, found, err := r.GetChainWatermark(ctx, chainID)
+	if err != nil {
+		return err
+	}
+	if found {
+		if err := ValidateWatermarkTransition(prev, finalizedHeight, hashLower); err != nil {
+			return err
+		}
+	}
+	_, err = r.db.Exec(ctx, `SELECT chainview.upsert_chain_watermark($1,$2,$3,$4)`,
 		int64(chainID), rpcTag, finalizedHeight, hashLower)
 	return err
 }

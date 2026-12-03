@@ -51,8 +51,11 @@ const BTC_PROOF_TEXT = "NU54 account proof v1\n";
 const EIP712_DOMAIN_TYPEHASH = keccak_256(
   utf8Encode("EIP712Domain(string name,string version,uint256 chainId,address verifyingContract)"),
 );
-const TRANSFER_WITH_AUTH_TYPEHASH = keccak_256(
+export const TRANSFER_WITH_AUTH_TYPEHASH = keccak_256(
   utf8Encode("TransferWithAuthorization(address from,address to,uint256 value,uint256 validAfter,uint256 validBefore,bytes32 nonce)"),
+);
+export const RECEIVE_WITH_AUTH_TYPEHASH = keccak_256(
+  utf8Encode("ReceiveWithAuthorization(address from,address to,uint256 value,uint256 validAfter,uint256 validBefore,bytes32 nonce)"),
 );
 
 function secp256k1PublicKey(privKey32: Uint8Array, compressed: boolean): Uint8Array {
@@ -345,9 +348,13 @@ export function decompressSecp256k1PublicKey(compressed33: Uint8Array): Uint8Arr
   return concat(Uint8Array.of(0x04), bigToBytes(x, 32), bigToBytes(y, 32));
 }
 
-/* ---- EIP-3009 Return V2 Preimage (matches nu54_hw_v2_return_v2_preimage byte-for-byte) ---- */
+/* ---- EIP-3009 Return V2 Preimage (matches nu54_hw_v2_return_v2_preimage_for byte-for-byte) ---- */
 
-export function returnV2Preimage(req: ReturnV2Request, fromAddress: string): Uint8Array {
+export function returnV2Preimage(
+  req: ReturnV2Request,
+  fromAddress: string,
+  useReceiveWithAuthorization = false,
+): Uint8Array {
   const fromBytes = hexToBytes(fromAddress);
   const toBytes = hexToBytes(req.toAddress);
   const tokenBytes = hexToBytes(req.tokenContract);
@@ -364,9 +371,10 @@ export function returnV2Preimage(req: ReturnV2Request, fromAddress: string): Uin
       tokenBytes,
     ),
   );
+  const authTypeHash = useReceiveWithAuthorization ? RECEIVE_WITH_AUTH_TYPEHASH : TRANSFER_WITH_AUTH_TYPEHASH;
   const structHash = keccak_256(
     concat(
-      TRANSFER_WITH_AUTH_TYPEHASH,
+      authTypeHash,
       new Uint8Array(12),
       fromBytes,
       new Uint8Array(12),
@@ -378,6 +386,14 @@ export function returnV2Preimage(req: ReturnV2Request, fromAddress: string): Uin
     ),
   );
   return concat(Uint8Array.of(0x19, 0x01), domainSep, structHash);
+}
+
+export function returnV2Digest(
+  req: ReturnV2Request,
+  fromAddress: string,
+  useReceiveWithAuthorization = false,
+): Uint8Array {
+  return keccak_256(returnV2Preimage(req, fromAddress, useReceiveWithAuthorization));
 }
 
 /* ---- EIP-1559 Canonical RLP codec & return validator (matches nu54_evm_tx.c + nu54_hw_v2.c) ---- */

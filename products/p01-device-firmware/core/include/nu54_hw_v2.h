@@ -10,8 +10,19 @@
 #include "nu54_local_approval.h"
 #include "nu54_spend_accounts.h"
 
-/* Computes the EIP-712 0x1901 preimage for 0x87 TransferWithAuthorization (arbitrary chainId,
- * uint256 amount, validAfter/validBefore, dynamic token name & version). */
+/* Returns true when the 0x87 request targets the commissioned StableNet WonReturnVault.
+ * Checked before registered_evm_return so vault ReceiveWithAuthorization takes precedence if equal. */
+bool nu54_hw_v2_return_v2_is_vault(const nu54_hw_v2_return_v2_req *req, const uint8_t authorized_return_vault[20],
+				   bool vault_set);
+
+/* Computes the EIP-712 0x1901 preimage for 0x87 EIP-3009 return authorization (arbitrary chainId,
+ * uint256 amount, validAfter/validBefore, dynamic token name & version).
+ * When is_receive_auth is true (StableNet WonReturnVault destination), hashes ReceiveWithAuthorization;
+ * when false (non-vault registered EOA destination), hashes TransferWithAuthorization. */
+int nu54_hw_v2_return_v2_preimage_for(const nu54_hw_v2_return_v2_req *req, const uint8_t from[20],
+				      bool is_receive_auth, uint8_t out[NU54_LOCAL_PREIMAGE_SIZE]);
+
+/* Computes the EIP-712 0x1901 preimage for 0x87 TransferWithAuthorization (non-vault EOA wrapper). */
 int nu54_hw_v2_return_v2_preimage(const nu54_hw_v2_return_v2_req *req, const uint8_t from[20],
 				  uint8_t out[NU54_LOCAL_PREIMAGE_SIZE]);
 

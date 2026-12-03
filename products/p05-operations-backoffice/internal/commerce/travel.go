@@ -405,3 +405,106 @@ func (h HTTP) travel(w http.ResponseWriter, r *http.Request, principal service.P
 	w.Header().Set("Cache-Control", "no-store")
 	_ = json.NewEncoder(w).Encode(result)
 }
+
+// TravelBookingWindow summarizes the public booking window spanned by available slots.
+type TravelBookingWindow struct {
+	EarliestStartsAt *time.Time `json:"earliestStartsAt,omitempty"`
+	LatestStartsAt   *time.Time `json:"latestStartsAt,omitempty"`
+	SlotCount        int        `json:"slotCount"`
+}
+
+// PublicTravelOptionsReply is the public read-only response for GET /v2/customer/travel/{branch}/options (Contract D).
+type PublicTravelOptionsReply struct {
+	BookingWindow TravelBookingWindow  `json:"booking_window"`
+	Slots         []TravelSlot         `json:"slots"`
+	PickupWindows []TravelPickupWindow `json:"pickupWindows,omitempty"`
+}
+
+// BuildPublicTravelBookingWindow computes the summary booking window across a slice of travel slots.
+func BuildPublicTravelBookingWindow(slots []TravelSlot) TravelBookingWindow {
+	summary := TravelBookingWindow{SlotCount: len(slots)}
+	for _, slot := range slots {
+		ts := slot.Starts.UTC()
+		if summary.EarliestStartsAt == nil || ts.Before(*summary.EarliestStartsAt) {
+			cp := ts
+			summary.EarliestStartsAt = &cp
+		}
+		if summary.LatestStartsAt == nil || ts.After(*summary.LatestStartsAt) {
+			cp := ts
+			summary.LatestStartsAt = &cp
+		}
+	}
+	return summary
+}
+
+// publicTravelOptions serves GET /v2/customer/travel/{branch}/options without customer enrollment or PII (H-03).
+func (h HTTP) publicTravelOptions(w http.ResponseWriter, r *http.Request) {
+	if r.URL.RawQuery != "" {
+		http.NotFound(w, r)
+		return
+	}
+	branch := r.PathValue("branch")
+	if !travelUUID.MatchString(branch) {
+		http.NotFound(w, r)
+		return
+	}
+	if h.Store == nil {
+		travelFailure(w, http.StatusServiceUnavailable, "booking_unavailable")
+		return
+	}
+	rows, err := h.Store.db.Query(r.Context(), `SELECT id::text, starts_at, terms_version, cancellation_terms, asset_ref, deposit, balance, remaining,
+		price_version, no_show_terms, chain_id, cancellation_deadline
+		FROM ledger.public_travel_options($1)`, branch)
+	if err != nil {
+		failTravelStore(w, err)
+		return
+	}
+	slots, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (TravelSlot, error) {
+		var slot TravelSlot
+		err := row.Scan(&slot.ID, &slot.Starts, &slot.Terms, &slot.Cancellation, &slot.Asset, &slot.Deposit, &slot.Balance, &slot.Remaining,
+			&slot.PriceVersion, &slot.NoShow, &slot.ChainID, &slot.Cutoff)
+		slot.Starts = slot.Starts.UTC()
+		slot.Cutoff = slot.Cutoff.UTC()
+		return slot, err
+	})
+	if err != nil {
+		failTravelStore(w, err)
+		return
+	}
+	if slots == nil {
+		slots = []TravelSlot{}
+	}
+
+	var pickupWindows []TravelPickupWindow
+	pRows, pErr := h.Store.db.Query(r.Context(), `SELECT id::text, starts_at, ends_at, timezone
+		FROM ledger.public_travel_pickup_options($1)`, branch)
+	if pErr == nil {
+		collected, cErr := pgx.CollectRows(pRows, func(row pgx.CollectableRow) (TravelPickupWindow, error) {
+			var window TravelPickupWindow
+			err := row.Scan(&window.ID, &window.StartsAt, &window.EndsAt, &window.Timezone)
+			window.StartsAt, window.EndsAt = window.StartsAt.UTC(), window.EndsAt.UTC()
+			return window, err
+		})
+		if cErr == nil && len(collected) > 0 {
+			pickupWindows = collected
+		}
+	} else {
+		var pg *pgconn.PgError
+		if !errors.As(pErr, &pg) || (pg.Code != "42883" && pg.Code != "42501") {
+			failTravelStore(w, pErr)
+			return
+		}
+	}
+
+	if err := h.Store.db.CheckRead(r.Context()); err != nil {
+		failTravelStore(w, err)
+		return
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.Header().Set("Cache-Control", "public, max-age=15")
+	_ = json.NewEncoder(w).Encode(PublicTravelOptionsReply{
+		BookingWindow: BuildPublicTravelBookingWindow(slots),
+		Slots:         slots,
+		PickupWindows: pickupWindows,
+	})
+}

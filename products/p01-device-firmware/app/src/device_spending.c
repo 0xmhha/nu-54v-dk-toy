@@ -226,6 +226,11 @@ void device_spending_withdraw(void)
 	if (key_left || pin_left) ready = false;
 }
 
+bool device_spending_ready(void)
+{
+	return ready;
+}
+
 const uint8_t *device_spending_address(void)
 {
 	return ready && wallet ? address : NULL;

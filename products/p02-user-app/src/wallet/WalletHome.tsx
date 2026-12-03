@@ -41,7 +41,8 @@ import {forgetSend} from './boardSend.ts';
 import {recentStores} from '../merchant/storeDirectory.ts';
 import {DemoWalletHome} from './DemoWalletHome.tsx';
 import type {OpenOrder} from '../merchant/orderRecords.ts';
-import {BoardLife, boardLifeTitles, SetupStatus, type BoardLifeScreen} from './BoardLife.tsx';
+import {BoardLife, boardLifeTitles, SetupStatus, type BoardLifeScreen, type ExternalForwardSigner, type RentalWipeContext} from './BoardLife.tsx';
+import {DEVICE_MODE} from './hwV2Wire.ts';
 import {BoardCard, BoardPage, FirstSteps, HomeTasks} from './HomeParts.tsx';
 import {NetworksScreen} from './NetworksScreen.tsx';
 import {storeMoney} from './tokens.ts';
@@ -79,7 +80,7 @@ function savedEnrollment(store: WalletStorage): Enrollment | undefined {
 
 export function WalletHome({rental, orders, permission, honorExistingRental, onPracticeChange, commissioningPins, dismissCommissioningPins,
   initialExplore, onExploreRestored, exploreSite, onExploreSiteChange, openExploreTravel, openExploreMarket, services = [],
-  tabbed = false, requestScreen, onScreenChange, openOrders = [], openOrder}: {
+  tabbed = false, requestScreen, onScreenChange, openOrders = [], openOrder, rentalContext, externalForwardSigner}: {
   rental: () => void; orders:()=>void; permission: () => Promise<boolean>; honorExistingRental: boolean;
   onPracticeChange?: (active: boolean) => void; commissioningPins?: CommissioningPins; dismissCommissioningPins?: () => void;
   initialExplore?:boolean; onExploreRestored?:()=>void; exploreSite?:string; onExploreSiteChange?:(site:string)=>void;
@@ -94,6 +95,10 @@ export function WalletHome({rental, orders, permission, honorExistingRental, onP
   openOrders?: OpenOrder[]; openOrder?: (sale: string) => void;
   /** Reports the wallet's current screen so the shell can mark the active tab and hide tabs in secure flows. */
   onScreenChange?: (screen:string)=>void;
+  /** Active rental assignment context & optional operator wipe authorization threaded into BoardLife. */
+  rentalContext?: RentalWipeContext;
+  /** External Sepolia wallet signer (WalletConnect eth_signTypedData_v4) threaded into BoardLife ChargeSwap. */
+  externalForwardSigner?: ExternalForwardSigner;
 }) {
   const exploreOnLoad=useRef(initialExplore);
   const exploreBack=useRef<'allowance'|'walletconnect'|'evm-registry'|undefined>(undefined);
@@ -1843,6 +1848,16 @@ export function WalletHome({rental, orders, permission, honorExistingRental, onP
   const homeTabs = screen === 'owner' && isPersonal && !!stored?.verified && !boardWait;
   const pageTitle = t(screen === 'home' || (tabbed && !stored) ? '홈' : screen === 'wallet' ? '지갑' : screen === 'networks' ? '네트워크' : screen === 'legal' ? '법적 고지' : screen === 'board' ? '내 보드' : screen in boardLifeTitles ? boardLifeTitles[screen as BoardLifeScreen] : screen === 'profiles' && tabbed ? '내 하드월렛을 연결해 주세요' : isOwner ? '개인 지갑' : screen === 'practice' ? '결제 연습' : settingsScreen ? (language === 'ko' ? ({'settings-access':'알림과 접근성','settings-diagnostics':'도움말·진단','settings-device':'기기·업데이트','credentials':'인증수단','travel-privacy':'개인정보와 여행 동의'} as Record<string,string>)[screen] ?? '설정'
         : ({'settings-access':'Accessibility','settings-diagnostics':'Help and diagnostics','settings-device':'Device and updates','credentials':'Sign-in methods','travel-privacy':'Privacy and travel consent'} as Record<string,string>)[screen] ?? 'Settings') : screen === 'install' ? '새 보드 설치' : screen === 'evm-registry' ? '네트워크 및 자산 설정' : screen === 'read-profiles' ? '6개 체인 · 읽기 전용' : screen === 'receive-chain' ? '다른 체인 받기' : screen === 'send-chain' ? '다른 체인 보내기' : screen === 'receive-evm' ? 'EVM 수신' : screen === 'transfer' ? '개인 전송' : screen === 'settings-device' || screen === 'policy-device' ? '기기·업데이트' : screen === 'policy-picker' ? '한도와 잠금' : screen === 'lock-picker' ? '기기 잠금 규칙 확인' : screen === 'firmware' ? '펌웨어 적용 증거 확인' : screen === 'dapp' ? 'DApp 둘러보기' : screen === 'walletconnect' ? '외부 DApp 연결' : screen === 'allowance' ? '온체인 토큰 권한' : screen === 'receipts' ? '지급 기록 관리' : screen === 'recovery-options' ? (language==='ko'?'어떤 기기를 교체하나요?':'Which device are you replacing?') : screen.startsWith('recovery-cloud') ? (language==='ko'?'클라우드 휴대전화 복구':'Cloud phone recovery') : screen === 'replace-phone' ? '분실한 휴대전화 교체' : screen === 'recovery' ? '지갑 복구' : screen === 'backup' ? '독립 백업' : '지갑 시작하기');
+  const activeRentalContext: RentalWipeContext | undefined =
+    rentalContext ??
+    (spending?.deviceMode === DEVICE_MODE.RENTAL || stored?.mode === 'legacy'
+      ? {
+          branchId: advice?.registered?.branch ?? '',
+          deviceId: profile?.device ?? stored?.verified?.boardFingerprint ?? '',
+          assignmentId: '',
+          generation: stored?.verified?.generation ?? 0,
+        }
+      : undefined);
   const content=(
     <ScrollView ref={scroll} contentContainerStyle={styles.content} keyboardShouldPersistTaps="handled"
       automaticallyAdjustKeyboardInsets={keyboardForm} keyboardDismissMode={keyboardForm ? 'on-drag' : 'none'}>
@@ -1928,7 +1943,7 @@ export function WalletHome({rental, orders, permission, honorExistingRental, onP
           const next = await commit(change);
           if (!next.verified) { setStatus(undefined); setSeenBoard(undefined); setSpending(undefined); setVerifiedIdleLock(undefined); setPolicyHandle(''); }
         }} seenBoard={seenBoard} seen={(account, generation, limits) => { setSeenBoard({account, generation, at: Date.now()}); if (limits) setSpending(limits); }}
-        statusRead={setSpending} />}
+        statusRead={setSpending} rentalContext={activeRentalContext} externalForwardSigner={externalForwardSigner} />}
       {stored && screen === 'profiles' && <>
         {tabbed && <FirstSteps t={t} connect={connectInstalledBoard} disabled={!native} />}
         {/* Event visitors try a payment on the operator's rental board without creating their own wallet. */}

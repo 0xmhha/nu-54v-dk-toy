@@ -374,13 +374,18 @@ func TestRentalRedeemWipeEndToEndAndSecurityGuards(t *testing.T) {
 
 	mux := http.NewServeMux()
 	orch.Register(mux, func(*http.Request) (service.Principal, bool) {
-		return service.Principal{Tenant: "44444444-4444-4444-8444-444444444444", Subject: "55555555-5555-4555-8555-555555555555", Role: "operator"}, true
+		return service.Principal{
+			Tenant:  "44444444-4444-4444-8444-444444444444",
+			Subject: "55555555-5555-4555-8555-555555555555",
+			Role:    "operator",
+			Grants:  []service.Grant{{Domain: branch}},
+		}, true
 	}, origin)
 
-	// Sign board 0x87 EIP-3009 transferWithAuthorization for 14,000.00 KRW (1,400,000 in 0.01 won) -> 10 USDC.
+	// Sign board 0x87 EIP-3009 receiveWithAuthorization for 14,000.00 KRW (1,400,000 in 0.01 won) -> 10 USDC (Contract A / H-01).
 	nonce := crypto.Keccak256Hash([]byte("rental-return-nonce-1"))
 	validBefore := uint64(now.Add(15 * time.Minute).Unix())
-	authDigest, err := charge.TransferWithAuthorizationDigest(
+	authDigest, err := charge.ReceiveWithAuthorizationDigest(
 		sim.WonTokenName, "1",
 		big.NewInt(int64(deploy.WonChainID)),
 		deploy.WonAssetAddr,
@@ -688,15 +693,17 @@ func TestPostgresRentalRedeemStoreMigration131(t *testing.T) {
 		TxHash8283:         tx8283,
 		TxHash11155111:     tx11155111,
 		OpenOrders:         0,
+		WipeNonce:          "0x" + hex.EncodeToString(wipeNonce[:]),
 		WipeAttestationHex: wipeHex,
 		WipeProofDigest:    "0x" + hex.EncodeToString(parsed.Digest[:]),
 		State:              "redeemed_11155111",
 	})
-	if err != nil || saved.State != "redeemed_11155111" || !saved.WipeVerified {
+	if err != nil || saved.State != "redeemed_11155111" || !saved.WipeVerified ||
+		saved.WipeNonce != "0x"+hex.EncodeToString(wipeNonce[:]) {
 		t.Fatalf("PostgresRentalRedeemStore.Upsert failed: %+v (%v)", saved, err)
 	}
 	// Retry with a different assignmentId for the same (branch, device, generation=2) must succeed cleanly
-	// and preserve tx_hash_8283 & tx_hash_11155111 via COALESCE.
+	// and preserve tx_hash_8283, tx_hash_11155111, and wipe_nonce via COALESCE.
 	retried, err := pgStore.Upsert(ctx, RentalRedeemRecord{
 		AssignmentID: retryAssignment,
 		BranchID:     branch,
@@ -705,14 +712,32 @@ func TestPostgresRentalRedeemStoreMigration131(t *testing.T) {
 		State:        "closed",
 	})
 	if err != nil || retried.AssignmentID != assignment || retried.State != "closed" ||
-		retried.WipeProofDigest != saved.WipeProofDigest ||
+		retried.WipeProofDigest != saved.WipeProofDigest || retried.WipeNonce != saved.WipeNonce ||
 		retried.TxHash8283 != tx8283 || retried.TxHash11155111 != tx11155111 {
 		t.Fatalf("PostgresRentalRedeemStore retry with new assignmentId failed: %+v (%v)", retried, err)
 	}
 	got, err := pgStore.Get(ctx, branch, "hw-dev-01", 2)
 	if err != nil || got.AssignmentID != assignment || got.WipeProofDigest != saved.WipeProofDigest ||
-		got.TxHash8283 != tx8283 || got.TxHash11155111 != tx11155111 || got.OpenOrders != 0 {
+		got.WipeNonce != saved.WipeNonce || got.TxHash8283 != tx8283 || got.TxHash11155111 != tx11155111 || got.OpenOrders != 0 {
 		t.Fatalf("PostgresRentalRedeemStore.Get failed: %+v (%v)", got, err)
+	}
+	// Migration 133 state-regression lock MUST reject overwriting a closed row directly in Postgres!
+	freshPG := &PostgresRentalRedeemStore{DB: pool}
+	if _, err := freshPG.Upsert(ctx, RentalRedeemRecord{
+		AssignmentID: assignment,
+		BranchID:     branch,
+		DeviceID:     "hw-dev-01",
+		Generation:   2,
+		State:        "pending_sweep",
+	}); !errors.Is(err, ErrWipeAttestationReplay) {
+		t.Fatalf("expected state-regression lock ErrWipeAttestationReplay on closed PG row, got %v", err)
+	}
+	// Fresh PostgresRentalRedeemStore (zero in-memory cache) MUST detect consumed wipe_nonce via O(1) SQL RPC!
+	if consumed, err := freshPG.HasConsumedWipe(ctx, "0x"+hex.EncodeToString(wipeNonce[:]), ""); err != nil || !consumed {
+		t.Fatalf("fresh PG store HasConsumedWipe(wipeNonce) expected true, got consumed=%v err=%v", consumed, err)
+	}
+	if conflict, err := freshPG.HasAssignmentConflict(ctx, assignment, branch, "hw-dev-01", 2); err != nil || !conflict {
+		t.Fatalf("fresh PG store HasAssignmentConflict expected true, got conflict=%v err=%v", conflict, err)
 	}
 	// Fresh orchestrator over the same Postgres store MUST reject replay of the finalized settlement (409).
 	pgOrch := &RentalRedeemOrchestrator{
@@ -806,7 +831,12 @@ func TestRentalRedeemWipeAntiReplayHTTP(t *testing.T) {
 	}
 	mux := http.NewServeMux()
 	orch.Register(mux, func(*http.Request) (service.Principal, bool) {
-		return service.Principal{Tenant: "44444444-4444-4444-8444-444444444444", Subject: "55555555-5555-4555-8555-555555555555", Role: "operator"}, true
+		return service.Principal{
+			Tenant:  "44444444-4444-4444-8444-444444444444",
+			Subject: "55555555-5555-4555-8555-555555555555",
+			Role:    "operator",
+			Grants:  []service.Grant{{Domain: branch}},
+		}, true
 	}, origin)
 
 	postTo := func(dev string, body RentalRedeemWipeRequest) *httptest.ResponseRecorder {
@@ -1326,7 +1356,12 @@ func TestRentalRedeemAuthoritativeBalanceCheck(t *testing.T) {
 		}
 		mux := http.NewServeMux()
 		orch.Register(mux, func(*http.Request) (service.Principal, bool) {
-			return service.Principal{Tenant: "44444444-4444-4444-8444-444444444444", Subject: "55555555-5555-4555-8555-555555555555", Role: "operator"}, true
+			return service.Principal{
+				Tenant:  "44444444-4444-4444-8444-444444444444",
+				Subject: "55555555-5555-4555-8555-555555555555",
+				Role:    "operator",
+				Grants:  []service.Grant{{Domain: branch}},
+			}, true
 		}, origin)
 		return orch, swapper, store, mux
 	}
@@ -1467,5 +1502,260 @@ func TestRentalRedeemAuthoritativeBalanceCheck(t *testing.T) {
 		if recOK.Code != http.StatusOK || swapper.called != 1 {
 			t.Fatalf("matching residual expected 200 and swapper=1, got %d called=%d: %s", recOK.Code, swapper.called, recOK.Body.String())
 		}
+	}
+}
+
+func TestWipeAuthorizationIssuancePreconditionsAndSignatureVerification(t *testing.T) {
+	now := time.Date(2026, 12, 4, 0, 15, 0, 0, time.UTC)
+	clock := func() time.Time { return now }
+	opPub, opPriv, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	devPub, devPriv, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	branch := "11111111-1111-4111-8111-111111111111"
+	device := "rental-hw-c03"
+	assignment := "33333333-3333-4333-8333-333333333355"
+	boardAddr := "0x1111111111111111111111111111111111111111"
+	origin := "https://ops.nu54.test"
+
+	var hwUID [16]byte
+	copy(hwUID[:], []byte("NU54-HW-UID-0001"))
+	hwUIDHex := "0x" + hex.EncodeToString(hwUID[:])
+
+	openOrders := &stubOpenOrders{count: 1}
+	balances := &stubBalanceReader{bal: big.NewInt(500_000)}
+	store := NewMemoryRentalRedeemStore(clock)
+	orch := &RentalRedeemOrchestrator{
+		OpenOrders:      openOrders,
+		Balances:        balances,
+		DeviceKeys:      func(_, _ string) ed25519.PublicKey { return devPub },
+		OperatorWipeKey: opPriv,
+		BoardLookup: func(_ context.Context, _, _ string, _ int64) (common.Address, error) {
+			return common.HexToAddress(boardAddr), nil
+		},
+		Store: store,
+		Now:   clock,
+	}
+	mux := http.NewServeMux()
+	orch.Register(mux, func(*http.Request) (service.Principal, bool) {
+		return service.Principal{
+			Tenant:  "44444444-4444-4444-8444-444444444444",
+			Subject: "55555555-5555-4555-8555-555555555555",
+			Role:    "operator",
+			Grants:  []service.Grant{{Domain: branch}},
+		}, true
+	}, origin)
+
+	postWipeAuth := func(body RentalWipeAuthRequest) *httptest.ResponseRecorder {
+		raw, _ := json.Marshal(body)
+		req := httptest.NewRequest(http.MethodPost, "/v2/operations/rental/"+branch+"/"+device+"/wipe-authorization", bytes.NewReader(raw))
+		req.Header.Set("Origin", origin)
+		req.Header.Set("Content-Type", "application/json")
+		rec := httptest.NewRecorder()
+		mux.ServeHTTP(rec, req)
+		return rec
+	}
+
+	reqBody := RentalWipeAuthRequest{
+		AssignmentID: assignment,
+		Generation:   1,
+		HwUIDHex:     hwUIDHex,
+	}
+
+	// 1. Open orders > 0 -> 409 OPEN_ORDERS_REMAINING.
+	if rec := postWipeAuth(reqBody); rec.Code != http.StatusConflict || !strings.Contains(rec.Body.String(), "OPEN_ORDERS_REMAINING") {
+		t.Fatalf("openOrders=1 expected 409 OPEN_ORDERS_REMAINING, got %d: %s", rec.Code, rec.Body.String())
+	}
+
+	// 2. Open orders == 0 but residual KRWC > 0 (and not yet settled) -> 409 RESIDUAL_BALANCE_REMAINING.
+	openOrders.count = 0
+	if rec := postWipeAuth(reqBody); rec.Code != http.StatusConflict || !strings.Contains(rec.Body.String(), "RESIDUAL_BALANCE_REMAINING") {
+		t.Fatalf("residual>0 expected 409 RESIDUAL_BALANCE_REMAINING, got %d: %s", rec.Code, rec.Body.String())
+	}
+
+	// 3. Residual == 0 -> 200 OK with valid Ed25519 signature over Contract C 76-byte SHA-256 digest!
+	balances.bal = big.NewInt(0)
+	recOK := postWipeAuth(reqBody)
+	if recOK.Code != http.StatusOK {
+		t.Fatalf("valid wipe-authorization expected 200, got %d: %s", recOK.Code, recOK.Body.String())
+	}
+	var resp RentalWipeAuthResponse
+	if err := json.Unmarshal(recOK.Body.Bytes(), &resp); err != nil {
+		t.Fatal(err)
+	}
+	if resp.Status != "ok" || resp.BranchID != branch || resp.DeviceID != device ||
+		resp.AssignmentID != assignment || resp.Generation != 1 || resp.HwUIDHex != hwUIDHex {
+		t.Fatalf("unexpected wipe-authorization response: %+v", resp)
+	}
+	nonceBytes, err := parseWipeNonce(resp.WipeNonce)
+	if err != nil {
+		t.Fatalf("invalid issued wipeNonce: %v", err)
+	}
+	var nonce32 [32]byte
+	copy(nonce32[:], nonceBytes)
+	sigBytes, err := hex.DecodeString(strings.TrimPrefix(resp.OperatorWipeSigHex, "0x"))
+	if err != nil || len(sigBytes) != ed25519.SignatureSize {
+		t.Fatalf("invalid operatorWipeSigHex: len=%d err=%v", len(sigBytes), err)
+	}
+	expectedDigest, err := RentalWipeAuthDigest(hwUID, 1, nonce32)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !ed25519.Verify(opPub, expectedDigest[:], sigBytes) {
+		t.Fatal("operatorWipeSigHex failed Ed25519 verification against Contract C SHA-256(76B) digest")
+	}
+
+	// 4. Reusing issued wipeNonce for a DIFFERENT device MUST be rejected; valid target succeeds and closes; subsequent wipe-authorization fails 409!
+	attest := makeWipeAttestationV2(t, devPriv, nonceBytes, 1, 0x00, 0x01)
+	rawAttest, _ := hex.DecodeString(strings.TrimPrefix(attest, "0x"))
+	copy(rawAttest[4:20], hwUID[:])
+	preimage, _ := ModeAttestationPreimageV2(rawAttest[:64], nonceBytes)
+	copy(rawAttest[64:], ed25519.Sign(devPriv, preimage[:]))
+	boundAttest := "0x" + hex.EncodeToString(rawAttest)
+
+	if _, err := orch.Execute(context.Background(), branch, "other-device", RentalRedeemWipeRequest{
+		AssignmentID:       assignment,
+		Generation:         1,
+		BoardAddr:          boardAddr,
+		ResidualWonAmount:  "0",
+		WipeNonce:          resp.WipeNonce,
+		WipeAttestationHex: boundAttest,
+	}); !errors.Is(err, ErrInvalidWipeAttestation) {
+		t.Fatalf("cross-device reuse of issued wipeNonce expected ErrInvalidWipeAttestation, got %v", err)
+	}
+
+	saved, err := orch.Execute(context.Background(), branch, device, RentalRedeemWipeRequest{
+		AssignmentID:       assignment,
+		Generation:         1,
+		BoardAddr:          boardAddr,
+		ResidualWonAmount:  "0",
+		WipeNonce:          resp.WipeNonce,
+		WipeAttestationHex: boundAttest,
+	})
+	if err != nil || saved.State != "closed" || !saved.WipeVerified {
+		t.Fatalf("Execute with issued wipeNonce failed: %+v (%v)", saved, err)
+	}
+
+	if recClosed := postWipeAuth(reqBody); recClosed.Code != http.StatusConflict || !strings.Contains(recClosed.Body.String(), "WIPE_ATTESTATION_REPLAY") {
+		t.Fatalf("closed settlement wipe-authorization expected 409 WIPE_ATTESTATION_REPLAY, got %d: %s", recClosed.Code, recClosed.Body.String())
+	}
+}
+
+func TestRentalRedeemBranchScopedRBAC(t *testing.T) {
+	now := time.Date(2026, 12, 4, 0, 20, 0, 0, time.UTC)
+	clock := func() time.Time { return now }
+	_, opPriv, _ := ed25519.GenerateKey(rand.Reader)
+	devPub, _, _ := ed25519.GenerateKey(rand.Reader)
+
+	branchA := "11111111-1111-4111-8111-111111111111"
+	branchB := "22222222-2222-4222-8222-222222222222"
+	origin := "https://ops.nu54.test"
+
+	store := NewMemoryRentalRedeemStore(clock)
+	_, _ = store.Upsert(context.Background(), RentalRedeemRecord{
+		AssignmentID: "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaa1",
+		BranchID:     branchA,
+		DeviceID:     "dev-a",
+		Generation:   1,
+		BoardAddr:    "0x1111111111111111111111111111111111111111",
+		State:        "pending_sweep",
+	})
+	_, _ = store.Upsert(context.Background(), RentalRedeemRecord{
+		AssignmentID: "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbb1",
+		BranchID:     branchB,
+		DeviceID:     "dev-b",
+		Generation:   1,
+		BoardAddr:    "0x2222222222222222222222222222222222222222",
+		State:        "pending_sweep",
+	})
+
+	orch := &RentalRedeemOrchestrator{
+		OpenOrders:      &stubOpenOrders{count: 0},
+		Balances:        stubBalanceReader{bal: big.NewInt(0)},
+		DeviceKeys:      func(_, _ string) ed25519.PublicKey { return devPub },
+		OperatorWipeKey: opPriv,
+		Store:           store,
+		Now:             clock,
+	}
+
+	var currentGrants []service.Grant
+	mux := http.NewServeMux()
+	orch.Register(mux, func(*http.Request) (service.Principal, bool) {
+		return service.Principal{
+			Tenant:  "44444444-4444-4444-8444-444444444444",
+			Subject: "55555555-5555-4555-8555-555555555555",
+			Role:    "operator",
+			Grants:  currentGrants,
+		}, true
+	}, origin)
+
+	// 1. Operator with zero branch grants fails closed (404) on all endpoints.
+	currentGrants = nil
+	for _, path := range []string{
+		"/v2/operations/rental/" + branchA + "/dev-a/redeem-wipe",
+		"/v2/operations/rental/redeem-wipes",
+		"/v2/operations/rental/redeem-wipes?branchId=" + branchA,
+	} {
+		rec := httptest.NewRecorder()
+		mux.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, path, nil))
+		if rec.Code != http.StatusNotFound {
+			t.Fatalf("zero-grant GET %s expected 404, got %d", path, rec.Code)
+		}
+	}
+
+	// 2. Operator granted ONLY branchA can read branchA, CANNOT read branchB, and unfiltered list returns ONLY branchA!
+	currentGrants = []service.Grant{{Domain: branchA}}
+
+	recA := httptest.NewRecorder()
+	mux.ServeHTTP(recA, httptest.NewRequest(http.MethodGet, "/v2/operations/rental/"+branchA+"/dev-a/redeem-wipe", nil))
+	if recA.Code != http.StatusOK {
+		t.Fatalf("branchA GET expected 200, got %d", recA.Code)
+	}
+
+	recB := httptest.NewRecorder()
+	mux.ServeHTTP(recB, httptest.NewRequest(http.MethodGet, "/v2/operations/rental/"+branchB+"/dev-b/redeem-wipe", nil))
+	if recB.Code != http.StatusNotFound {
+		t.Fatalf("cross-branch GET branchB expected 404, got %d", recB.Code)
+	}
+
+	recListB := httptest.NewRecorder()
+	mux.ServeHTTP(recListB, httptest.NewRequest(http.MethodGet, "/v2/operations/rental/redeem-wipes?branchId="+branchB, nil))
+	if recListB.Code != http.StatusNotFound {
+		t.Fatalf("cross-branch list ?branchId=branchB expected 404, got %d", recListB.Code)
+	}
+
+	recListAll := httptest.NewRecorder()
+	mux.ServeHTTP(recListAll, httptest.NewRequest(http.MethodGet, "/v2/operations/rental/redeem-wipes", nil))
+	if recListAll.Code != http.StatusOK {
+		t.Fatalf("branchA list all expected 200, got %d", recListAll.Code)
+	}
+	var listed struct {
+		Settlements []RentalRedeemRecord `json:"settlements"`
+	}
+	if err := json.Unmarshal(recListAll.Body.Bytes(), &listed); err != nil {
+		t.Fatal(err)
+	}
+	if len(listed.Settlements) != 1 || listed.Settlements[0].BranchID != branchA {
+		t.Fatalf("expected strictly branchA records in filtered list, got %+v", listed.Settlements)
+	}
+
+	// 3. Cross-branch POST wipe-authorization to branchB MUST be rejected (404).
+	waBody, _ := json.Marshal(RentalWipeAuthRequest{
+		AssignmentID: "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbb1",
+		Generation:   1,
+		HwUIDHex:     "0x0102030405060708090a0b0c0d0e0f10",
+	})
+	waReq := httptest.NewRequest(http.MethodPost, "/v2/operations/rental/"+branchB+"/dev-b/wipe-authorization", bytes.NewReader(waBody))
+	waReq.Header.Set("Origin", origin)
+	waReq.Header.Set("Content-Type", "application/json")
+	waRec := httptest.NewRecorder()
+	mux.ServeHTTP(waRec, waReq)
+	if waRec.Code != http.StatusNotFound {
+		t.Fatalf("cross-branch POST wipe-authorization expected 404, got %d", waRec.Code)
 	}
 }
