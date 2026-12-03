@@ -29,10 +29,13 @@
  *      the same single HTTPS origin without failing build-tools path validation.
  */
 
+import crypto from "node:crypto";
 import http from "node:http";
 import https from "node:https";
 import net from "node:net";
+import path from "node:path";
 import tls from "node:tls";
+import { pathToFileURL } from "node:url";
 import { parseArgs } from "node:util";
 
 const DEFAULT_HOST = "127.0.0.1";
@@ -40,6 +43,9 @@ const DEFAULT_PORT = 8080;
 const PROBE_TIMEOUT_MS = 1500;
 const PROXY_TIMEOUT_MS = 20000;
 const SHUTDOWN_GRACE_MS = 3000;
+const MAX_NORMALIZED_JSON_BYTES = 2 * 1024 * 1024;
+const UUID_V4_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
+const KST_OFFSET_MS = 9 * 60 * 60 * 1000;
 
 const LOOPBACK_HOSTS = new Set(["127.0.0.1", "::1", "localhost"]);
 const HOP_BY_HOP_HEADERS = new Set([
@@ -72,8 +78,8 @@ function printUsage() {
       "  -h, --help               Show this help",
       "",
       "Environment overrides: DEMO_GATEWAY_HOST, DEMO_GATEWAY_PORT, DEMO_OPS_URL,",
-      "DEMO_EXPLORER_URL, DEMO_TRAVEL_URL, DEMO_PLACES_URL, DEMO_MARKET_URL,",
-      "DEMO_SIM_URL, DEMO_INDEXER_V1_URL, DEMO_GATEWAY_ALLOW_NON_LOOPBACK=1",
+      "DEMO_EXPLORER_URL, DEMO_TRAVEL_URL, PLACESD_URL, DEMO_PLACES_URL,",
+      "DEMO_MARKET_URL, DEMO_SIM_URL, DEMO_INDEXER_V1_URL, DEMO_GATEWAY_ALLOW_NON_LOOPBACK=1",
       "",
     ].join("\n"),
   );
@@ -100,8 +106,9 @@ function isLoopbackHost(host) {
   return LOOPBACK_HOSTS.has(normalized) || normalized.startsWith("127.");
 }
 
-function buildConfig() {
+export function buildConfig(argv = process.argv.slice(2)) {
   const parsed = parseArgs({
+    args: argv,
     options: {
       host: { type: "string" },
       port: { type: "string" },
@@ -144,7 +151,11 @@ function buildConfig() {
     ["ops", parsed.values.ops ?? process.env.DEMO_OPS_URL ?? "http://127.0.0.1:8090", true],
     ["explorer", parsed.values.explorer ?? process.env.DEMO_EXPLORER_URL ?? "http://127.0.0.1:8081", true],
     ["travel", parsed.values.travel ?? process.env.DEMO_TRAVEL_URL ?? "http://127.0.0.1:8091", true],
-    ["places", parsed.values.places ?? process.env.DEMO_PLACES_URL ?? "http://127.0.0.1:8098", true],
+    [
+      "places",
+      parsed.values.places ?? process.env.PLACESD_URL ?? process.env.DEMO_PLACES_URL ?? "http://127.0.0.1:8098",
+      true,
+    ],
     ["market", parsed.values.market ?? process.env.DEMO_MARKET_URL ?? "http://127.0.0.1:8284", true],
     ["sim", parsed.values.sim ?? process.env.DEMO_SIM_URL ?? "http://127.0.0.1:8092", true],
     ["indexerV1", parsed.values["v1-indexer"] ?? process.env.DEMO_INDEXER_V1_URL ?? "", false],
@@ -183,7 +194,7 @@ function splitUrlPathAndSearch(rawUrl) {
  * Supports BOTH explicit path prefixes (/ops-api/*, /explorer/*, etc.) AND
  * disjoint root-path API routes so path-less mobile origins can share one host.
  */
-function resolveRoute(rawUrl, targets) {
+export function resolveRoute(rawUrl, targets) {
   const { pathname, search } = splitUrlPathAndSearch(rawUrl || "/");
 
   const prefixMap = [
@@ -237,7 +248,9 @@ function resolveRoute(rawUrl, targets) {
 
   if (
     pathname === "/v1/places" ||
+    pathname.startsWith("/v1/places/") ||
     pathname === "/v1/regions" ||
+    pathname.startsWith("/v1/regions/") ||
     pathname === "/v1/region-options" ||
     pathname === "/v1/map" ||
     pathname.startsWith("/v1/map/") ||
@@ -301,6 +314,240 @@ function resolveRoute(rawUrl, targets) {
   }
 
   return null;
+}
+
+/**
+ * Matches GET /v2/customer/stores and GET /v2/customer/stores/:branch (excluding /menu/* subpaths).
+ */
+export function isCustomerStoresPath(rawPath) {
+  const { pathname } = splitUrlPathAndSearch(rawPath || "/");
+  if (pathname === "/v2/customer/stores") return true;
+  if (!pathname.startsWith("/v2/customer/stores/")) return false;
+  const remainder = pathname.slice("/v2/customer/stores/".length);
+  return remainder.length > 0 && !remainder.includes("/");
+}
+
+/**
+ * Matches GET /v2/customer/stores/:branch/menu/:page.
+ */
+export function isCustomerMenuPath(rawPath) {
+  const { pathname } = splitUrlPathAndSearch(rawPath || "/");
+  return /^\/v2\/customer\/stores\/[^/]+\/menu\/[^/]+$/.test(pathname);
+}
+
+/**
+ * Returns a valid lowercase UUIDv4 string: preserves valid UUIDv4 inputs and derives a
+ * deterministic UUIDv4 via SHA-256 for non-UUID dev branch identifiers.
+ */
+export function deterministicUuidV4(seed) {
+  const raw = typeof seed === "string" ? seed.trim() : "";
+  if (UUID_V4_RE.test(raw)) {
+    return raw.toLowerCase();
+  }
+  const digest = crypto.createHash("sha256").update(`nu54-dev-branch:${raw}`).digest();
+  digest[6] = (digest[6] & 0x0f) | 0x40;
+  digest[8] = (digest[8] & 0x3f) | 0x80;
+  const hex = digest.subarray(0, 16).toString("hex");
+  return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20, 32)}`;
+}
+
+/**
+ * Computes a validated StoreStatus object in Asia/Seoul (KST, UTC+9) matching
+ * products/p02-user-app/src/merchant/storeDirectory.ts invariants.
+ */
+export function deriveKstStoreStatus(rawMode, now = new Date()) {
+  const kst = new Date(now.getTime() + KST_OFFSET_MS);
+  // JS getUTCDay(): 0=Sun..6=Sat -> storeDirectory weekday: 0=Mon..6=Sun
+  const weekday = (kst.getUTCDay() + 6) % 7;
+  const time = `${String(kst.getUTCHours()).padStart(2, "0")}:${String(kst.getUTCMinutes()).padStart(2, "0")}`;
+  const mode = typeof rawMode === "string" ? rawMode.trim().toLowerCase() : "open";
+
+  if (mode === "busy") {
+    return { mode: "busy", orderable: true, weekday, time };
+  }
+  if (mode === "paused") {
+    return { mode: "paused", orderable: false, reason: "paused", weekday, time };
+  }
+  if (mode === "closed") {
+    return { mode: "closed", orderable: false, reason: "outside_hours", weekday, time };
+  }
+  return { mode: "open", orderable: true, weekday, time };
+}
+
+/**
+ * Normalizes a single store entry ONLY when opsd --dev fields are incomplete (missing
+ * branchRef or status). Full production entries containing both branchRef and status
+ * are returned untouched.
+ */
+export function normalizeCustomerStoreEntry(entry, now = new Date()) {
+  if (!entry || typeof entry !== "object" || Array.isArray(entry)) {
+    return { entry, modified: false };
+  }
+  const hasBranchRef = typeof entry.branchRef === "string" && UUID_V4_RE.test(entry.branchRef);
+  const hasStatus = Boolean(entry.status && typeof entry.status === "object" && !Array.isArray(entry.status));
+  if (hasBranchRef && hasStatus) {
+    return { entry, modified: false };
+  }
+  if (!("branch" in entry) && !hasBranchRef) {
+    return { entry, modified: false };
+  }
+
+  const branchRef = hasBranchRef
+    ? entry.branchRef.toLowerCase()
+    : deterministicUuidV4(typeof entry.branch === "string" ? entry.branch : String(entry.name ?? ""));
+  const status = hasStatus ? entry.status : deriveKstStoreStatus(entry.mode, now);
+
+  return {
+    modified: true,
+    entry: {
+      ...entry,
+      branchRef,
+      status,
+    },
+  };
+}
+
+/**
+ * Normalizes opsd --dev /v2/customer/stores and /v2/customer/stores/:branch JSON payloads.
+ * Leaves full production responses and non-store payloads completely untouched.
+ */
+export function normalizeCustomerStoresPayload(rawBody, isSingleStore, now = new Date()) {
+  let parsed;
+  try {
+    parsed = JSON.parse(rawBody.toString("utf8"));
+  } catch {
+    return { body: rawBody, modified: false };
+  }
+  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+    return { body: rawBody, modified: false };
+  }
+
+  if (isSingleStore) {
+    const res = normalizeCustomerStoreEntry(parsed, now);
+    if (!res.modified) {
+      return { body: rawBody, modified: false };
+    }
+    return { body: Buffer.from(JSON.stringify(res.entry), "utf8"), modified: true };
+  }
+
+  if (!Array.isArray(parsed.stores)) {
+    return { body: rawBody, modified: false };
+  }
+
+  let anyModified = false;
+  const nextStores = parsed.stores.map((item) => {
+    const res = normalizeCustomerStoreEntry(item, now);
+    if (res.modified) anyModified = true;
+    return res.entry;
+  });
+  if (!anyModified) {
+    return { body: rawBody, modified: false };
+  }
+  return {
+    body: Buffer.from(JSON.stringify({ ...parsed, stores: nextStores }), "utf8"),
+    modified: true,
+  };
+}
+
+/**
+ * Normalizes opsd --dev /v2/customer/stores/:branch/menu/:page JSON payloads so
+ * @nu54/protocol assertCommerceCatalogPage, readOrderState, and readShopIdentity succeed.
+ * Leaves full production responses completely untouched.
+ */
+export function normalizeCustomerMenuPayload(rawBody, now = new Date()) {
+  let parsed;
+  try {
+    parsed = JSON.parse(rawBody.toString("utf8"));
+  } catch {
+    return { body: rawBody, modified: false };
+  }
+  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed) || !Array.isArray(parsed.catalog)) {
+    return { body: rawBody, modified: false };
+  }
+
+  let modified = false;
+  const defaultExpiresAt = new Date(now.getTime() + 24 * 60 * 60 * 1000).toISOString();
+
+  const nextCatalog = parsed.catalog.map((row) => {
+    if (!row || typeof row !== "object" || Array.isArray(row)) return row;
+    let rowModified = false;
+    const nextRow = { ...row };
+
+    if (typeof nextRow.expiresAt !== "string" || !Number.isFinite(Date.parse(nextRow.expiresAt))) {
+      nextRow.expiresAt = defaultExpiresAt;
+      rowModified = true;
+    }
+
+    if (nextRow.metadata && typeof nextRow.metadata === "object" && !Array.isArray(nextRow.metadata)) {
+      const meta = { ...nextRow.metadata };
+      let metaModified = false;
+      if ("takeAway" in meta && meta.takeAway !== true) {
+        delete meta.takeAway;
+        metaModified = true;
+      }
+      if ("taxRefund" in meta && (meta.taxRefund !== true || meta.tax !== "vat10" || meta.takeAway !== true)) {
+        delete meta.taxRefund;
+        metaModified = true;
+      }
+      if (metaModified) {
+        nextRow.metadata = meta;
+        rowModified = true;
+      }
+    }
+
+    if (rowModified) modified = true;
+    return rowModified ? nextRow : row;
+  });
+
+  let nextOrderState = parsed.orderState;
+  if (nextOrderState && typeof nextOrderState === "object" && !Array.isArray(nextOrderState)) {
+    const itr = nextOrderState.instantTaxRefund;
+    if (itr && typeof itr === "object" && !Array.isArray(itr)) {
+      const nextItr = { ...itr };
+      let itrModified = false;
+      if (typeof nextItr.minWon === "number" && Number.isFinite(nextItr.minWon)) {
+        nextItr.minWon = String(Math.trunc(nextItr.minWon));
+        itrModified = true;
+      }
+      if (typeof nextItr.maxWon === "number" && Number.isFinite(nextItr.maxWon)) {
+        nextItr.maxWon = String(Math.trunc(nextItr.maxWon));
+        itrModified = true;
+      }
+      if (itrModified) {
+        nextOrderState = { ...nextOrderState, instantTaxRefund: nextItr };
+        modified = true;
+      }
+    }
+  }
+
+  let nextShop = parsed.shop;
+  if (
+    nextShop === undefined &&
+    typeof parsed.branch === "string" &&
+    typeof parsed.label === "string" &&
+    parsed.label.trim().length > 0
+  ) {
+    nextShop = {
+      branch: deterministicUuidV4(parsed.branch),
+      branchLabel: parsed.label.trim(),
+    };
+    modified = true;
+  }
+
+  if (!modified) {
+    return { body: rawBody, modified: false };
+  }
+
+  const nextPayload = {
+    ...parsed,
+    catalog: nextCatalog,
+    ...(nextOrderState !== undefined ? { orderState: nextOrderState } : {}),
+    ...(nextShop !== undefined ? { shop: nextShop } : {}),
+  };
+  return {
+    body: Buffer.from(JSON.stringify(nextPayload), "utf8"),
+    modified: true,
+  };
 }
 
 async function probeService(spec) {
@@ -470,7 +717,18 @@ function buildUpstreamHeaders(reqHeaders, targetHost, clientAddr, proto) {
   return out;
 }
 
-function forwardHttp(req, res, route) {
+function forwardHttp(req, res, route, proxyTimeoutMs = PROXY_TIMEOUT_MS) {
+  if (route.service === "places" && req.method === "OPTIONS") {
+    res.writeHead(204, {
+      "Access-Control-Allow-Origin": "*",
+      "Access-Control-Allow-Methods": "GET, HEAD, OPTIONS",
+      "Access-Control-Allow-Headers": "Content-Type, If-None-Match, If-Modified-Since, Range",
+      "Access-Control-Max-Age": "600",
+    });
+    res.end();
+    return;
+  }
+
   const target = route.target;
   const isHttps = target.protocol === "https:";
   const transport = isHttps ? https : http;
@@ -479,6 +737,15 @@ function forwardHttp(req, res, route) {
   const proto = req.headers["x-forwarded-proto"] ?? "http";
   const headers = buildUpstreamHeaders(req.headers, target.host, clientAddr, String(proto));
 
+  const isStoreLookup =
+    route.service === "ops" && req.method === "GET" && isCustomerStoresPath(route.targetPath);
+  const isMenuLookup =
+    route.service === "ops" && req.method === "GET" && isCustomerMenuPath(route.targetPath);
+  if (isStoreLookup || isMenuLookup) {
+    // Request uncompressed JSON only on dev store/menu endpoints so normalization never corrupts gzip.
+    delete headers["accept-encoding"];
+  }
+
   const upstreamReq = transport.request(
     {
       hostname: target.hostname,
@@ -486,7 +753,7 @@ function forwardHttp(req, res, route) {
       path: route.targetPath,
       method: req.method,
       headers,
-      timeout: PROXY_TIMEOUT_MS,
+      timeout: proxyTimeoutMs,
     },
     (upstreamRes) => {
       if (res.writableEnded) {
@@ -498,6 +765,62 @@ function forwardHttp(req, res, route) {
         if (v === undefined || HOP_BY_HOP_HEADERS.has(k.toLowerCase())) continue;
         replyHeaders[k] = v;
       }
+      if (route.service === "places") {
+        if (!("access-control-allow-origin" in Object.fromEntries(
+          Object.entries(replyHeaders).map(([k, v]) => [k.toLowerCase(), v]),
+        ))) {
+          replyHeaders["Access-Control-Allow-Origin"] = "*";
+          replyHeaders["Access-Control-Expose-Headers"] = "X-NU54-Tile-Source, ETag, Cache-Control";
+        }
+      }
+
+      const contentType = String(upstreamRes.headers["content-type"] ?? "").toLowerCase();
+      if ((isStoreLookup || isMenuLookup) && upstreamRes.statusCode === 200 && contentType.includes("application/json")) {
+        const isSingleStore =
+          isStoreLookup && splitUrlPathAndSearch(route.targetPath).pathname !== "/v2/customer/stores";
+        const chunks = [];
+        let totalBytes = 0;
+        let overflowed = false;
+
+        upstreamRes.on("data", (chunk) => {
+          if (overflowed) return;
+          totalBytes += chunk.length;
+          if (totalBytes > MAX_NORMALIZED_JSON_BYTES) {
+            overflowed = true;
+            if (!res.headersSent) {
+              res.writeHead(upstreamRes.statusCode ?? 200, replyHeaders);
+            }
+            for (const prev of chunks) res.write(prev);
+            chunks.length = 0;
+            res.write(chunk);
+            upstreamRes.pipe(res);
+            return;
+          }
+          chunks.push(chunk);
+        });
+
+        upstreamRes.on("end", () => {
+          if (overflowed || res.writableEnded) return;
+          const raw = Buffer.concat(chunks);
+          const normalized = isMenuLookup
+            ? normalizeCustomerMenuPayload(raw)
+            : normalizeCustomerStoresPayload(raw, isSingleStore);
+          if (normalized.modified) {
+            for (const k of Object.keys(replyHeaders)) {
+              if (k.toLowerCase() === "content-length") delete replyHeaders[k];
+            }
+            replyHeaders["Content-Length"] = String(normalized.body.length);
+          }
+          res.writeHead(upstreamRes.statusCode ?? 200, replyHeaders);
+          res.end(normalized.body);
+        });
+
+        upstreamRes.on("error", () => {
+          if (!res.destroyed) res.destroy();
+        });
+        return;
+      }
+
       res.writeHead(upstreamRes.statusCode ?? 502, replyHeaders);
       upstreamRes.pipe(res);
       upstreamRes.on("error", () => {
@@ -512,9 +835,10 @@ function forwardHttp(req, res, route) {
 
   upstreamReq.on("error", (err) => {
     if (!res.headersSent && !res.writableEnded) {
-      sendJson(res, 502, {
+      const timedOut = err.message === "UPSTREAM_TIMEOUT";
+      sendJson(res, timedOut ? 504 : 502, {
         ok: false,
-        error: "BAD_GATEWAY",
+        error: timedOut ? "GATEWAY_TIMEOUT" : "BAD_GATEWAY",
         service: route.service,
         target: target.origin,
         detail: err.message,
@@ -526,6 +850,9 @@ function forwardHttp(req, res, route) {
 
   req.on("aborted", () => {
     if (!upstreamReq.destroyed) upstreamReq.destroy();
+  });
+  res.on("close", () => {
+    if (!res.writableEnded && !upstreamReq.destroyed) upstreamReq.destroy();
   });
 
   req.pipe(upstreamReq);
@@ -598,13 +925,7 @@ function forwardWebSocketUpgrade(req, clientSocket, head, route, activeSockets) 
   upstreamSocket.on("close", cleanup);
 }
 
-function main() {
-  const cfgResult = buildConfig();
-  if (!cfgResult.ok) {
-    process.stderr.write(`ERROR: ${cfgResult.error}\n`);
-    process.exit(1);
-  }
-  const { host, port, targets } = cfgResult.value;
+export function createGatewayServer({ targets, proxyTimeoutMs = PROXY_TIMEOUT_MS }) {
   const activeSockets = new Set();
 
   const server = http.createServer((req, res) => {
@@ -666,7 +987,7 @@ function main() {
       sendJson(res, 404, { ok: false, error: "NO_MATCHING_GATEWAY_ROUTE", path: pathname });
       return;
     }
-    forwardHttp(req, res, route);
+    forwardHttp(req, res, route, proxyTimeoutMs);
   });
 
   server.on("connection", (socket) => {
@@ -678,6 +999,18 @@ function main() {
     const route = resolveRoute(req.url ?? "/", targets);
     forwardWebSocketUpgrade(req, socket, head, route, activeSockets);
   });
+
+  return { server, activeSockets };
+}
+
+function main() {
+  const cfgResult = buildConfig();
+  if (!cfgResult.ok) {
+    process.stderr.write(`ERROR: ${cfgResult.error}\n`);
+    process.exit(1);
+  }
+  const { host, port, targets } = cfgResult.value;
+  const { server, activeSockets } = createGatewayServer({ targets });
 
   server.on("error", (err) => {
     process.stderr.write(`ERROR: gateway listener failed: ${err.message}\n`);
@@ -729,4 +1062,9 @@ function main() {
   });
 }
 
-main();
+const isDirectRun =
+  Boolean(process.argv[1]) && pathToFileURL(path.resolve(process.argv[1])).href === import.meta.url;
+
+if (isDirectRun) {
+  main();
+}

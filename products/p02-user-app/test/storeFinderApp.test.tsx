@@ -4,6 +4,7 @@ import {BackHandler, Linking, Platform} from 'react-native';
 import App from '../src/App';
 import {orderRecords, type OpenOrder} from '../src/merchant/orderRecords';
 import {customerSubject} from '../src/merchant/storeAccess';
+import {configureTravelDevBaseUrl} from '../src/travel/privateClient';
 import {journalStore} from './fixtures/journal';
 import {policy as mockPolicy} from './fixtures/order';
 
@@ -29,8 +30,10 @@ jest.mock('../src/specs/NativeCommerceHttp.ts', () => ({__esModule: true, defaul
 }}));
 // The order contract a release would bind beside it.
 let mockPin: {chain: number; contract: string; asset: string} | undefined;
+let mockDevOrigin = '';
 jest.mock('../src/merchant/customerEntranceDeployment.ts', () => ({__esModule: true, get approvedCustomerEntrance() { return mockAnchor; },
   get approvedOrderPayment() { return mockPin; }}));
+jest.mock('../src/travel/publicDeployment.ts', () => ({__esModule: true, approvedTravelOrigin: '', get devTravelOrigin() { return mockDevOrigin; }}));
 
 const cafe = '0fbc54ef-2827-4ab5-bfcd-3a27611c3002';
 const status = {mode: 'open', orderable: true, weekday: 4, time: '10:31', timezone: 'Asia/Seoul'};
@@ -47,7 +50,8 @@ const selected = () => [...new Set(tree.root.findAll(node => node.props.accessib
 afterEach(async () => {
   await Renderer.act(async () => tree.unmount());
   jest.restoreAllMocks();
-  mockPin = undefined; mockRegistration = ''; mockJournals.clear(); mockStored = '';
+  mockPin = undefined; mockDevOrigin = ''; mockRegistration = ''; mockJournals.clear(); mockStored = '';
+  configureTravelDevBaseUrl(undefined);
 });
 
 /** App with the entrance of a release bound, answering one listed store. */
@@ -304,5 +308,101 @@ describe('a build that orders without a registration', () => {
     expect(text()).toContain('이 앱에서는 이 주문의 상태를 볼 수 없습니다. 매장에 문의하세요.');
     expect(text()).not.toContain('진행 중인 주문이 없습니다.');
     expect(none(registrationWords)).toEqual([]);
+  });
+
+  test('Defect #2 E2E: dev build with NU54_P09_DEV_ORIGIN opens public store menu from StorePageView without legacy customer enrollment', async () => {
+    const flagshipBranch = '00000000-0000-4000-8000-000000000001';
+    const wonAsset = '0x6cc9a40694b62d37708c498f4f767f13807765ea';
+    mockDevOrigin = 'http://127.0.0.1:8080';
+    mockPin = undefined;
+    const fetchSpy = jest.spyOn(globalThis, 'fetch').mockImplementation(async input => {
+      const url = String(input);
+      if (url === 'http://127.0.0.1:8080/v2/customer/stores') {
+        return {
+          ok: true,
+          status: 200,
+          headers: new Headers(),
+          json: async () => ({
+            stores: [{branchRef: flagshipBranch, name: 'NU54 Seoul Flagship Cafe', kind: '카페', status}],
+          }),
+        } as Response;
+      }
+      if (url === `http://127.0.0.1:8080/v2/customer/stores/${flagshipBranch}`) {
+        return {
+          ok: true,
+          status: 200,
+          headers: new Headers(),
+          json: async () => ({
+            branchRef: flagshipBranch,
+            name: 'NU54 Seoul Flagship Cafe',
+            kind: '카페',
+            intro: '서울 명동 즉시 면세 지원 스페셜티 카페',
+            status,
+          }),
+        } as Response;
+      }
+      if (url === `http://127.0.0.1:8080/v2/customer/stores/${flagshipBranch}/menu/0`) {
+        return {
+          ok: true,
+          status: 200,
+          headers: new Headers(),
+          json: async () => ({
+            branch: flagshipBranch,
+            label: 'NU54 Seoul Flagship Cafe',
+            catalogVersion: 1,
+            catalog: [
+              {
+                version: 1,
+                sku: 'beans',
+                optionKey: 'standard',
+                label: 'Single Origin Coffee Beans 250g',
+                asset: wonAsset,
+                unitPrice: '2200000',
+                available: 25,
+                skuAvailable: 25,
+                metadata: {tax: 'vat10', takeAway: true, taxRefund: true},
+              },
+              {
+                version: 1,
+                sku: 'americano',
+                optionKey: 'iced',
+                label: 'Iced Americano',
+                asset: wonAsset,
+                unitPrice: '500000',
+                available: 80,
+                skuAvailable: 80,
+                metadata: {tax: 'vat10', takeAway: false, taxRefund: false},
+              },
+            ],
+            orderState: {mode: 'open', autoKitchen: true},
+          }),
+        } as Response;
+      }
+      return {ok: false, status: 404, headers: new Headers(), json: async () => null} as Response;
+    });
+    try {
+      await open(false);
+      await settle();
+      await tap('둘러보기', 'tab');
+      await tap('매장 찾기');
+      await settle();
+      await tap('NU54 Seoul Flagship Cafe');
+      await settle();
+      expect(text()).toContain('서울 명동 즉시 면세 지원 스페셜티 카페');
+      await tap('메뉴 보고 주문');
+      await settle();
+      expect(text()).toContain('NU54 Seoul Flagship Cafe 메뉴');
+      expect(text()).toContain('Single Origin Coffee Beans 250g');
+      expect(text()).toContain('22,000원');
+      expect(text()).toContain('Iced Americano');
+      expect(text()).toContain('5,000원');
+      expect(text()).not.toContain('고객 주문 등록서');
+      expect(mockCustomerRequest).not.toHaveBeenCalled();
+      await tap('매장 화면으로');
+      await settle();
+      expect(text()).toContain('서울 명동 즉시 면세 지원 스페셜티 카페');
+    } finally {
+      fetchSpy.mockRestore();
+    }
   });
 });

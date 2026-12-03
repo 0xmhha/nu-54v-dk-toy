@@ -23,6 +23,42 @@ var slug = regexp.MustCompile(`^[a-z0-9][a-z0-9_-]{0,47}$`)
 var planningCost = regexp.MustCompile(`^(0|[1-9][0-9]{0,11})$`)
 var branch = regexp.MustCompile(`^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$`)
 
+var seoulDistricts = map[string]bool{
+	"seoul":     true,
+	"jongno":    true,
+	"junggu":    true,
+	"yongsan":   true,
+	"mapo":      true,
+	"seongdong": true,
+	"gangnam":   true,
+	"songpa":    true,
+}
+
+// IsValidCapability reports whether capability is an approved published place capability.
+func IsValidCapability(capability string) bool {
+	switch capability {
+	case "booking", "pickup", "tax_free", "instant_tax_free":
+		return true
+	default:
+		return false
+	}
+}
+
+// RegionMatches reports whether candidate belongs to the requested region filter.
+// Coarse metropolitan region "seoul" matches all seeded Seoul district codes.
+func RegionMatches(filter, candidate string) bool {
+	if filter == "" {
+		return true
+	}
+	if filter == candidate {
+		return true
+	}
+	if filter == "seoul" {
+		return seoulDistricts[candidate]
+	}
+	return false
+}
+
 type OpeningInterval struct {
 	Weekday  int    `json:"weekday"`
 	Timezone string `json:"timezone"`
@@ -111,7 +147,7 @@ func parse(key ed25519.PublicKey, input sealed) (Catalog, error) {
 		regionNames[place.Region] = place.RegionName
 		capabilities := make(map[string]bool)
 		for _, capability := range place.Capabilities {
-			if (capability != "booking" && capability != "pickup") || capabilities[capability] {
+			if !IsValidCapability(capability) || capabilities[capability] {
 				return catalog, errors.New("invalid place capability")
 			}
 			capabilities[capability] = true
@@ -226,8 +262,9 @@ func (c Catalog) Register(mux *http.ServeMux) {
 		}
 		result := c
 		result.Places = make([]Place, 0)
+		regionFilter := query.Get("region")
 		for _, place := range c.Places {
-			if place.Region == query.Get("region") {
+			if RegionMatches(regionFilter, place.Region) {
 				result.Places = append(result.Places, place)
 			}
 		}
@@ -245,12 +282,21 @@ func (c Catalog) Register(mux *http.ServeMux) {
 			Name string `json:"name"`
 		}
 		set := make(map[string]string)
+		hasSeoul := false
 		for _, place := range c.Places {
 			name := place.RegionName
 			if name == "" {
 				name = place.Region
 			}
 			set[place.Region] = name
+			if RegionMatches("seoul", place.Region) {
+				hasSeoul = true
+			}
+		}
+		if hasSeoul {
+			if _, exists := set["seoul"]; !exists {
+				set["seoul"] = "Seoul"
+			}
 		}
 		options := make([]option, 0, len(set))
 		for code, name := range set {
@@ -267,8 +313,15 @@ func (c Catalog) Register(mux *http.ServeMux) {
 			return
 		}
 		set := make(map[string]bool)
+		hasSeoul := false
 		for _, place := range c.Places {
 			set[place.Region] = true
+			if RegionMatches("seoul", place.Region) {
+				hasSeoul = true
+			}
+		}
+		if hasSeoul {
+			set["seoul"] = true
 		}
 		regions := make([]string, 0, len(set))
 		for region := range set {

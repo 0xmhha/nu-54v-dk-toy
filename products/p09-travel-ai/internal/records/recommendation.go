@@ -187,7 +187,7 @@ func (s *Service) generateItinerary(w http.ResponseWriter, r *http.Request) {
 	var candidates []rankCandidate
 	localCatalog := places.Catalog{Version: catalog.Version}
 	for _, place := range catalog.Places {
-		if place.Region != cmd.Region || len(place.Opening) == 0 || place.PlanningUnit == nil || *place.PlanningUnit != cmd.BudgetUnit || place.PlanningCost == nil {
+		if !places.RegionMatches(cmd.Region, place.Region) || len(place.Opening) == 0 || place.PlanningUnit == nil || *place.PlanningUnit != cmd.BudgetUnit || place.PlanningCost == nil {
 			continue
 		}
 		for start := cmd.Start; !start.Add(45 * time.Minute).After(cmd.End); start = start.Add(15 * time.Minute) {
@@ -438,7 +438,7 @@ func ScorePlaceDeterministic(
 		default:
 			distScore = 0
 		}
-	} else if profile.StayRegion != "" && p.Region == profile.StayRegion {
+	} else if profile.StayRegion != "" && places.RegionMatches(profile.StayRegion, p.Region) {
 		distScore = 22
 		reasons = append(reasons, "same_stay_region")
 	} else {
@@ -693,6 +693,20 @@ func HybridRecommend(
 	ranker *Ranker,
 	now time.Time,
 ) (HybridRecommendationResponse, error) {
+	return HybridRecommendWithAI(ctx, catalog, req, profile, ranker, nil, now)
+}
+
+// HybridRecommendWithAI executes Stage-1 deterministic scoring (70%) + Stage-2 AI reranking (30%)
+// with strict precedence: OpenAIClient -> local Ollama Ranker -> deterministic fallback.
+func HybridRecommendWithAI(
+	ctx context.Context,
+	catalog places.Catalog,
+	req HybridRecommendationRequest,
+	profile TravelerProfile,
+	ranker *Ranker,
+	openAI *OpenAIClient,
+	now time.Time,
+) (HybridRecommendationResponse, error) {
 	if req.Preference != "" && req.Preference != "all" && req.Preference != "restaurant" && req.Preference != "attraction" {
 		return HybridRecommendationResponse{}, errors.New("invalid preference")
 	}
@@ -723,7 +737,7 @@ func HybridRecommend(
 
 	scored := make([]RankedPlace, 0, len(catalog.Places))
 	for _, p := range catalog.Places {
-		if req.Region != "" && p.Region != req.Region {
+		if req.Region != "" && !places.RegionMatches(req.Region, p.Region) {
 			continue
 		}
 		if req.Preference != "" && req.Preference != "all" && p.Category != "" && p.Category != req.Preference {
@@ -744,12 +758,59 @@ func HybridRecommend(
 	resp := HybridRecommendationResponse{
 		CatalogVersion: catalog.Version,
 		RankingMode:    "deterministic_fallback",
-		Provider:       "deterministic",
+		Provider:       "deterministic_fallback",
 	}
 
-	// Stage 2: Optional PII-scrubbed Ollama reranking on top-K candidates.
+	// Stage 2: PII-scrubbed AI reranking on top-K candidates (OpenAI -> local Ollama -> deterministic).
 	topN := min(len(scored), hybridTopKForLLM)
-	if ranker != nil && topN > 0 {
+	usedAI := false
+	if openAI != nil && topN > 0 {
+		if items, err := openAI.RerankRecommendations(ctx, scored[:topN], profile); err == nil && len(items) > 0 {
+			boostByID := make(map[string]float64, len(items))
+			reasonsByID := make(map[string][]string, len(items))
+			total := float64(len(items))
+			for idx, item := range items {
+				boostByID[item.PlaceID] = round2(hybridLLMBoostMax * (total - float64(idx)) / total)
+				reasonsByID[item.PlaceID] = item.Reasons
+			}
+			for i := range scored {
+				detPart := round2(scored[i].Score.DeterministicRaw * hybridDeterministicW)
+				boost := boostByID[scored[i].Place.ID]
+				scored[i].Score.DeterministicPart = detPart
+				scored[i].Score.LLMRankBoost = boost
+				scored[i].Score.FinalScore = clamp100(round2(detPart + boost))
+				if aiReasons := reasonsByID[scored[i].Place.ID]; len(aiReasons) > 0 {
+					merged := make([]string, 0, maxOpenAIReasonsPerPlace)
+					seenReason := make(map[string]bool, maxOpenAIReasonsPerPlace)
+					addReason := func(text string) {
+						text = strings.TrimSpace(text)
+						if text == "" || seenReason[text] || len(merged) >= maxOpenAIReasonsPerPlace {
+							return
+						}
+						seenReason[text] = true
+						merged = append(merged, text)
+					}
+					for _, r := range aiReasons {
+						addReason(r)
+					}
+					for _, r := range scored[i].Reasons {
+						addReason(r)
+					}
+					scored[i].Reasons = merged
+				}
+			}
+			sort.Slice(scored, func(i, j int) bool {
+				if scored[i].Score.FinalScore != scored[j].Score.FinalScore {
+					return scored[i].Score.FinalScore > scored[j].Score.FinalScore
+				}
+				return scored[i].Place.ID < scored[j].Place.ID
+			})
+			resp.RankingMode = "hybrid_70_30"
+			resp.Provider = "openai"
+			usedAI = true
+		}
+	}
+	if !usedAI && ranker != nil && topN > 0 {
 		llmCandidates := make([]hybridLLMCandidate, topN)
 		for i := 0; i < topN; i++ {
 			item := scored[i]
@@ -921,7 +982,7 @@ func (s *Service) hybridRecommendHandler(w http.ResponseWriter, r *http.Request)
 		http.NotFound(w, r)
 		return
 	}
-	resp, err := HybridRecommend(ctx, catalog, req, profile, s.ranker, now)
+	resp, err := HybridRecommendWithAI(ctx, catalog, req, profile, s.ranker, s.openAI, now)
 	if authErr := s.recommendationAllowed(ctx, actor.Subject, req.Consent, req.ID, req.Expires); authErr != nil {
 		authFailure(w, authErr)
 		return

@@ -1,6 +1,5 @@
 import React, {useEffect, useState} from 'react';
-import {Pressable, ScrollView, StatusBar, StyleSheet, Text, View} from 'react-native';
-import {SafeAreaProvider, SafeAreaView} from 'react-native-safe-area-context';
+import {Pressable, ScrollView, StyleSheet, Text, View} from 'react-native';
 import NativeWallet from '../specs/NativeOwnerWallet.ts';
 import {KitButton} from '../ui/kit.tsx';
 import {useInnerBack} from '../ui/innerBack.ts';
@@ -71,7 +70,7 @@ export function ConsentGate({children}: {children: React.ReactNode}) {
     } catch { setFailed(true); } finally { setBusy(false); }
   };
   const document = reading && notice(reading, language);
-  return <SafeAreaProvider><StatusBar barStyle="dark-content" /><SafeAreaView style={styles.root}>
+  return <View style={styles.root}>
     {asking && <ScrollView contentContainerStyle={styles.content} key={reading ?? 'list'}>
       {document ? <><NoticePage document={document} language={language} /><KitButton label={say.back} run={() => setReading(undefined)} variant="secondary" /></> : <>
         <View style={styles.head}><Text accessibilityRole="header" style={[type.title, styles.words]}>{say.title}</Text>
@@ -93,7 +92,7 @@ export function ConsentGate({children}: {children: React.ReactNode}) {
         <Text style={type.small}>{say.keep}</Text>
       </>}
     </ScrollView>}
-  </SafeAreaView></SafeAreaProvider>;
+  </View>;
 }
 
 const styles = StyleSheet.create({

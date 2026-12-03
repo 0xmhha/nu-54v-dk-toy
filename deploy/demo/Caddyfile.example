@@ -73,7 +73,7 @@ demo.YOUR_DOMAIN.com {
 		reverse_proxy 127.0.0.1:8081
 	}
 
-	@places_root path /v1/places /v1/regions /v1/region-options /v1/map /v1/map/* /v1/reviews/*
+	@places_root path /v1/places /v1/places/* /v1/regions /v1/regions/* /v1/region-options /v1/map /v1/map/* /v1/reviews/*
 	handle @places_root {
 		reverse_proxy 127.0.0.1:8098
 	}

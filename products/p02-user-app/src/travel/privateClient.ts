@@ -37,6 +37,77 @@ const limits: Record<Purpose, number> = {
   profile: 7776000, concierge: 2592000, memories: 31536000, memory_journal: 31536000,
 };
 
+/** Default recipient matching backend DB policies (migration 020) and recordsd --dev. */
+export const DEFAULT_TRAVEL_CONSENT_RECIPIENT = 'p09';
+
+const SEVEN_DAYS_SECONDS = 7 * 24 * 3600;
+const LOOPBACK_DEV_HOSTS = new Set(['127.0.0.1', 'localhost', '[::1]', '10.0.2.2']);
+
+/**
+ * Validates an optional dev/demo origin (`NU54_P09_DEV_ORIGIN`).
+ * Accepts HTTPS origins or loopback/Android-emulator HTTP origins only; rejects arbitrary cleartext hosts.
+ */
+export function parseDevTravelOrigin(raw?: string): string | undefined {
+  if (typeof raw !== 'string') return undefined;
+  const candidate = raw.trim();
+  if (!candidate) return undefined;
+  const match = /^(https?):\/\/((?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)*[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?|\[[a-f0-9:]+\])(?::([0-9]{1,5}))?\/?$/i.exec(candidate);
+  if (!match) return undefined;
+  const scheme = match[1].toLowerCase();
+  const host = match[2].toLowerCase();
+  const portRaw = match[3];
+  if (portRaw !== undefined) {
+    const portNum = Number(portRaw);
+    if (!Number.isInteger(portNum) || portNum < 1 || portNum > 65535) return undefined;
+  }
+  if (scheme === 'http' && !LOOPBACK_DEV_HOSTS.has(host)) return undefined;
+  const defaultPort = scheme === 'https' ? 443 : 80;
+  const port = portRaw !== undefined && Number(portRaw) !== defaultPort ? `:${Number(portRaw)}` : '';
+  return `${scheme}://${host}${port}`;
+}
+
+/** Caps consent lifetime cleanly to `min(7d, maxLifetimeSeconds - 60s)` (minimum 60s). */
+export function computeConsentExpiry(maxLifetimeSeconds?: number, nowMs: number = Date.now()): string {
+  const safeMax =
+    typeof maxLifetimeSeconds === 'number' && Number.isFinite(maxLifetimeSeconds) && maxLifetimeSeconds > 0
+      ? Math.max(60, Math.floor(maxLifetimeSeconds) - 60)
+      : SEVEN_DAYS_SECONDS;
+  const lifetimeSec = Math.max(60, Math.min(SEVEN_DAYS_SECONDS, safeMax));
+  return new Date(nowMs + lifetimeSec * 1000).toISOString();
+}
+
+/**
+ * Computes a recommendation expiry timestamp that is guaranteed strictly earlier than the active consent's
+ * `expiresAt`, preventing server-side clock-skew / equal-boundary rejections.
+ */
+export function computeRecommendationExpiresAt(consentExpiresAt?: string, nowMs: number = Date.now()): string {
+  const desiredMs = nowMs + 24 * 3600_000;
+  if (!consentExpiresAt) return new Date(desiredMs).toISOString();
+  const consentMs = Date.parse(consentExpiresAt);
+  if (!Number.isFinite(consentMs)) return new Date(desiredMs).toISOString();
+  const strictCeiling = consentMs - 60_000;
+  if (strictCeiling > nowMs + 1000) {
+    return new Date(Math.min(desiredMs, strictCeiling)).toISOString();
+  }
+  return new Date(Math.max(nowMs + 1000, consentMs - 1000)).toISOString();
+}
+
+/** Generates a standards-compliant UUIDv4 request key without requiring native transport. */
+export function makeTravelRequestUuid(): string {
+  const bytes = new Uint8Array(16);
+  if (typeof crypto !== 'undefined' && typeof crypto.getRandomValues === 'function') {
+    crypto.getRandomValues(bytes);
+  } else {
+    for (let i = 0; i < 16; i++) {
+      bytes[i] = Math.floor(Math.random() * 256);
+    }
+  }
+  bytes[6] = 64 + (bytes[6] % 16);
+  bytes[8] = 128 + (bytes[8] % 64);
+  const h = Array.from(bytes, b => b.toString(16).padStart(2, '0')).join('');
+  return `${h.slice(0, 8)}-${h.slice(8, 12)}-${h.slice(12, 16)}-${h.slice(16, 20)}-${h.slice(20)}`;
+}
+
 let devTravelBaseUrl: string | undefined;
 
 /** Configures an optional local dev HTTP base URL (`recordsd --dev`, e.g. http://127.0.0.1:8091). */

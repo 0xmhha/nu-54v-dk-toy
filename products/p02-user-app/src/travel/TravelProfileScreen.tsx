@@ -3,10 +3,18 @@ import {Pressable, ScrollView, StyleSheet, Text, TextInput, View} from 'react-na
 import {Card, Chip, KitButton, Row} from '../ui/kit.tsx';
 import {color, font, inputPlaceholder, radius, space, type} from '../ui/theme.ts';
 import type {Place} from './catalog.ts';
-import {activeConsentFor, type Consent, type Purpose} from './privateClient.ts';
 import {
+  activeConsentFor,
+  computeRecommendationExpiresAt,
+  makeTravelRequestUuid,
+  type Consent,
+  type Purpose,
+} from './privateClient.ts';
+import {
+  ensureTravelConsent,
   formatDistanceKm,
   formatKrwInteger,
+  formatProviderBadge,
   parseKrwIntegerBigInt,
   TravelV3Client,
   type HybridRecommendationResponse,
@@ -16,6 +24,7 @@ import {
   type TravelStyle,
   type TripPurpose,
 } from './travelV3Client.ts';
+import {formatKSTTime} from './kstFormat.ts';
 
 const STYLE_OPTIONS: {value: TravelStyle; ko: string; en: string}[] = [
   {value: 'foodie', ko: '미식·맛집', en: 'Foodie'},
@@ -43,6 +52,27 @@ const REGION_OPTIONS: {code: string; ko: string; en: string; lat: number; lng: n
 
 const BUDGET_PRESETS = [100_000, 150_000, 300_000] as const;
 
+const REASON_LABELS: Record<string, {ko: string; en: string}> = {
+  near_accommodation: {ko: '숙소 근처', en: 'Near your stay'},
+  walkable_from_stay: {ko: '숙소에서 도보 이동 가능', en: 'Walkable from stay'},
+  matches_travel_style: {ko: '여행 스타일 일치', en: 'Matches travel style'},
+  fits_daily_budget: {ko: '일일 예산 적합', en: 'Fits daily budget'},
+  open_in_window: {ko: '일정 시간 영업 중', en: 'Open during itinerary'},
+  tax_free_eligible: {ko: '즉시 면세 지원', en: 'Instant Tax-Free eligible'},
+  krwc_accepted: {ko: 'KRWC 선결제 가능', en: 'KRWC pre-pay ready'},
+  booking_available: {ko: '사전 예약 가능', en: 'Booking available'},
+  pickup_available: {ko: '픽업 선주문 가능', en: 'Pickup pre-order ready'},
+  llm_reranked: {ko: 'AI 맞춤 추천 반영', en: 'AI personalized ranking'},
+};
+
+/** Maps deterministic snake_case recommendation keys to natural localized labels while preserving GPT text verbatim. */
+export function formatRecommendationReason(reason: string, ko: boolean): string {
+  const trimmed = reason.trim();
+  const mapped = REASON_LABELS[trimmed.toLowerCase()];
+  if (mapped) return ko ? mapped.ko : mapped.en;
+  return trimmed;
+}
+
 export type TravelProfileScreenProps = {
   client?: TravelV3Client;
   consentRevision?: number;
@@ -57,19 +87,6 @@ export type TravelProfileScreenProps = {
   onAnchorChange?: (anchor: {latitude: number; longitude: number; label?: string}) => void;
   onBack?: () => void;
 };
-
-function makePlanUuid(): string {
-  const bytes = new Uint8Array(16);
-  if (typeof crypto !== 'undefined' && typeof crypto.getRandomValues === 'function') {
-    crypto.getRandomValues(bytes);
-  } else {
-    for (let i = 0; i < 16; i++) bytes[i] = (i * 19 + 7) & 0xff;
-  }
-  bytes[6] = (bytes[6] & 0x0f) | 0x40;
-  bytes[8] = (bytes[8] & 0x3f) | 0x80;
-  const h = Array.from(bytes, b => b.toString(16).padStart(2, '0')).join('');
-  return `${h.slice(0, 8)}-${h.slice(8, 12)}-${h.slice(12, 16)}-${h.slice(16, 20)}-${h.slice(20)}`;
-}
 
 export function TravelProfileScreen({
   client: providedClient,
@@ -160,14 +177,11 @@ export function TravelProfileScreen({
           granted = await onGrantConsent(purpose);
         } else if (typeof client.grantConsent === 'function') {
           const prev = updated.find(c => c.purpose === purpose);
-          granted = await client.grantConsent({
+          granted = await ensureTravelConsent({
+            client,
             purpose,
-            expectedRevision: prev?.revision ?? 0,
-            policyVersion: prev?.policyVersion ?? 1,
-            recipient: prev?.recipient ?? 'travel-records',
-            requestKey: makePlanUuid(),
-            accept: true,
-            expiresAt: new Date(Date.now() + 14 * 24 * 3600_000).toISOString(),
+            current: prev,
+            requestKey: makeTravelRequestUuid(),
           });
         }
         if (granted) {
@@ -274,9 +288,12 @@ export function TravelProfileScreen({
       const nowMs = Date.now();
       const start = new Date(nowMs + 3600_000).toISOString();
       const end = new Date(nowMs + 9 * 3600_000).toISOString();
-      const expiresAt = new Date(nowMs + 14 * 24 * 3600_000).toISOString();
+      const expiresAt = computeRecommendationExpiresAt(
+        activeRecommendationConsent?.expiresAt ?? activeProfileConsent?.expiresAt,
+        nowMs,
+      );
       const res = await client.hybridRecommend({
-        id: makePlanUuid(),
+        id: makeTravelRequestUuid(),
         region: stayRegion,
         consentRevision: effectiveRecommendationConsentRevision ?? 1,
         catalogVersion,
@@ -314,6 +331,7 @@ export function TravelProfileScreen({
 
   const activeDayPlan = recommendation?.days?.find(d => d.day === selectedDay);
   const safeProjectedCost = parseKrwIntegerBigInt(activeDayPlan?.projectedCost);
+  const providerBadge = formatProviderBadge(recommendation?.provider, ko);
 
   return (
     <ScrollView contentContainerStyle={styles.root} keyboardShouldPersistTaps="handled" testID="travel-profile-screen">
@@ -545,7 +563,14 @@ export function TravelProfileScreen({
       {recommendation?.days && recommendation.days.length > 0 && (
         <View testID="travel-profile-multiday">
           <Card>
-            <Text style={type.section}>{ko ? '다일 맞춤 추천 일정' : 'Multi-Day Suggested Itinerary'}</Text>
+            <View style={styles.rowBetween}>
+              <Text style={type.section}>{ko ? '다일 맞춤 추천 일정' : 'Multi-Day Suggested Itinerary'}</Text>
+              {providerBadge && (
+                <View testID="travel-profile-provider-badge">
+                  <Chip label={providerBadge.label} tone={providerBadge.isAi ? 'ok' : 'off'} />
+                </View>
+              )}
+            </View>
             <View style={styles.chipWrap}>
               {recommendation.days.map(d => (
                 <Pressable
@@ -569,7 +594,7 @@ export function TravelProfileScreen({
                       {`${idx + 1}. ${activeDayPlan.details?.[idx]?.name ?? stop.place}`}
                     </Text>
                     <Text style={type.small}>
-                      {`${stop.start.slice(11, 16)} – ${stop.end.slice(11, 16)}`}
+                      {`${formatKSTTime(stop.start)} – ${formatKSTTime(stop.end)} KST`}
                     </Text>
                   </View>
                 ))}
@@ -585,7 +610,14 @@ export function TravelProfileScreen({
       {/* Ranked Places List */}
       {recommendation && recommendation.ranked.length > 0 && (
         <View style={styles.rankedList} testID="travel-profile-ranked">
-          <Text style={type.section}>{ko ? '맞춤 추천 장소' : 'Top Recommended Places'}</Text>
+          <View style={styles.rowBetween}>
+            <Text style={type.section}>{ko ? '맞춤 추천 장소' : 'Top Recommended Places'}</Text>
+            {providerBadge && (!recommendation.days || recommendation.days.length === 0) && (
+              <View testID="travel-profile-provider-badge">
+                <Chip label={providerBadge.label} tone={providerBadge.isAi ? 'ok' : 'off'} />
+              </View>
+            )}
+          </View>
           {recommendation.ranked.map((item: RankedPlace) => (
             <Card key={item.place.id}>
               <View style={styles.rowBetween}>
@@ -600,6 +632,15 @@ export function TravelProfileScreen({
                 {item.krwcPrepayReady && <Chip label={ko ? 'KRWC 예약 선결제' : 'KRWC Pre-pay'} tone="ok" />}
                 {item.taxFreeEligible && <Chip label={ko ? '즉시 Tax-Free' : 'Instant Tax-Free'} tone="wait" />}
               </View>
+              {Array.isArray(item.reasons) && item.reasons.length > 0 && (
+                <View style={styles.reasonsWrap} testID={`ranked-reasons-${item.place.id}`}>
+                  {item.reasons.map((reason, rIdx) => (
+                    <View key={`${item.place.id}-reason-${rIdx}`} style={styles.reasonChip}>
+                      <Text style={styles.reasonText}>{formatRecommendationReason(reason, ko)}</Text>
+                    </View>
+                  ))}
+                </View>
+              )}
               {onSelectPlace && (
                 <KitButton
                   label={ko ? '장소 보기 · KRWC 예약' : 'Open Place & Pre-pay'}
@@ -658,4 +699,7 @@ const styles = StyleSheet.create({
   dayStops: {gap: 8, paddingTop: 6},
   stopItem: {paddingVertical: 6, borderBottomWidth: 1, borderBottomColor: color.line},
   rankedList: {gap: 10},
+  reasonsWrap: {flexDirection: 'row', flexWrap: 'wrap', gap: 6, marginTop: 2},
+  reasonChip: {backgroundColor: color.mintSoft, borderRadius: radius.m, paddingHorizontal: 10, paddingVertical: 5},
+  reasonText: {fontFamily: font, fontSize: 12, fontWeight: '600', color: color.deep},
 });

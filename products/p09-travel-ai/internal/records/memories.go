@@ -178,6 +178,7 @@ type TripRecap struct {
 	NarrativeSummary  string           `json:"narrativeSummary"`
 	FarewellMessage   string           `json:"farewellMessage"`
 	ShareableMarkdown string           `json:"shareableMarkdown"`
+	Provider          string           `json:"provider,omitempty"`
 	GeneratedAt       time.Time        `json:"generatedAt"`
 }
 
@@ -306,6 +307,7 @@ func GenerateTripRecap(
 		NarrativeSummary:  narrative,
 		FarewellMessage:   farewell,
 		ShareableMarkdown: markdown,
+		Provider:          "deterministic_fallback",
 		GeneratedAt:       now.UTC(),
 	}
 }
@@ -788,19 +790,60 @@ func (s *Service) generateRecapHandler(w http.ResponseWriter, r *http.Request) {
 		recapID = id
 	}
 	recap := GenerateTripRecap(recapID, req.ConsentRevision, req.ConsentPurpose, req.TripTitle, lang, memories, s.now())
+	provider := "deterministic_fallback"
+	if s.openAI != nil && len(memories) > 0 {
+		if enriched, gptErr := s.openAI.EnrichTripRecap(ctx, buildOpenAIRecapInput(recap, memories)); gptErr == nil {
+			recap.NarrativeSummary = enriched.NarrativeSummary
+			recap.FarewellMessage = enriched.FarewellMessage
+			recap.ShareableMarkdown = renderRecapMarkdown(
+				recap.TripTitle, recap.PreferredLang, recap.StartAt, recap.EndAt,
+				recap.TotalPlaces, recap.UniqueRegions, recap.TotalDistanceKm,
+				recap.TotalSpentKRW, recap.TotalTaxSavedKRW, recap.MoodSummary,
+				recap.Highlights, recap.NarrativeSummary, recap.FarewellMessage,
+			)
+			provider = "openai"
+		}
+	}
+	recap.Provider = provider
 	saved, err := s.saveRecap(r, actor, recap)
 	if err != nil {
 		authFailure(w, err)
 		return
 	}
-	// Preserve computed routePolyline & topMood/uniqueRegions in response even if DB stores normalized subset.
+	// Preserve computed routePolyline & topMood/uniqueRegions/provider in response even if DB stores normalized subset.
 	saved.RoutePolyline = recap.RoutePolyline
 	saved.UniqueRegions = recap.UniqueRegions
 	saved.TopMood = recap.TopMood
+	saved.Provider = provider
 	if math.IsNaN(saved.TotalDistanceKm) {
 		saved.TotalDistanceKm = 0
 	}
 	reply(w, http.StatusOK, map[string]TripRecap{"recap": saved})
+}
+
+func buildOpenAIRecapInput(recap TripRecap, memories []TravelMemory) OpenAIRecapInput {
+	highlights := make([]OpenAIRecapHighlight, 0, min(len(memories), maxOpenAIRecapHighlights))
+	for i, m := range memories {
+		if i >= maxOpenAIRecapHighlights {
+			break
+		}
+		highlights = append(highlights, OpenAIRecapHighlight{
+			Title:  truncateRunes(strings.TrimSpace(ScrubPII(m.Title)), 120),
+			Mood:   m.Mood,
+			Region: m.Region,
+		})
+	}
+	return OpenAIRecapInput{
+		Lang:             recap.PreferredLang,
+		TripTitle:        truncateRunes(strings.TrimSpace(ScrubPII(recap.TripTitle)), 160),
+		TotalPlaces:      recap.TotalPlaces,
+		UniqueRegions:    recap.UniqueRegions,
+		TotalDistanceKm:  recap.TotalDistanceKm,
+		TotalSpentKRW:    recap.TotalSpentKRW,
+		TotalTaxSavedKRW: recap.TotalTaxSavedKRW,
+		TopMood:          recap.TopMood,
+		Highlights:       highlights,
+	}
 }
 
 func (s *Service) getRecapHandler(w http.ResponseWriter, r *http.Request) {

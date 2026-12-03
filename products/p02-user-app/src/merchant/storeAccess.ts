@@ -7,13 +7,15 @@ import {serverFor} from '../wallet/networks.ts';
 import {decodeWalletStorage} from '../wallet/profile.ts';
 import {readProfiles, walletReadRpc} from '../wallet/readProfiles.ts';
 import {walletId} from './customerClient.ts';
-import {EntranceError, entranceBusy, nativeEntrance, type EntrancePost, type EntranceReply, type PickupBoard} from './customerEntrance.ts';
-import {approvedCustomerEntrance, approvedOrderPayment} from './customerEntranceDeployment.ts';
+import {devEntrance, EntranceError, entranceBusy, nativeEntrance, type EntrancePost, type EntranceReply, type PickupBoard} from './customerEntrance.ts';
+import {approvedCustomerEntrance, approvedOrderPayment, type OrderPaymentPin} from './customerEntranceDeployment.ts';
 import {customerDigest, type CustomerJournal} from './customerJournal.ts';
 import {openCustomerSession, SessionEntrance, type CustomerSession, type SessionProblem, type SessionScope} from './customerSession.ts';
 import {confirmPolicy, isPinnedPolicy, orderPaymentPin, PaymentTrustError, readMerchantRecord, unconfirmedPolicy, type PaymentTrustCode} from './orderPaymentTrust.ts';
 import {ordersWithoutRegistration} from './orderRoute.ts';
 import {orderRecords} from './orderRecords.ts';
+import {devTravelOrigin} from '../travel/publicDeployment.ts';
+import {makeTravelRequestUuid, parseDevTravelOrigin} from '../travel/privateClient.ts';
 
 // One store, ordered from without registering there (traveller-services.md chapter 9 items 2 and 6). The menu and
 // its photos are public reads of the customer entrance, so the store page opens them with no board near. The board
@@ -103,7 +105,88 @@ export type AccessParts = {
   /** The board account this phone tested, and how it reads the chain; undefined while it has none. */
   wallet: () => Promise<Wallet | undefined>;
   now: () => number;
+  /** Enables opsd --dev menu payload normalization ONLY when NU54_P09_DEV_ORIGIN is bound. */
+  devMode?: boolean;
 };
+
+// Matches opsd --dev WonAssetAddr (`tKRW`, 2 decimals) for menu price display in dev/demo builds
+// when no production order contract is bound. Kept unconfirmed (`isPinnedPolicy === false`).
+const DEV_MENU_DISPLAY_PIN: OrderPaymentPin = {
+  chain: 8283,
+  contract: '0x000000000000000000000000000000000000d301',
+  asset: '0x6cc9a40694b62d37708c498f4f767f13807765ea',
+  token: {name: 'NU54 Test KRW', symbol: 'tKRW', label: 'tKRW', decimals: 2},
+};
+
+const LOWER_EVM_ADDR = /^0x[0-9a-f]{40}$/;
+
+function sanitizeDevMetadata(rawMeta: unknown): Record<string, unknown> | undefined {
+  if (!rawMeta || typeof rawMeta !== 'object' || Array.isArray(rawMeta)) return undefined;
+  const meta: Record<string, unknown> = {...(rawMeta as Record<string, unknown>)};
+  if (meta.takeAway === false) delete meta.takeAway;
+  if (meta.taxRefund === false) delete meta.taxRefund;
+  if (meta.taxRefund === true && (meta.tax !== 'vat10' || meta.takeAway !== true)) {
+    delete meta.taxRefund;
+  }
+  return meta;
+}
+
+function normalizeDevMenuPayload(
+  rawBody: Record<string, unknown>,
+  branch: string,
+  fallbackName: string,
+  nowSec: number,
+): Record<string, unknown> {
+  const defaultExpiry = new Date((nowSec + 3600) * 1000).toISOString();
+  const shop =
+    rawBody.shop !== undefined
+      ? rawBody.shop
+      : typeof rawBody.branch === 'string'
+        ? {
+            branch: rawBody.branch,
+            branchLabel:
+              typeof rawBody.label === 'string' && rawBody.label.trim() ? rawBody.label.trim() : fallbackName,
+          }
+        : {branch, branchLabel: fallbackName};
+
+  let orderState = rawBody.orderState;
+  if (orderState && typeof orderState === 'object' && !Array.isArray(orderState)) {
+    const stateObj = {...(orderState as Record<string, unknown>)};
+    if (stateObj.autoKitchen === false) delete stateObj.autoKitchen;
+    if (stateObj.instantTaxRefund && typeof stateObj.instantTaxRefund === 'object' && !Array.isArray(stateObj.instantTaxRefund)) {
+      const itr = {...(stateObj.instantTaxRefund as Record<string, unknown>)};
+      if (typeof itr.minWon === 'number' && Number.isSafeInteger(itr.minWon) && itr.minWon > 0) {
+        itr.minWon = String(itr.minWon);
+      }
+      if (typeof itr.maxWon === 'number' && Number.isSafeInteger(itr.maxWon) && itr.maxWon > 0) {
+        itr.maxWon = String(itr.maxWon);
+      }
+      stateObj.instantTaxRefund = itr;
+    }
+    orderState = stateObj;
+  }
+
+  const catalog = Array.isArray(rawBody.catalog)
+    ? rawBody.catalog.map(entry => {
+        if (!entry || typeof entry !== 'object' || Array.isArray(entry)) return entry;
+        const row = {...(entry as Record<string, unknown>)};
+        if (typeof row.expiresAt !== 'string' || !(Date.parse(row.expiresAt) > nowSec * 1000)) {
+          row.expiresAt = defaultExpiry;
+        }
+        if (row.metadata !== undefined) {
+          row.metadata = sanitizeDevMetadata(row.metadata);
+        }
+        return row;
+      })
+    : rawBody.catalog;
+
+  return {
+    ...rawBody,
+    shop,
+    orderState,
+    catalog,
+  };
+}
 
 const margin = 40; // a request lives 30 seconds and must end before its session does
 const sessionsLimit = 32;
@@ -148,11 +231,25 @@ export class StoreAccess {
     this.current = unconfirmedPolicy(parts.pin, store.merchantId);
     this.sessionsName = `customer-sessions-${this.id}`;
     const name = (kind: string) => `customer-${kind}-${this.id}`;
+    const memoryJournals = new Map<string, string>();
     this.journals = {
-      read: async kind => { const raw = await Http!.loadJournal(name(kind)); return raw === 'null' ? '' : raw; },
-      write: (kind, value) => Http!.saveJournal(name(kind), JSON.stringify(value ?? null)),
+      read: async kind => {
+        if (!Http) return memoryJournals.get(name(kind)) ?? '';
+        const raw = await Http.loadJournal(name(kind));
+        return raw === 'null' ? '' : raw;
+      },
+      write: async (kind, value) => {
+        const serialized = JSON.stringify(value ?? null);
+        if (!Http) {
+          memoryJournals.set(name(kind), serialized);
+          return;
+        }
+        await Http.saveJournal(name(kind), serialized);
+      },
     };
-    this.client = new CommerceClient(this.profile, body => this.exchange(body), walletId, parts.now);
+    const nextRequestId = () =>
+      Http && typeof Http.randomBytes === 'function' ? walletId() : Promise.resolve(makeTravelRequestUuid());
+    this.client = new CommerceClient(this.profile, body => this.exchange(body), nextRequestId, parts.now);
   }
 
   static async open(store: StoreChoice, parts: AccessParts): Promise<StoreAccess> {
@@ -172,9 +269,10 @@ export class StoreAccess {
 
   /** Order sessions outlive the page: each follows one paid order until it ends. They are kept in the sealed journal. */
   private async restore() {
+    if (!Http) return;
     let raw: string;
     try {
-      raw = await Http!.loadJournal(this.sessionsName);
+      raw = await Http.loadJournal(this.sessionsName);
     } catch (error) {
       sessionsNotKept('read', error);
       return;
@@ -191,8 +289,9 @@ export class StoreAccess {
     } catch { /* what was kept does not read as sessions; the board proves again */ }
   }
   private keep() {
+    if (!Http) return Promise.resolve();
     const live = [...this.orders.values()].filter(row => row.expiresAt > this.parts.now()).slice(-sessionsLimit);
-    return Http!.saveJournal(this.sessionsName, JSON.stringify(live)).catch(error => sessionsNotKept('written', error));
+    return Http.saveJournal(this.sessionsName, JSON.stringify(live)).catch(error => sessionsNotKept('written', error));
   }
 
   /**
@@ -267,7 +366,28 @@ export class StoreAccess {
         if (reply.status !== 200 || reply.body === null || typeof reply.body !== 'object') throw new Error('BAD_RESPONSE');
         const {requestId, requestDigest} = bindServiceRequestV2(command,
           {...this.profile, grants: [{domainRef: command.domainRef, objectRef: command.objectRef, operations: [`C3/${command.operation}`]}]}, this.parts.now());
-        const {shop, orderState, catalog, catalogVersion, catalogOptions, catalogPhotos, photo} = reply.body as Record<string, unknown>;
+        const rawBody =
+          command.operation === 'catalog.read' && this.parts.devMode
+            ? normalizeDevMenuPayload(reply.body as Record<string, unknown>, branch, this.store.name, this.parts.now())
+            : (reply.body as Record<string, unknown>);
+        const {shop, orderState, catalog, catalogVersion, catalogOptions, catalogPhotos, photo} = rawBody;
+        if (
+          command.operation === 'catalog.read' &&
+          this.parts.devMode &&
+          !isPinnedPolicy(this.current) &&
+          Array.isArray(catalog)
+        ) {
+          const firstAsset = catalog.find(
+            row => row && typeof row === 'object' && typeof (row as {asset?: unknown}).asset === 'string',
+          ) as {asset?: string} | undefined;
+          if (
+            firstAsset?.asset &&
+            LOWER_EVM_ADDR.test(firstAsset.asset) &&
+            firstAsset.asset !== this.current.asset
+          ) {
+            this.current = unconfirmedPolicy({...this.parts.pin, asset: firstAsset.asset}, this.store.merchantId);
+          }
+        }
         // The public menu tells no count of stock: `available` and `skuAvailable` are 0 (sold out) or 1000 (on sale,
         // the most one order line may ask for). Each row is marked, so no screen shows 1000 as a number left.
         const rows = Array.isArray(catalog) ? catalog.map(row => row && typeof row === 'object' ? {...row, uncounted: true} : row) : catalog;
@@ -430,10 +550,37 @@ const noBoard: PickupBoard = {open: async () => { throw new Error('BOARD_NOT_FOU
  * bound (customerEntranceDeployment.ts). Opening it asks nothing of a board or a server. `board` is how the account
  * proof is asked for; without one the access only uses the sessions it kept.
  */
-export async function openStoreAccess(store: StoreChoice, board: PickupBoard = noBoard, anchor = approvedCustomerEntrance,
-  payment = approvedOrderPayment): Promise<StoreAccess | undefined> {
+export async function openStoreAccess(
+  store: StoreChoice,
+  board: PickupBoard = noBoard,
+  anchor = approvedCustomerEntrance,
+  payment = approvedOrderPayment,
+  devOrigin: string | undefined = devTravelOrigin,
+): Promise<StoreAccess | undefined> {
   const pin = orderPaymentPin(payment);
-  if (!anchor || !ordersWithoutRegistration(anchor, payment) || !pin || !Http) return undefined;
-  return StoreAccess.open(store, {post: nativeEntrance(anchor), origin: anchor.origin, pin, board, wallet: () => testedWallet(pin.rpc),
-    now: () => Math.floor(Date.now() / 1000)});
+  if (anchor && ordersWithoutRegistration(anchor, payment) && pin && Http) {
+    return StoreAccess.open(store, {
+      post: nativeEntrance(anchor),
+      origin: anchor.origin,
+      pin,
+      board,
+      wallet: () => testedWallet(pin.rpc),
+      now: () => Math.floor(Date.now() / 1000),
+    });
+  }
+  // Dev/demo gateway path: active ONLY when NU54_P09_DEV_ORIGIN is bound.
+  // Production builds leave devTravelOrigin === '' and remain strictly fail-closed.
+  const parsedDevOrigin = parseDevTravelOrigin(devOrigin);
+  const devPost = devEntrance(parsedDevOrigin);
+  if (!parsedDevOrigin || !devPost) return undefined;
+  const devPin = pin ?? DEV_MENU_DISPLAY_PIN;
+  return StoreAccess.open(store, {
+    post: devPost,
+    origin: parsedDevOrigin,
+    pin: devPin,
+    board,
+    wallet: () => testedWallet(devPin.rpc),
+    now: () => Math.floor(Date.now() / 1000),
+    devMode: true,
+  });
 }

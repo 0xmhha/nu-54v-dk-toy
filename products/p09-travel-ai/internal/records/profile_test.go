@@ -370,7 +370,7 @@ func TestHybridRecommenderScoringOllamaBoostPIIScrubAndFallback(t *testing.T) {
 	if err != nil {
 		t.Fatalf("deterministic hybrid recommend failed: %v", err)
 	}
-	if detResp.RankingMode != "deterministic_fallback" || detResp.Provider != "deterministic" {
+	if detResp.RankingMode != "deterministic_fallback" || detResp.Provider != "deterministic_fallback" {
 		t.Fatalf("expected deterministic_fallback, got %s / %s", detResp.RankingMode, detResp.Provider)
 	}
 	// Close, foodie-matched, budget-fitting, bookable & tax-free KRWC restaurant should rank #1 over far-luxury!

@@ -70,6 +70,7 @@ type Service struct {
 	catalog        catalogLoader
 	benefit        *BenefitSigner
 	ranker         *Ranker
+	openAI         *OpenAIClient
 	clock          func() time.Time
 	profileStore   ProfileStore
 	conciergeStore ConciergeStore
@@ -113,6 +114,9 @@ func Open(ctx context.Context, database string, grants map[string]Principal) (*S
 }
 
 func (s *Service) Close() {
+	if s.openAI != nil {
+		s.openAI.Close()
+	}
 	if s.escalation != nil {
 		s.escalation.Close()
 	}

@@ -24,6 +24,21 @@ export type MapInfo = {minZoom: number; maxZoom: number; attribution: string};
 
 const regionCode = /^[a-z0-9][a-z0-9_-]{0,47}$/;
 const branchRef = /^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[0-9a-f]{12}$/;
+const SEOUL_DISTRICTS = new Set(['seoul', 'jongno', 'junggu', 'yongsan', 'mapo', 'seongdong']);
+
+/** Returns true when a place's region satisfies the requested region filter (including Seoul districts for `seoul`). */
+export function regionMatches(filter: string, candidate: string | undefined): boolean {
+  if (!candidate) return false;
+  if (candidate === filter) return true;
+  return filter === 'seoul' && SEOUL_DISTRICTS.has(candidate);
+}
+
+/** Returns true when a place advertises Tax-Free capability or its branch is in a known Tax-Free branch set. */
+export function isPlaceTaxFree(place: Place, taxFreeBranches?: ReadonlySet<string>): boolean {
+  if (place.branchRef && taxFreeBranches?.has(place.branchRef)) return true;
+  const caps = place.capabilities ?? [];
+  return caps.some(cap => cap === 'tax_free' || cap === 'instant_tax_free' || cap === 'tax-free');
+}
 
 export function publicOrigin(input: string) {
   // React Native's URL polyfill accepts several malformed authority strings.
@@ -38,6 +53,27 @@ export function publicOrigin(input: string) {
 export function publicSearchURL(endpoint: string, region: string) {
   if (!regionCode.test(region)) throw new Error('Invalid public catalog region');
   return `${publicOrigin(endpoint)}/v1/places?region=${region}`;
+}
+
+const LOOPBACK_DEV_HOSTS = new Set(['127.0.0.1', 'localhost', '[::1]', '10.0.2.2']);
+
+/** Builds the catalog search URL for either strict HTTPS public origins or validated loopback/emulator dev origins. */
+export function travelSearchURL(endpoint: string, region: string, allowDevOrigin = false): string {
+  if (!regionCode.test(region)) throw new Error('Invalid public catalog region');
+  if (!allowDevOrigin) return publicSearchURL(endpoint, region);
+  const candidate = endpoint.trim();
+  const match = /^(https?):\/\/((?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)*[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?|\[[a-f0-9:]+\])(?::([0-9]{1,5}))?\/?$/i.exec(candidate);
+  if (!match || (match[3] && (Number(match[3]) < 1 || Number(match[3]) > 65535))) {
+    throw new Error('Invalid public catalog origin');
+  }
+  const scheme = match[1].toLowerCase();
+  const host = match[2].toLowerCase();
+  if (scheme === 'http' && !LOOPBACK_DEV_HOSTS.has(host)) {
+    throw new Error('Invalid public catalog origin');
+  }
+  const defaultPort = scheme === 'https' ? 443 : 80;
+  const port = match[3] && Number(match[3]) !== defaultPort ? `:${Number(match[3])}` : '';
+  return `${scheme}://${host}${port}/v1/places?region=${region}`;
 }
 
 export function actionBranch(place: Place, action: 'booking' | 'pickup') {
@@ -112,7 +148,7 @@ export function readPublicCatalog(value: unknown, region: string): Catalog {
   if (!['synthetic', 'public'].includes(catalog.environment) ||
       (catalog.version !== undefined && (!Number.isSafeInteger(catalog.version) || catalog.version < 1)) ||
       !Array.isArray(catalog.places) || catalog.places.length > 10000 ||
-      !catalog.places.every(item => item && item.region === region && typeof item.id === 'string' && regionCode.test(item.id) &&
+      !catalog.places.every(item => item && regionMatches(region, item.region) && typeof item.id === 'string' && regionCode.test(item.id) &&
         typeof item.name === 'string' && typeof item.address === 'string' &&
         typeof item.source === 'string' && typeof item.updatedAt === 'string') ||
       new Set(catalog.places.map(item => item.id)).size !== catalog.places.length) {

@@ -89,3 +89,14 @@ test('legal notices list the documents, the licences and the agreements', async 
 test('the version shown is the version built', () => {
   expect(readFileSync(join(__dirname, '../android/app/build.gradle'), 'utf8')).toContain(`versionName "${appVersion}"`);
 });
+
+test('Defect #5: ConsentGate does not mount its own SafeAreaProvider (single root SafeAreaProvider in App prevents Fabric MissingViewState)', async () => {
+  const {SafeAreaProvider} = require('react-native-safe-area-context');
+  await open();
+  expect(tree.root.findAllByType(SafeAreaProvider)).toHaveLength(0);
+  const labels = requiredConsents.map(id => notices.documents.find(item => item.id === id && item.language === 'ko')!.title);
+  for (const label of labels) await tap(label);
+  await tap('동의하고 시작');
+  expect(text()).toContain('지갑 안');
+  expect(tree.root.findAllByType(SafeAreaProvider)).toHaveLength(0);
+});

@@ -20,6 +20,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/0xmhha/nu-54v-dk-toy/products/p09-travel-ai/internal/places"
 	"github.com/jackc/pgx/v5"
 )
 
@@ -176,8 +177,11 @@ type ConciergeMessage struct {
 type OrderStatusSnapshot struct {
 	OrderRef        string `json:"orderRef,omitempty"`
 	SaleID          string `json:"saleId,omitempty"`
+	OrderState      string `json:"orderState,omitempty"`
 	EscrowState     string `json:"escrowState,omitempty"` // locked|delivered|released|disputed|cancelled|expired
+	PickupState     string `json:"pickupState,omitempty"`
 	TaxFreeApplied  bool   `json:"taxFreeApplied,omitempty"`
+	FulfillmentMode string `json:"fulfillmentMode,omitempty"`
 	AmountKRW       int64  `json:"amountKrw,omitempty"`
 	AutoRefundNotes string `json:"autoRefundNotes,omitempty"`
 }
@@ -1545,21 +1549,51 @@ func (s *Service) sendConciergeMessageHandler(w http.ResponseWriter, r *http.Req
 
 	playbook := EvaluatePlaybook(safeUserBody, sess.Category, lang, orderSnap)
 	replyBody := playbook.Reply
-	provider := "deterministic_playbook"
-	if s.ranker != nil {
-		if synth, usedLLM := s.ranker.synthesizeConciergeReply(ctx, safeUserBody, lang, playbook, orderSnap); usedLLM {
-			replyBody = synth
-			provider = "local/" + s.ranker.model
-		}
-	}
+	actions := playbook.Actions
+	recommendEscalate := playbook.RecommendEscalate
+	provider := "playbook_fallback"
 	role := "system_playbook"
-	if strings.HasPrefix(provider, "local/") {
-		role = "assistant"
+
+	// Emergency safety gate FIRST: never invoke OpenAI or local LLM for emergency situations.
+	// Always respond immediately with deterministic 112/119/1330 hotlines and recommendEscalate=true.
+	isEmergency := sess.Category == "emergency" || playbook.Emergency || playbook.Category == "emergency" || playbook.PlaybookID == "emergency_korea_hotlines"
+	if !isEmergency {
+		usedOpenAI := false
+		if s.openAI != nil {
+			nearbyPlaces, allowedPlaceIDs := s.conciergeCatalogContext(ctx, sess, safeUserBody)
+			gptInput := OpenAIConciergeInput{
+				Lang:          lang,
+				Category:      playbook.Category,
+				UserMessage:   safeUserBody,
+				Order:         scrubOrderForOpenAI(orderSnap),
+				NearbyPlaces:  nearbyPlaces,
+				PlaybookFacts: playbook.Reply,
+			}
+			if gptResp, gptErr := s.openAI.SynthesizeConcierge(ctx, gptInput, allowedPlaceIDs); gptErr == nil {
+				replyBody = gptResp.Reply
+				if len(gptResp.Actions) > 0 {
+					actions = gptResp.Actions
+				}
+				if gptResp.ShouldEscalate {
+					recommendEscalate = true
+				}
+				provider = "openai"
+				role = "assistant"
+				usedOpenAI = true
+			}
+		}
+		if !usedOpenAI && s.ranker != nil {
+			if synth, usedLLM := s.ranker.synthesizeConciergeReply(ctx, safeUserBody, lang, playbook, orderSnap); usedLLM {
+				replyBody = synth
+				provider = "local/" + s.ranker.model
+				role = "assistant"
+			}
+		}
 	}
 	assistantMsg, err := s.appendConciergeMessage(r, actor, req.SessionID, req.ConsentRevision, ConciergeMessage{
 		Role:              role,
 		Body:              replyBody,
-		StructuredActions: playbook.Actions,
+		StructuredActions: actions,
 	})
 	if err != nil {
 		authFailure(w, err)
@@ -1572,9 +1606,111 @@ func (s *Service) sendConciergeMessageHandler(w http.ResponseWriter, r *http.Req
 		"playbook":          playbook.PlaybookID,
 		"category":          playbook.Category,
 		"severity":          playbook.Severity,
-		"recommendEscalate": playbook.RecommendEscalate,
+		"recommendEscalate": recommendEscalate,
 		"provider":          provider,
 	})
+}
+
+func scrubOrderForOpenAI(order *OrderStatusSnapshot) *OpenAIConciergeOrder {
+	if order == nil {
+		return nil
+	}
+	orderState := order.OrderState
+	if orderState == "" && order.EscrowState != "" {
+		orderState = "active"
+	}
+	return &OpenAIConciergeOrder{
+		OrderState:             orderState,
+		EscrowState:            order.EscrowState,
+		PickupState:            order.PickupState,
+		InstantTaxFreeEligible: order.TaxFreeApplied,
+		FulfillmentMode:        order.FulfillmentMode,
+	}
+}
+
+func detectRegionHint(message string) string {
+	lower := strings.ToLower(message)
+	switch {
+	case containsAny(lower, "busan", "haeundae", "jagalchi", "gamcheon", "부산", "해운대", "자갈치"):
+		return "busan"
+	case containsAny(lower, "jeju", "aewol", "seongsan", "제주", "애월", "성산"):
+		return "jeju"
+	case containsAny(lower, "gyeongju", "bulguksa", "hwangnidan", "경주", "불국사", "황리단"):
+		return "gyeongju"
+	case containsAny(lower, "seoul", "myeongdong", "jongno", "bukchon", "hongdae", "seongsu", "namsan", "서울", "명동", "종로", "북촌", "홍대", "성수"):
+		return "seoul"
+	default:
+		return ""
+	}
+}
+
+func (s *Service) conciergeCatalogContext(ctx context.Context, sess ConciergeSession, message string) ([]OpenAIConciergePlace, map[string]bool) {
+	if s.catalog == nil {
+		return nil, nil
+	}
+	cat, err := s.catalog(ctx)
+	if err != nil || len(cat.Places) == 0 {
+		return nil, nil
+	}
+	allowed := make(map[string]bool, len(cat.Places))
+	for _, p := range cat.Places {
+		allowed[p.ID] = true
+	}
+
+	regionHint := detectRegionHint(message)
+	selected := make([]OpenAIConciergePlace, 0, 5)
+	added := make(map[string]bool, 5)
+	addPlace := func(p places.Place) {
+		if added[p.ID] || len(selected) >= 5 {
+			return
+		}
+		added[p.ID] = true
+		costStr := ""
+		if p.PlanningCost != nil && p.PlanningUnit != nil {
+			costStr = *p.PlanningCost + " " + *p.PlanningUnit
+		}
+		selected = append(selected, OpenAIConciergePlace{
+			ID:              p.ID,
+			Name:            p.Name,
+			Region:          p.Region,
+			Category:        p.Category,
+			PlanningCost:    costStr,
+			TaxFreeEligible: places.IsTaxFreeEligible(p, nil),
+		})
+	}
+
+	// 1. Linked session place first.
+	if sess.LinkedPlaceID != "" {
+		for _, p := range cat.Places {
+			if p.ID == sess.LinkedPlaceID {
+				addPlace(p)
+				break
+			}
+		}
+	}
+	// 2. Region-matched Tax-Free places, then remaining region-matched places.
+	if regionHint != "" {
+		for _, p := range cat.Places {
+			if places.RegionMatches(regionHint, p.Region) && places.IsTaxFreeEligible(p, nil) {
+				addPlace(p)
+			}
+		}
+		for _, p := range cat.Places {
+			if places.RegionMatches(regionHint, p.Region) {
+				addPlace(p)
+			}
+		}
+	}
+	// 3. Fallback: flagship Tax-Free places, then general places up to 5.
+	for _, p := range cat.Places {
+		if places.IsTaxFreeEligible(p, nil) {
+			addPlace(p)
+		}
+	}
+	for _, p := range cat.Places {
+		addPlace(p)
+	}
+	return selected, allowed
 }
 
 type escalateConciergeRequest struct {

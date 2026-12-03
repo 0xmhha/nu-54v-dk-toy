@@ -4,6 +4,8 @@
 - **기준 리포지토리**: `nu-54v-dk-toy` (Design v3.1 + C-HAL 시뮬레이터 & 09:00 라이브 데모 기준선)
 - **상위 기준 문서**:
   - [SIMULATOR-AND-DEMO-ARCHITECTURE.md](../design-v3/SIMULATOR-AND-DEMO-ARCHITECTURE.md)
+  - [TRAVEL-MAP-GPT-DEMO-ARCHITECTURE.md](../design-v3/TRAVEL-MAP-GPT-DEMO-ARCHITECTURE.md)
+  - [VERIFICATION-RESULTS-REPORT.md](./VERIFICATION-RESULTS-REPORT.md)
   - [VERIFICATION-REPORT-V3.1.md](../design-v3/VERIFICATION-REPORT-V3.1.md)
   - [SYSTEM-ARCHITECTURE-AND-PROTOCOL-DESIGN.md](../design-v3/SYSTEM-ARCHITECTURE-AND-PROTOCOL-DESIGN.md)
   - [DESIGN-V3.1-GAP-CLOSURE-AND-VERIFICATION.md](../design-v3/DESIGN-V3.1-GAP-CLOSURE-AND-VERIFICATION.md)
@@ -210,7 +212,7 @@
   make -C products/p02-user-app lint
   make -C products/p02-user-app test
   ```
-- **Expected Observable Output**: `typecheck` 오류 0건, `eslint` 경고/오류 0건, `legal_notices.py` PASS, Jest **137 suites / 1,589+ tests** 전원 PASS(시뮬레이터 입장·Anvil 계좌 자산 테스트 포함).
+- **Expected Observable Output**: `typecheck` 오류 0건, `eslint` 경고/오류 0건, `legal_notices.py` PASS, Jest **138 suites / 1,612+ tests** 전원 PASS(시뮬레이터 입장·Anvil 계좌·매장 메뉴·지도/외부 내비게이션 테스트 포함).
 - **Pass/Fail Criteria**: 실패/스킵 테스트 0건.
 - **Security / Failure-Mode Check**: `noInternalCodes.test.ts`, `dappGate.test.ts`, `storeAccessTrust.test.ts`가 내부 오류코드 노출 및 비인가 dApp/매장 연결을 차단하는지 확인.
 
@@ -804,16 +806,16 @@
 
 ### 2.9 P09 Travel AI (`TC-P09-01` ~ `TC-P09-06`)
 
-#### `TC-P09-01` P09 Go 빌드, `go vet` 및 `-race` 포함 전체 테스트 (`34/34 PASS`)
+#### `TC-P09-01` P09 Go 빌드, `go vet` 및 `-race` 포함 전체 테스트 (4개 테스트 패키지 PASS)
 - **Product/Scope**: `P09` (`products/p09-travel-ai`)
 - **Preconditions**: Go 1.26+.
 - **Exact Steps / Commands**:
   ```bash
   make -C products/p09-travel-ai build
   make -C products/p09-travel-ai lint
-  (cd products/p09-travel-ai && go test -race ./...)
+  (cd products/p09-travel-ai && go test -race -count=1 ./...)
   ```
-- **Expected Observable Output**: `placesd`, `recordsd`, `erasured`, `erase-worker`, `processor` 빌드 성공, `go vet` 0경고, `go test -race ./...` **34/34 PASS** (데이터 레이스 0건).
+- **Expected Observable Output**: `placesd`, `recordsd`, `erasured`, `erase-worker`, `processor` 빌드 성공, `go vet` 0경고, `go test -race -count=1 ./...` 전체 4개 패키지(`cmd/placesd`, `cmd/recordsd`, `internal/places`, `internal/records`) PASS (데이터 레이스 0건).
 - **Pass/Fail Criteria**: 실패/레이스 0건.
 - **Security / Failure-Mode Check**: `Service.Close()` 시 메모리 내 보관 키/시크릿 제로화 확인.
 
@@ -879,6 +881,13 @@
 - **Expected Observable Output**: `review`, `visit-claim`, `profile`, `concierge`, `memory`, `recap` 6종 삭제 요청 접수 → 영수증 발급 → `GET /v1/restore/fences` 및 `POST /v1/restore/apply`로 백업 복원 시 삭제 대장 대상이 재노출되지 않도록 펜스 차단.
 - **Pass/Fail Criteria**: 삭제 후 재조회 `0`건, 백업 복원 시 삭제 대상 부활 `0`건.
 - **Security / Failure-Mode Check**: 타인의 `subject` UUID로 삭제 조회/적용 시도 시 거부.
+
+> [!NOTE]
+> **Travel Map (OSM Proxy) + Public Store Menu + 라이브 OpenAI GPT 통합 게이트웨이 검증 (`deploy/demo`)**:
+> 모의 업스트림(`:18080`) 및 **라이브 OpenAI API (`https://api.openai.com/v1`, `gpt-4o-mini`, `OPENAI_TIMEOUT_MS=12000`)** 양쪽 모두 `11/11 PASS (exit 0)` 검증 완료:
+> ```bash
+> node deploy/demo/verify-travel-gpt.mjs --gateway http://127.0.0.1:18180 --require-openai
+> ```
 
 ---
 
@@ -1111,17 +1120,32 @@
 
 ## 4. 마스터 최종 승인 매트릭스 (Master Sign-Off Matrix)
 
-| 제품 / 범위 | 담당 역할 | 할당 TC 수 | TC 범위 | 시뮬레이터/로컬 검증 (`22:00` 전) | 실기/시험망/스왑-인 (`22:00` 후) | 차단 사유 / 비고 | 최종 서명 & 일시 |
+> **실측 갱신일**: 2026-12-03 · 상세 수치 및 결함 조치 내역은 [VERIFICATION-RESULTS-REPORT.md](./VERIFICATION-RESULTS-REPORT.md) 참조.
+> 아래 표는 실제로 실행 완료된 검증만 `[x]`로 체크하며, 미실행된 실물 보드(`TC-SIM-08`)·`02:55 KST` 이후 `setSpender`(`TC-P06-06`)·클라우드 배포(`TC-P05-08`/`TC-P10-05`)·시험망 스모크(`TC-P07-04`/`TC-P10-08`)·`08:30` 리허설(`TC-E2E-08`)은 `[ ]` 미체크 상태로 유지한다.
+
+| 제품 / 범위 | 담당 역할 | 할당 TC 수 | TC 범위 | 시뮬레이터/로컬 검증 (`22:00` 전) | 실기/시험망/클라우드 (`22:00` 후) | 차단 사유 / 비고 | 최종 서명 & 일시 |
 | :--- | :--- | :---: | :--- | :---: | :---: | :--- | :--- |
-| **P01-Sim & P01-FW** | Firmware & C-HAL QA | **8** | `TC-SIM-01` ~ `08` | `[ ] PASS / [ ] FAIL` | `[ ] PASS / [ ] FAIL` | 22:00 이후 실물 1대만 플래싱 | |
-| **P02 User App** | Mobile QA | **7** | `TC-P02-01` ~ `07` | `[ ] PASS / [ ] FAIL` | `[ ] PASS / [ ] FAIL` | `adb -s <SERIAL>` 격리 필수 | |
-| **P03 Cloud MPC** | MPC / Crypto QA | **5** | `TC-P03-01` ~ `05` | `[ ] PASS / [ ] FAIL` | `[ ] N/A (독립)` | `real-test` + `db-test` | |
-| **P04 Merchant Kiosk** | Kiosk / BLE QA | **6** | `TC-P04-01` ~ `06` | `[ ] PASS / [ ] FAIL` | `[ ] PASS / [ ] FAIL` | Tax-Free `reconcile` 보존 확인 | |
-| **P05 Backoffice & Web** | Backend / Web QA | **8** | `TC-P05-01` ~ `08` | `[ ] PASS / [ ] FAIL` | `[ ] PASS / [ ] FAIL` | Vercel `/ops/` + CDP `:9222` | |
-| **P06 Contracts** | Smart Contract QA | **6** | `TC-P06-01` ~ `06` | `[ ] PASS / [ ] FAIL` | `[ ] PASS / [ ] FAIL` | **02:55 KST 후 `setSpender` 필수** | |
-| **P07 Indexer** | Data / Chainview QA | **5** | `TC-P07-01` ~ `05` | `[ ] PASS / [ ] FAIL` | `[ ] PASS / [ ] FAIL` | 듀얼체인 워터마크 + CORS | |
-| **P08 Market Services** | Market / Keeper QA | **5** | `TC-P08-01` ~ `05` | `[ ] PASS / [ ] FAIL` | `[ ] N/A (격리)` | `market-integration` + L06 | |
-| **P09 Travel AI** | AI / Privacy QA | **6** | `TC-P09-01` ~ `06` | `[ ] PASS / [ ] FAIL` | `[ ] PASS / [ ] FAIL` | `-race`, PII 마스킹, 양방향 P05 | |
-| **P10 Platform** | Release / DB QA | **8** | `TC-P10-01` ~ `08` | `[ ] PASS / [ ] FAIL` | `[ ] PASS / [ ] FAIL` | Supabase `:5432` + `field-purpose` | |
-| **E2E Journeys** | Principal Demo Lead | **8** | `TC-E2E-01` ~ `08` | `[ ] PASS / [ ] FAIL` | `[ ] PASS / [ ] FAIL` | 08:30–09:00 리허설 게이트 | |
-| **합계 (Total)** | **All Teams** | **72** | **`P01-Sim`..`P10` + `E2E`** | **`[ ] / 72`** | **`[ ] / 62`** | **Release Gate: 100% PASS** | |
+| **P01-Sim & P01-FW** | Firmware & C-HAL QA | **8** | `TC-SIM-01` ~ `08` | `[x] 7/8 PASS` (`TC-SIM-01`~`07` + `08` 호스트/NCS 빌드) | `[ ] PENDING` (`TC-SIM-08` 실물 플래싱) | `TC-SIM-08` 22:00 이후 실물 1대 단독 플래싱·수동 인수 대기 | `Verifier (Sim)` · 2026-12-03 |
+| **P02 User App** | Mobile QA | **7** | `TC-P02-01` ~ `07` | `[x] 7/7 PASS` (`138/138` Jest · `emulator-5580` E2E · Xcode 빌드) | `[ ] PENDING` (실물 폰 BLE H-05 스왑-인) | `adb -s emulator-5580` 격리 완료, 실물 태블릿 미접촉 | `Verifier (Sim/Emu)` · 2026-12-03 |
+| **P03 Cloud MPC** | MPC / Crypto QA | **5** | `TC-P03-01` ~ `05` | `[x] 5/5 PASS` (`real-test` + `db-test` + `MULTI=1`) | `N/A (독립)` | PG 15 `16/16` + 6-프로세스 세레모니 PASS | `Verifier (Local)` · 2026-12-03 |
+| **P04 Merchant Kiosk** | Kiosk / BLE QA | **6** | `TC-P04-01` ~ `06` | `[x] 6/6 PASS` (`35/35` Jest · `172`건 주문 · `emulator-5580`) | `[ ] PENDING` (실물 태블릿 BLE 스왑-인) | Tax-Free `reconcile` 보존·키오스크 UI `fatal=0` 확인 | `Verifier (Sim/Emu)` · 2026-12-03 |
+| **P05 Backoffice & Web** | Backend / Web QA | **8** | `TC-P05-01` ~ `08` | `[x] 7/8 PASS` (`11/11` Web · `vite build` · CDP `:9222` `0x8d` `200`) | `[ ] PENDING` (`TC-P05-08` 라이브 Vercel 배포) | `TC-P05-08` 로컬 `vite build`·`vercel.json` 정적 완료, 클라우드 URL 대기 | `Verifier (Local/CDP)` · 2026-12-03 |
+| **P06 Contracts** | Smart Contract QA | **6** | `TC-P06-01` ~ `06` | `[x] 5/6 PASS` (Dual-Anvil `28/28` flows PASS) | `[ ] PENDING` (`TC-P06-06` `setSpender`) | **2026-12-04 02:55 KST 후 `ChargeDeposit.setSpender` 필수** | `Verifier (Anvil)` · 2026-12-03 |
+| **P07 Indexer** | Data / Chainview QA | **5** | `TC-P07-01` ~ `05` | `[x] 4/5 PASS` (`TC-P07-01`~`03`,`05` PG 15 + Dual-Anvil) | `[ ] PENDING` (`TC-P07-04` 시험망 스모크) | `/v2/explorer/exchange` `200` + CORS 확인 (`TC-P07-04` 미실행) | `Verifier (Local)` · 2026-12-03 |
+| **P08 Market Services** | Market / Keeper QA | **5** | `TC-P08-01` ~ `05` | `[x] 2/5 PASS` (`TC-P08-01`,`02` `market-integration` `6.38s`) | `N/A (격리)` | `TC-P08-03`~`05` 단독 필터/L06 Playwright 미실행 | `Verifier (Local)` · 2026-12-03 |
+| **P09 Travel AI** | AI / Privacy QA | **6** | `TC-P09-01` ~ `06` | `[x] 6/6 PASS` (`-race` 4패키지 · OSM · PII `0`유출 · 게이트웨이 `11/11`) | `[x] PASS` (라이브 OpenAI `gpt-4o-mini` `11/11`) | `TC-P09-03`,`05` 라이브 OpenAI `provider: "openai"` (`4,583 ms`/`1,694 ms`), 응급 `2 ms` 확인 | `Verifier (Live GPT)` · 2026-12-03 |
+| **P10 Platform** | Release / DB QA | **8** | `TC-P10-01` ~ `08` | `[x] 6/8 PASS` (`14/14` 적합성 · `7/7` ABI · PG 15 `022` · `baseline` · 링크) | `[ ] PENDING` (`TC-P10-05` 실 Supabase 클라우드 · `TC-P10-08`) | Supabase PG 15 로컬 드라이런 `anon_privs=0` PASS, 실 클라우드 적용 대기 | `Verifier (Local)` · 2026-12-03 |
+| **E2E Journeys** | Principal Demo Lead | **8** | `TC-E2E-01` ~ `08` | `[x] 7/8 PASS` (`TC-E2E-01`~`07` 시뮬레이터·에뮬레이터·라이브 GPT) | `[ ] PENDING` (`TC-E2E-08` `08:30` 리허설) | `TC-E2E-04` 라이브 OpenAI PASS, `TC-E2E-08` 2026-12-04 08:30–09:00 KST 리허설 예정 | `Verifier (Live/Emu)` · 2026-12-03 |
+| **합계 (Total)** | **All Teams** | **72** | **`P01-Sim`..`P10` + `E2E`** | **`[x] 65 / 72` (라이브 OpenAI + 로컬·시뮬레이터 포함)** | **`[ ] 7` 잔여 게이트 대기** | **미체크 항목: `TC-SIM-08` 실물 플래싱 · `TC-P05-08` Vercel · `TC-P06-06` `02:55` `setSpender` · `TC-P07-04` · `TC-P10-05` Supabase · `TC-P10-08` · `TC-E2E-08` `08:30` 리허설** | |
+
+### 4.1 주요 항목별 체크 상태 상세 (Executed `[x]` vs Pending `[ ]`)
+- `[x]` `TC-SIM-01` ~ `TC-SIM-07`: C-HAL 53/53 빌드(`0` 경고), `c_hal_unit` 6/6, `diff_parity` 6/6, Chrome CDP `WS: LIVE`, 6종 장애 주입 PASS
+- `[ ]` `TC-SIM-08`: 호스트/NCS 3종 빌드 완료, **22:00 KST 이후 실물 보드 플래싱(`fw.py flash`) 및 물리 수동 인수 미실행**
+- `[x]` `TC-P02-01` ~ `TC-P02-07`: `typecheck`/ESLint `0`, Jest `138/138 (1,612/1,612)`, `emulator-5580` (`won-wallet` 6/6 + OSM 지도/매장 메뉴/GPT 컨시어지·리캡 E2E, `FATAL=0`), Xcode `iphonesimulator` 빌드 PASS
+- `[x]` `TC-P05-01` ~ `TC-P05-07`: Go 테스트 + P05 Web `11/11` (`consoleHardening.mjs` 포함) + `vite build` + Chrome CDP `:9222` `0x8d` `200 OK` + 커스텀 `P05_SUPPORT_HMAC_SECRET` 동기화 PASS
+- `[ ]` `TC-P05-08` (클라우드): `vercel.json` 로컬 정적·빌드 검증 PASS, **라이브 Vercel `/ops/` 클라우드 배포 검증 미실행**
+- `[x]` `TC-P06-01` ~ `TC-P06-05`: Dual-Anvil 28/28 flows PASS
+- `[ ]` `TC-P06-06`: **2026-12-04 02:55 KST 이후 Sepolia `ChargeDeposit.setSpender` 실행 대기**
+- `[x]` `TC-P09-01` ~ `TC-P09-06` (`TC-P09-03`, `TC-P09-05` 라이브 OpenAI 포함) & `TC-E2E-04`: `go test -race -count=1 ./...` 4개 패키지 PASS, `placesd --dev` OSM 타일 프록시·디스크 캐시 PASS, PII 스크러빙 `0`유출(`piiLeakDetected: false`), **라이브 OpenAI API (`gpt-4o-mini`)** `verify-travel-gpt.mjs --gateway http://127.0.0.1:18180 --require-openai` **11/11 PASS (exit 0)**, 응급 `119` `2 ms` 결정론적 단락, `demo-gateway` `node --test` **13/13 PASS**
+- `[x]` `TC-P10-01` ~ `04`, `06(baseline)`, `07` + PG 15 드라이런(`022` 포함): `run_conformance.py` 14/14, `test_abi_manifest_parity.py` 7/7, `test_composition.py` PASS, Supabase PG 15 드라이런 `anon_privs=0` PASS
+- `[ ]` `TC-P07-04` (공개 시험망 스모크), `TC-P10-05` (실 Supabase 클라우드), `TC-P10-08` (`make testnet-consumer-smoke`), `TC-E2E-08` (`08:30` 라이브 리허설): **실행 대기**

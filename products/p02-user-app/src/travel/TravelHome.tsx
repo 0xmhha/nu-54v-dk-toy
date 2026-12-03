@@ -15,11 +15,44 @@ import {TravelPrivate, type PrivateTravelScreen} from './TravelPrivate.tsx';
 import {TravelConciergeScreen} from './TravelConciergeScreen.tsx';
 import {TravelMemoriesScreen} from './TravelMemoriesScreen.tsx';
 import {TravelProfileScreen} from './TravelProfileScreen.tsx';
-import {activeConsentFor, consentScope, privateTravel, privateTravelPolicies, travelID, type Consent, type Purpose} from './privateClient.ts';
-import type {TravelV3Client} from './travelV3Client.ts';
-import {approvedTravelOrigin} from './publicDeployment.ts';
+import {
+  activeConsentFor,
+  configureTravelDevBaseUrl,
+  getTravelDevBaseUrl,
+  parseDevTravelOrigin,
+  privateTravel,
+  privateTravelPolicies,
+  travelID,
+  type Consent,
+  type Purpose,
+  type TravelPolicy,
+} from './privateClient.ts';
+import {
+  ensureTravelConsent,
+  formatDistanceKm,
+  TravelV3Client,
+  type NearbyPlaceItem,
+} from './travelV3Client.ts';
+import {approvedTravelOrigin, devTravelOrigin} from './publicDeployment.ts';
 import {orderMoney, orderUnits, type Shown} from '../wallet/tokens.ts';
-import {actionBranch, defaultPlaceFilters, filterPlaces, geographicPoint, publicOrigin, publicSearchURL, publishedOpening, readPublicCatalog, type PlaceFilters, type Catalog, type MapInfo, type Place, type Region} from './catalog.ts';
+import {
+  actionBranch,
+  defaultPlaceFilters,
+  filterPlaces,
+  geographicPoint,
+  isPlaceTaxFree,
+  publicOrigin,
+  publishedOpening,
+  readPublicCatalog,
+  travelSearchURL,
+  type PlaceFilters,
+  type Catalog,
+  type MapInfo,
+  type Place,
+  type Region,
+} from './catalog.ts';
+import {buildExternalMapLinks, openExternalNavigation, type ExternalMapProvider} from './externalMapLinks.ts';
+import {formatKSTDateTime} from './kstFormat.ts';
 
 export type {TravelBookingScope} from './BookingPaymentTerms.tsx';
 
@@ -113,6 +146,7 @@ export function TravelHome({
   initialAnchor,
   initialV3Screen,
   initialTaxFreeBranches,
+  openStore,
 }: {
   back: () => void;
   backLabel?: string;
@@ -122,6 +156,7 @@ export function TravelHome({
   initialAnchor?: MapAnchor;
   initialV3Screen?: 'concierge' | 'profile' | 'memories';
   initialTaxFreeBranches?: string[];
+  openStore?: (branchRef?: string) => void;
 }) {
   const [endpoint, setEndpoint] = useState('');
   const [privateTravelOpen, setPrivateTravelOpen] = useState<PrivateTravelScreen>();
@@ -129,6 +164,8 @@ export function TravelHome({
   const [stayAnchor, setStayAnchor] = useState<MapAnchor | undefined>(initialAnchor);
   const [v3Consents, setV3Consents] = useState<Consent[] | undefined>(undefined);
   const [discoveredTaxFreeBranches, setDiscoveredTaxFreeBranches] = useState<string[]>(initialTaxFreeBranches ?? []);
+  const [nearbyItems, setNearbyItems] = useState<NearbyPlaceItem[]>([]);
+  const [nearbyLoading, setNearbyLoading] = useState(false);
   const [myTrip, setMyTrip] = useState(false);
   const [myTripBooking, setMyTripBooking] = useState<TravelBookingScope>();
   const [myTripBookingError, setMyTripBookingError] = useState(false);
@@ -231,32 +268,29 @@ export function TravelHome({
   const grantV3Consent = useCallback(
     async (purpose: Purpose): Promise<Consent | undefined> => {
       const current = v3Consents?.find(c => c.purpose === purpose);
-      if (v3Client && typeof v3Client.grantConsent === 'function') {
-        const reqKey = Http ? await travelID() : '11111111-1111-4111-8111-111111111111';
-        const granted = await v3Client.grantConsent({
-          purpose,
-          expectedRevision: current?.revision ?? 0,
-          policyVersion: current?.policyVersion ?? 1,
-          recipient: current?.recipient ?? 'travel-records',
-          requestKey: reqKey,
-          accept: true,
-          expiresAt: new Date(Date.now() + 14 * 24 * 3600_000).toISOString(),
-        });
-        setV3Consents(prev => [...(prev ?? []).filter(c => c.purpose !== granted.purpose), granted]);
-        return granted;
+      const client = v3Client ?? new TravelV3Client();
+      let consentPolicy: TravelPolicy | undefined;
+      try {
+        const policies = await privateTravelPolicies();
+        consentPolicy = policies.find(p => p.purpose === purpose);
+      } catch {
+        // Dev mode or standalone mocks may not expose native policies; fall back to default 'p09' policy.
       }
-      const policies = await privateTravelPolicies();
-      const policy = policies.find(p => p.purpose === purpose) ?? {
+      let requestKey: string | undefined;
+      try {
+        if (Http && typeof Http.randomBytes === 'function') {
+          requestKey = await travelID();
+        }
+      } catch {
+        requestKey = undefined;
+      }
+      const granted = await ensureTravelConsent({
+        client,
         purpose,
-        version: current?.policyVersion ?? 1,
-        recipient: current?.recipient ?? 'travel-records',
-        maxLifetimeSeconds: 14 * 24 * 3600,
-        targetRequired: false,
-      };
-      const reqKey = await travelID();
-      const body = consentScope(policy, current, '', reqKey, true);
-      const reply = await privateTravel<{consent?: Consent} & Partial<Consent>>('/consents', body, 'POST');
-      const granted = (reply.consent ?? reply) as Consent;
+        current,
+        policy: consentPolicy,
+        requestKey,
+      });
       setV3Consents(prev => [...(prev ?? []).filter(c => c.purpose !== granted.purpose), granted]);
       return granted;
     },
@@ -267,19 +301,44 @@ export function TravelHome({
     (target: string) => {
       const clean = target.trim();
       const lower = clean.toLowerCase();
-      if (lower === 'recap' || lower.startsWith('recap:') || lower === 'memories' || lower === 'open_recap' || lower === 'trip_recap') {
+      if (
+        lower === 'tripendreturn' ||
+        lower === 'recap' ||
+        lower.startsWith('recap:') ||
+        lower === 'memories' ||
+        lower === 'open_recap' ||
+        lower === 'trip_recap' ||
+        lower === 'travelmemories'
+      ) {
         setV3Screen('memories');
         return;
       }
-      if (lower === 'profile' || lower === 'recommendations' || lower === 'travel_profile') {
+      if (
+        lower === 'travelprofile' ||
+        lower === 'profile' ||
+        lower === 'recommendations' ||
+        lower === 'travel_profile'
+      ) {
         setV3Screen('profile');
         return;
       }
-      if (lower === 'map' || lower === 'travel_map') {
+      if (lower === 'travelmap' || lower === 'map' || lower === 'travel_map' || lower === 'open_map') {
         setV3Screen(undefined);
         setMyTrip(false);
-        if (endpoint) {
-          run(openMap, '지도를 불러오지 못했습니다. 목록에서 같은 장소를 볼 수 있습니다.').catch(() => {});
+        const targetOrigin = endpoint || parseDevTravelOrigin(devTravelOrigin) || '';
+        if (targetOrigin) {
+          const fallbackRegion = !catalog
+            ? (regions.find(r => r.code === 'seoul') ?? regions[0] ?? {code: 'seoul', name: '서울'})
+            : undefined;
+          run(async () => {
+            if (!endpoint && targetOrigin) {
+              setEndpoint(targetOrigin);
+            }
+            if (fallbackRegion) {
+              await search(fallbackRegion, false, true, targetOrigin);
+            }
+            await openMap(targetOrigin);
+          }, '지도를 불러오지 못했습니다. 목록에서 같은 장소를 볼 수 있습니다.').catch(() => {});
         }
         return;
       }
@@ -298,27 +357,49 @@ export function TravelHome({
         select(directPlace);
         return;
       }
-      if (lower === 'check_order' || lower === 'orders' || lower.startsWith('order:') || lower === 'booking') {
+      if (
+        lower === 'orderpayment' ||
+        lower === 'customerorders' ||
+        lower === 'check_order' ||
+        lower === 'orders' ||
+        lower.startsWith('order:') ||
+        lower === 'booking' ||
+        lower === 'tax_free' ||
+        lower === 'checkout'
+      ) {
         setV3Screen(undefined);
+        // Only jump directly to a store page when a specific place is currently selected;
+        // otherwise pass undefined so StoreFinder opens the live Store Directory list.
+        const selectedBranch = place?.branchRef;
+        if (
+          openStore &&
+          lower !== 'booking' &&
+          (selectedBranch ||
+            lower === 'orderpayment' ||
+            lower === 'customerorders' ||
+            lower === 'orders' ||
+            lower === 'check_order' ||
+            lower.startsWith('order:') ||
+            lower === 'checkout' ||
+            lower === 'tax_free')
+        ) {
+          openStore(selectedBranch);
+          return;
+        }
         if (pickup) {
           setCheckout({branch: pickup, pickup: true});
           return;
         }
+        if (lower === 'tax_free' || lower === 'checkout') {
+          setV3Screen('profile');
+          return;
+        }
         setMyTrip(true);
         openMyTripBooking().catch(() => {});
-        return;
-      }
-      if (lower === 'tax_free' || lower === 'checkout') {
-        setV3Screen(undefined);
-        if (pickup) {
-          setCheckout({branch: pickup, pickup: true});
-        } else {
-          setV3Screen('profile');
-        }
       }
     },
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [catalog?.places, endpoint, pickup],
+    [catalog, endpoint, openStore, pickup, place?.branchRef, regions],
   );
   useEffect(() => {
     setCancelling(undefined);
@@ -376,7 +457,11 @@ export function TravelHome({
   }
 
   async function workspace() {
-    const origin = publicOrigin(approvedTravelOrigin);
+    const devOrigin = parseDevTravelOrigin(devTravelOrigin);
+    const origin = devOrigin ?? publicOrigin(approvedTravelOrigin);
+    if (devOrigin && !getTravelDevBaseUrl()) {
+      configureTravelDevBaseUrl(devOrigin);
+    }
     const options = await publicJSON(`${origin}/v1/region-options`) as Region[];
     if (!Array.isArray(options) || !options.every(item => item && typeof item.code === 'string' && typeof item.name === 'string')) {
       throw new Error('Invalid published regions');
@@ -384,6 +469,65 @@ export function TravelHome({
     setEndpoint(origin);
     setRegions(options);
   }
+
+  const loadNearbyPlaces = useCallback(async (): Promise<void> => {
+    const anchorTarget =
+      stayAnchor ??
+      (place && typeof place.latitude === 'number' && typeof place.longitude === 'number'
+        ? {latitude: place.latitude, longitude: place.longitude, label: place.name}
+        : undefined) ??
+      (() => {
+        const firstGeo = (catalog?.places ?? []).find(
+          item => typeof item.latitude === 'number' && typeof item.longitude === 'number',
+        );
+        return firstGeo
+          ? {latitude: firstGeo.latitude!, longitude: firstGeo.longitude!, label: firstGeo.name}
+          : undefined;
+      })();
+    if (!anchorTarget) {
+      setMessage('주변 추천을 조회할 기준 위치 좌표가 없습니다.');
+      return;
+    }
+    setNearbyLoading(true);
+    setMessage('');
+    try {
+      const client = v3Client ?? new TravelV3Client();
+      const res = await client.nearbyPlaces({
+        latitude: anchorTarget.latitude,
+        longitude: anchorTarget.longitude,
+        radiusKm: 5,
+        ...(region?.code ? {region: region.code} : {}),
+        ...(taxFreeBranchList.length > 0 ? {taxFreeBranches: taxFreeBranchList} : {}),
+        limit: 6,
+      });
+      const list = Array.isArray(res?.places) ? res.places : [];
+      setNearbyItems(list);
+      const discovered = list
+        .filter(item => item.taxFreeEligible && typeof item.place.branchRef === 'string')
+        .map(item => item.place.branchRef as string);
+      if (discovered.length > 0) mergeDiscoveredTaxFree(discovered);
+    } catch {
+      setMessage('주변 추천 장소를 불러오지 못했습니다. 잠시 후 다시 시도하세요.');
+    } finally {
+      setNearbyLoading(false);
+    }
+  }, [catalog?.places, mergeDiscoveredTaxFree, place, region?.code, stayAnchor, taxFreeBranchList, v3Client]);
+
+  const handleOpenExternalNav = useCallback(async (provider: ExternalMapProvider, target: Place): Promise<void> => {
+    if (typeof target.latitude !== 'number' || typeof target.longitude !== 'number') {
+      setMessage('공개 좌표가 없는 장소입니다.');
+      return;
+    }
+    const res = await openExternalNavigation(provider, {
+      name: target.name,
+      latitude: target.latitude,
+      longitude: target.longitude,
+      address: target.address,
+    });
+    if (!res.ok) {
+      setMessage('외부 지도 앱을 열지 못했습니다. 주소를 복사해 검색해 주세요.');
+    }
+  }, []);
 
   const loadPaymentBookings = useCallback(async () => {
     if (!bookingScope) return;
@@ -463,8 +607,9 @@ export function TravelHome({
     mapRequest.current?.abort();
   }, []);
 
-  async function search(next: Region, revalidate = false) {
-    if (running.current && !mapRequest.current) return;
+  async function search(next: Region, revalidate = false, bypassRunningGuard = false, originOverride?: string) {
+    if (!bypassRunningGuard && running.current && !mapRequest.current) return;
+    const activeEndpoint = originOverride ?? endpoint;
     searchRequest.current?.abort();
     mapRequest.current?.abort();
     const request = new AbortController();
@@ -473,7 +618,8 @@ export function TravelHome({
     setMessage('');
     setRetryRegion(next);
     try {
-      const payload = await publicJSON(publicSearchURL(endpoint, next.code), revalidate, request.signal);
+      const allowDevOrigin = Boolean(parseDevTravelOrigin(devTravelOrigin));
+      const payload = await publicJSON(travelSearchURL(activeEndpoint, next.code, allowDevOrigin), revalidate, request.signal);
       if (request.signal.aborted) return;
       const found = readPublicCatalog(payload, next.code);
       const last = publication.current;
@@ -523,11 +669,12 @@ export function TravelHome({
     setMessage('');
   }
 
-  async function openMap() {
+  async function openMap(originOverride?: string) {
+    const activeEndpoint = originOverride ?? endpoint;
     const request = new AbortController();
     mapRequest.current = request;
     try {
-      const info = await publicJSON(`${endpoint}/v1/map`, false, request.signal) as MapInfo;
+      const info = await publicJSON(`${activeEndpoint}/v1/map`, false, request.signal) as MapInfo;
       if (request.signal.aborted) return;
       if (!Number.isInteger(info.minZoom) || !Number.isInteger(info.maxZoom) ||
           info.minZoom < 0 || info.maxZoom > 19 || info.minZoom > info.maxZoom ||
@@ -761,6 +908,7 @@ export function TravelHome({
     consents={v3Consents}
     onGrantConsent={grantV3Consent}
     initialPlace={place}
+    places={catalog?.places}
     onBack={() => setV3Screen(undefined)} />;
   if (privateTravelOpen) return <TravelPrivate back={() => setPrivateTravelOpen(undefined)}
     backLabel={myTrip ? '내 여행으로 돌아가기' : undefined} initialScreen={privateTravelOpen}
@@ -813,7 +961,7 @@ export function TravelHome({
     return <View key={item.id} style={styles.item}>
       <Text selectable>{`예약 참조 ${item.id}`}</Text>
       <Text>{bookingStates[item.state] ?? '예약 상태 확인 중'} · {item.partySize}명</Text>
-      <Text>{new Date(item.expiresAt).toLocaleString()}</Text>
+      <Text>{formatKSTDateTime(item.expiresAt, true)}</Text>
       <Text>{`총액 ${amount((paidUnits(item.deposit, item.asset) + paidUnits(item.balance, item.asset)).toString(), item.asset)}`}</Text>
       <Text>예약금 {amount(item.deposit, item.asset)} · 잔금 {amount(item.balance, item.asset)}</Text>
       {paidAmount === fullAmount && <Text>{item.balance === '0' ? '예약금 지급이 확인됐어요' : '예약금과 잔금이 확인됐어요'}</Text>}
@@ -847,7 +995,7 @@ export function TravelHome({
         <Text>{leg.kind === 'deposit' ? '예약금' : '잔금'} {amount(leg.amount, item.asset)}</Text>
         <Text>{leg.state === 'paid' ? '지급 확정' : leg.state === 'closed' ? '지급 종료' :
           leg.state === 'preview' ? '견적 요청 전' : leg.state === 'issued' ? '견적 발행 · 지급 미확정' : '지급 확인 중'}</Text>
-        {!!leg.lastObservedAt && <Text>마지막 조회 {new Date(leg.lastObservedAt).toLocaleString()}</Text>}
+        {!!leg.lastObservedAt && <Text>마지막 조회 {formatKSTDateTime(leg.lastObservedAt, true)}</Text>}
         {!!leg.receiptRef && <Text selectable>원 지급 영수증 {leg.receiptRef}</Text>}
         {leg.refunded !== '0' && <Text>{`확정 환불 ${amount(leg.refunded, item.asset, 'refund')}`}</Text>}
         {leg.refundState === 'waiting-payment' && <Text>원 지급 확인 후 환불 여부 조회</Text>}
@@ -932,13 +1080,37 @@ export function TravelHome({
       <View style={styles.row}>
         <Action label="목록" selected={mode === 'list'} onPress={() => {mapRequest.current?.abort(); setMode('list');}} />
         <Action label="지도" selected={mode === 'map'} disabled={busy} onPress={() => {run(openMap, '지도를 불러오지 못했습니다. 목록에서 같은 장소를 볼 수 있습니다.');}} />
+        <Action label={nearbyLoading ? '주변 추천 조회 중…' : '주변 추천 장소 보기'} disabled={busy || nearbyLoading} onPress={() => {loadNearbyPlaces().catch(() => {});}} />
         {region && <Action label="공개 장소 정보 다시 조회" disabled={busy || !!pending}
           onPress={() => {search(region, true);}} />}
       </View>
+      {nearbyItems.length > 0 && mode === 'list' && (
+        <View style={styles.nearbyCard} testID="travel-home-nearby-list">
+          <Text style={styles.nearbyTitle}>
+            {stayAnchor?.label ? `${stayAnchor.label} 주변 추천 장소` : '기준 위치 주변 추천 장소'}
+          </Text>
+          {nearbyItems.map(item => (
+            <View key={item.place.id} style={styles.nearbyRow}>
+              <Action label={item.place.name} disabled={busy || !!pending} onPress={() => select(item.place)} />
+              <Text style={styles.nearbyMeta}>
+                {[
+                  formatDistanceKm(item.distanceKm),
+                  item.walkMinutes !== undefined ? `도보 ${item.walkMinutes}분` : '',
+                  item.transitMinutes !== undefined ? `대중교통 ${item.transitMinutes}분` : '',
+                  item.taxFreeEligible || isPlaceTaxFree(item.place, taxFreeBranchSet) ? '즉시 면세 · Tax-Free' : '',
+                ]
+                  .filter(Boolean)
+                  .join(' · ')}
+              </Text>
+            </View>
+          ))}
+        </View>
+      )}
       {mode === 'map' && mapInfo && pagePlaces.length > 0 && <>
         <TravelMap key={`${region?.code}/${mapAttempt}/${pagePlaces.find(geographicPoint)?.id ?? ''}`}
           origin={endpoint} info={mapInfo} places={pagePlaces} select={select} fallback={() => setMode('list')}
-          disabled={busy || !!pending} anchor={stayAnchor} taxFreeBranches={taxFreeBranchSet} />
+          disabled={busy || !!pending} anchor={stayAnchor} taxFreeBranches={taxFreeBranchSet}
+          onOpenStore={openStore} nearbyItems={nearbyItems} />
         {pagePlaces.some(item => !geographicPoint(item)) && <Text>좌표가 공개되지 않은 장소는 목록에서 확인할 수 있습니다.</Text>}
       </>}
       {mode === 'list' && pagePlaces.map(result => <View key={result.id} style={styles.item}>
@@ -946,7 +1118,16 @@ export function TravelHome({
         <Text>{result.address}</Text>
         <Text>{result.source} · {result.updatedAt}</Text>
         <Text>{openingLabel(result, clock)}</Text>
+        {isPlaceTaxFree(result, taxFreeBranchSet) && <Text style={styles.taxFreeBadge}>즉시 면세 · Tax-Free 지원</Text>}
         {!!actionBranch(result, 'booking') && <Text>예약 기능 있음 · 좌석 미확인</Text>}
+        <View style={styles.row}>
+          {result.branchRef && openStore && (
+            <Action label={`${result.name} 매장 열기`} disabled={busy || !!pending} onPress={() => openStore(result.branchRef!)} />
+          )}
+          {typeof result.latitude === 'number' && typeof result.longitude === 'number' && (
+            <Action label={`${result.name} 길찾기`} disabled={busy} onPress={() => {handleOpenExternalNav('naver', result).catch(() => {});}} />
+          )}
+        </View>
       </View>)}
       {pageCount > 1 && <View style={styles.row}>
         <Text>공개 장소 {matchingPlaces.length}곳 · {visiblePage + 1} / {pageCount}쪽</Text>
@@ -960,8 +1141,29 @@ export function TravelHome({
       <Text>{place.address}</Text>
       <Text>{place.source} · {place.updatedAt}</Text>
       <Text>{openingLabel(place, clock)}</Text>
+      {isPlaceTaxFree(place, taxFreeBranchSet) && <Text style={styles.taxFreeBadge}>즉시 면세 · Tax-Free 지원</Text>}
       {branch && !slots && <Text>예약 기능 있음 · 좌석 미확인</Text>}
       {place.opening?.map(({weekday, opens, closes, timezone}, index) => <Text key={index}>{['일', '월', '화', '수', '목', '금', '토'][weekday]} {opens}–{closes} ({timezone})</Text>)}
+      {place.branchRef && openStore && (
+        <Action label="매장 정보·메뉴 보기" disabled={busy || !!pending} onPress={() => openStore(place.branchRef!)} />
+      )}
+      {typeof place.latitude === 'number' && typeof place.longitude === 'number' && (
+        <View style={styles.row} testID="travel-place-external-nav">
+          {buildExternalMapLinks({
+            name: place.name,
+            latitude: place.latitude,
+            longitude: place.longitude,
+            address: place.address,
+          }).map(link => (
+            <Action
+              key={link.provider}
+              label={link.label}
+              disabled={busy}
+              onPress={() => {handleOpenExternalNav(link.provider, place).catch(() => {});}}
+            />
+          ))}
+        </View>
+      )}
       <Action label="이 장소의 후기와 이용 자격" onPress={()=>setPrivateTravelOpen('review')} />
       <View style={styles.row}>
         <Action label="이 장소 AI 상담" onPress={() => setV3Screen('concierge')} />
@@ -1009,7 +1211,7 @@ export function TravelHome({
           </View>
           {slots.length === 0 && <Text>예약 가능한 시간이 없습니다.</Text>}
           {slots.map(slot => <View key={slot.id} style={styles.item}>
-            <Text>{new Date(slot.startsAt).toLocaleString()} · 잔여 {slot.remaining}석</Text>
+            <Text>{formatKSTDateTime(slot.startsAt, true)} · 잔여 {slot.remaining}석</Text>
             <Text>1인 예약금 {amount(slot.deposit, slot.asset)} · 잔금 {amount(slot.balance, slot.asset)}</Text>
             {count > 0 && <Text>{count}명 합계 {amount(((paidUnits(slot.deposit, slot.asset) + paidUnits(slot.balance, slot.asset)) * BigInt(count)).toString(), slot.asset)}</Text>}
             <BookingPolicy terms={slot} />
@@ -1018,7 +1220,7 @@ export function TravelHome({
           </View>)}
         </>}
         {pending && <>
-          <Text>{new Date(pending.startsAt).toLocaleString()} · {pending.intent.partySize}명 · 조건 버전 {pending.intent.termsVersion}</Text>
+          <Text>{formatKSTDateTime(pending.startsAt, true)} · {pending.intent.partySize}명 · 조건 버전 {pending.intent.termsVersion}</Text>
           <Text>예약금 {amount(pending.intent.deposit, pending.intent.asset)} · 잔금 {amount(pending.intent.balance, pending.intent.asset)}</Text>
           <Action label="같은 예약 요청 다시 시도" disabled={busy} onPress={() => {run(() => hold(), '예약 결과를 아직 확인하지 못했습니다. 같은 요청을 다시 시도해 주세요.');}} />
         </>}
@@ -1038,4 +1240,9 @@ const styles = StyleSheet.create({
   row: {flexDirection: 'row', flexWrap: 'wrap', gap: 8},
   selected: {backgroundColor: '#bcdbcc'},
   item: {paddingVertical: 12, borderBottomWidth: 1, borderBottomColor: '#d3dbd8'},
+  taxFreeBadge: {fontSize: 12, fontWeight: '700', color: '#92400e', backgroundColor: '#fef3c7', alignSelf: 'flex-start', paddingHorizontal: 8, paddingVertical: 3, borderRadius: 8, marginVertical: 4},
+  nearbyCard: {backgroundColor: '#f1f6f3', borderRadius: 10, padding: 10, marginVertical: 6, borderWidth: 1, borderColor: '#cfe0d6'},
+  nearbyTitle: {fontSize: 14, fontWeight: '700', color: '#174b38', marginBottom: 4},
+  nearbyRow: {paddingVertical: 4, borderTopWidth: 1, borderTopColor: '#dce6df'},
+  nearbyMeta: {fontSize: 12, color: '#4f655a'},
 });

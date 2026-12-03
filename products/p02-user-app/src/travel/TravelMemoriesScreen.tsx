@@ -3,10 +3,12 @@ import {Pressable, ScrollView, Share, StyleSheet, Text, TextInput, View} from 'r
 import {Card, Chip, KitButton, Row} from '../ui/kit.tsx';
 import {color, font, inputPlaceholder, radius, space, type} from '../ui/theme.ts';
 import type {Place} from './catalog.ts';
-import {activeConsentFor, type Consent, type Purpose} from './privateClient.ts';
+import {activeConsentFor, makeTravelRequestUuid, type Consent, type Purpose} from './privateClient.ts';
 import {
+  ensureTravelConsent,
   formatDistanceKm,
   formatKrwInteger,
+  formatProviderBadge,
   TravelV3Client,
   type ListMemoriesResponse,
   type MemoryMood,
@@ -14,6 +16,7 @@ import {
   type TravelMemory,
   type TripRecap,
 } from './travelV3Client.ts';
+import {formatKSTDateTime} from './kstFormat.ts';
 
 export type TravelMemoriesScreenProps = {
   client?: TravelV3Client;
@@ -23,10 +26,28 @@ export type TravelMemoriesScreenProps = {
   consents?: Consent[];
   onGrantConsent?: (purpose: Purpose) => Promise<Consent | undefined>;
   initialPlace?: Place;
+  places?: readonly Place[];
   initialLang?: 'ko' | 'en';
   onShareRecap?: (markdown: string) => void;
   onBack?: () => void;
 };
+
+type LocationPreset = {
+  id: string;
+  ko: string;
+  en: string;
+  region: string;
+  lat: number;
+  lng: number;
+};
+
+const LOCATION_PRESETS: readonly LocationPreset[] = [
+  {id: 'preset-seoul-myeongdong', ko: '서울 명동·종로', en: 'Seoul Myeongdong/Jongno', region: 'seoul', lat: 37.5636, lng: 126.9834},
+  {id: 'preset-seoul-seongsu', ko: '서울 성수', en: 'Seoul Seongsu', region: 'seoul', lat: 37.5445, lng: 127.056},
+  {id: 'preset-busan-haeundae', ko: '부산 해운대', en: 'Busan Haeundae', region: 'busan', lat: 35.1587, lng: 129.1604},
+  {id: 'preset-jeju-aewol', ko: '제주 애월', en: 'Jeju Aewol', region: 'jeju', lat: 33.4628, lng: 126.3114},
+  {id: 'preset-gyeongju-hwangridan', ko: '경주 황리단길', en: 'Gyeongju Hwangridan-gil', region: 'gyeongju', lat: 35.8375, lng: 129.2096},
+];
 
 /** Caps requested memory retention timestamp `deleteAfter` so it never exceeds active consent expiry `consentExpiresAt`. */
 export function capDeleteAfterToConsent(desiredIso: string, consentExpiresAt?: string): string {
@@ -36,19 +57,6 @@ export function capDeleteAfterToConsent(desiredIso: string, consentExpiresAt?: s
     return new Date(consentMs).toISOString();
   }
   return Number.isFinite(desiredMs) ? new Date(desiredMs).toISOString() : new Date(Date.now() + 30 * 24 * 3600_000).toISOString();
-}
-
-function makeMemoryConsentUuid(): string {
-  const bytes = new Uint8Array(16);
-  if (typeof crypto !== 'undefined' && typeof crypto.getRandomValues === 'function') {
-    crypto.getRandomValues(bytes);
-  } else {
-    for (let i = 0; i < 16; i++) bytes[i] = (i * 31 + 13) & 0xff;
-  }
-  bytes[6] = (bytes[6] & 0x0f) | 0x40;
-  bytes[8] = (bytes[8] & 0x3f) | 0x80;
-  const h = Array.from(bytes, b => b.toString(16).padStart(2, '0')).join('');
-  return `${h.slice(0, 8)}-${h.slice(8, 12)}-${h.slice(12, 16)}-${h.slice(16, 20)}-${h.slice(20)}`;
 }
 
 const MOOD_OPTIONS: {value: MemoryMood; ko: string; en: string}[] = [
@@ -76,8 +84,7 @@ function parseNonNegativeInt(raw: string): number {
 }
 
 function shortDate(iso?: string): string {
-  if (!iso) return '';
-  return iso.length >= 16 ? `${iso.slice(0, 10)} ${iso.slice(11, 16)}` : iso.slice(0, 10);
+  return formatKSTDateTime(iso);
 }
 
 export function TravelMemoriesScreen({
@@ -88,6 +95,7 @@ export function TravelMemoriesScreen({
   consents: providedConsents,
   onGrantConsent,
   initialPlace,
+  places: catalogPlaces,
   initialLang = 'ko',
   onShareRecap,
   onBack,
@@ -106,6 +114,10 @@ export function TravelMemoriesScreen({
   const [recap, setRecap] = useState<TripRecap>();
   const [title, setTitle] = useState(initialPlace?.name ?? '');
   const [region, setRegion] = useState(initialPlace?.region ?? 'seoul');
+  const [selectedPlaceId, setSelectedPlaceId] = useState<string | undefined>(initialPlace?.id);
+  const [selectedLat, setSelectedLat] = useState<number | undefined>(initialPlace?.latitude);
+  const [selectedLng, setSelectedLng] = useState<number | undefined>(initialPlace?.longitude);
+  const [selectedPresetId, setSelectedPresetId] = useState<string | undefined>(undefined);
   const [note, setNote] = useState('');
   const [mood, setMood] = useState<MemoryMood>('happy');
   const [expenseText, setExpenseText] = useState('');
@@ -159,14 +171,11 @@ export function TravelMemoriesScreen({
         granted = await onGrantConsent('memories');
       } else if (typeof client.grantConsent === 'function') {
         const prev = consents.find(c => c.purpose === 'memories' || c.purpose === 'memory_journal');
-        granted = await client.grantConsent({
+        granted = await ensureTravelConsent({
+          client,
           purpose: 'memories',
-          expectedRevision: prev?.revision ?? 0,
-          policyVersion: prev?.policyVersion ?? 1,
-          recipient: prev?.recipient ?? 'travel-records',
-          requestKey: makeMemoryConsentUuid(),
-          accept: true,
-          expiresAt: new Date(Date.now() + 90 * 24 * 3600_000).toISOString(),
+          current: prev,
+          requestKey: makeTravelRequestUuid(),
         });
       }
       if (granted) {
@@ -225,13 +234,13 @@ export function TravelMemoriesScreen({
       const payload: TravelMemory = {
         consentRevision: effectiveConsentRevision ?? 1,
         consentPurpose: effectiveConsentPurpose,
-        ...(initialPlace?.id ? {placeId: initialPlace.id} : {}),
+        ...(selectedPlaceId ? {placeId: selectedPlaceId} : {}),
         region: region.trim() || 'seoul',
         title: trimmedTitle,
         ...(note.trim() ? {note: note.trim()} : {}),
         mood,
-        ...(initialPlace?.latitude !== undefined ? {lat: initialPlace.latitude} : {}),
-        ...(initialPlace?.longitude !== undefined ? {lng: initialPlace.longitude} : {}),
+        ...(selectedLat !== undefined ? {lat: selectedLat} : {}),
+        ...(selectedLng !== undefined ? {lng: selectedLng} : {}),
         visitedAt: new Date().toISOString(),
         expenseKrw: parseNonNegativeInt(expenseText),
         taxSavedKrw: parseNonNegativeInt(taxSavedText),
@@ -357,6 +366,66 @@ export function TravelMemoriesScreen({
       {/* Add Memory Form */}
       <Card>
         <Text style={type.section}>{ko ? '방문 장소 기억 남기기' : 'Log a Visited Place Memory'}</Text>
+        <Text style={type.label}>{ko ? '빠른 한국 위치 선택 (동선 좌표 자동 입력)' : 'Quick Korea Spot & Coordinates'}</Text>
+        <View style={styles.chipWrap} testID="memories-location-presets">
+          {LOCATION_PRESETS.map(preset => {
+            const on = selectedPresetId === preset.id;
+            const label = ko ? preset.ko : preset.en;
+            return (
+              <Pressable
+                key={preset.id}
+                accessibilityRole="button"
+                accessibilityLabel={label}
+                accessibilityState={{selected: on}}
+                onPress={() => {
+                  setSelectedPresetId(preset.id);
+                  setSelectedPlaceId(undefined);
+                  setRegion(preset.region);
+                  setSelectedLat(preset.lat);
+                  setSelectedLng(preset.lng);
+                  if (!title.trim() || LOCATION_PRESETS.some(p => p.ko === title.trim() || p.en === title.trim())) {
+                    setTitle(label);
+                  }
+                }}
+                style={[styles.pill, on && styles.pillOn]}
+              >
+                <Text style={[styles.pillText, on && styles.pillTextOn]}>{label}</Text>
+              </Pressable>
+            );
+          })}
+          {(catalogPlaces ?? [])
+            .filter(p => typeof p.latitude === 'number' && typeof p.longitude === 'number')
+            .slice(0, 4)
+            .map(placeItem => {
+              const on = selectedPlaceId === placeItem.id;
+              return (
+                <Pressable
+                  key={placeItem.id}
+                  accessibilityRole="button"
+                  accessibilityLabel={placeItem.name}
+                  accessibilityState={{selected: on}}
+                  onPress={() => {
+                    setSelectedPresetId(undefined);
+                    setSelectedPlaceId(placeItem.id);
+                    setRegion(placeItem.region ?? 'seoul');
+                    setSelectedLat(placeItem.latitude);
+                    setSelectedLng(placeItem.longitude);
+                    setTitle(placeItem.name);
+                  }}
+                  style={[styles.pill, on && styles.pillOn]}
+                >
+                  <Text style={[styles.pillText, on && styles.pillTextOn]}>{placeItem.name}</Text>
+                </Pressable>
+              );
+            })}
+        </View>
+        {selectedLat !== undefined && selectedLng !== undefined && (
+          <Text style={type.small}>
+            {ko
+              ? `좌표 설정됨: ${selectedLat.toFixed(4)}, ${selectedLng.toFixed(4)} (${region})`
+              : `Coordinates set: ${selectedLat.toFixed(4)}, ${selectedLng.toFixed(4)} (${region})`}
+          </Text>
+        )}
         <TextInput
           accessibilityLabel={ko ? '장소 제목' : 'Place or memory title'}
           placeholder={ko ? '예: 북촌 한옥마을 석양 산책' : 'e.g. Sunset walk in Bukchon Hanok Village'}
@@ -531,7 +600,17 @@ export function TravelMemoriesScreen({
       {recap && (
         <View testID="trip-recap-card">
           <Card tone="green">
-            <Chip label={ko ? '한국 여행 리캡 카드' : 'Korea Trip Memory Card'} tone="ok" />
+            <View style={styles.rowBetween}>
+              <Chip label={ko ? '한국 여행 리캡 카드' : 'Korea Trip Memory Card'} tone="ok" />
+              {(() => {
+                const badge = formatProviderBadge(recap.provider, ko);
+                return badge ? (
+                  <View testID="recap-provider-badge">
+                    <Chip label={badge.label} tone={badge.isAi ? 'ok' : 'off'} />
+                  </View>
+                ) : null;
+              })()}
+            </View>
             <Text accessibilityRole="header" style={styles.recapTitle}>
               {recap.tripTitle}
             </Text>
