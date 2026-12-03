@@ -234,10 +234,10 @@ func TestMapProxyOSMSuccessAndDiskCacheHit(t *testing.T) {
 
 	// Invalid coordinates rejected with 404.
 	for _, badPath := range []string{
-		"/v1/map/5/0/0.png",          // below minZoom 6
-		"/v1/map/19/0/0.png",         // above maxZoom 18
-		"/v1/map/14/99999/6343.png",  // x >= 1<<14
-		"/v1/map/14/13972/6343.jpg",  // non-png
+		"/v1/map/5/0/0.png",         // below minZoom 6
+		"/v1/map/19/0/0.png",        // above maxZoom 18
+		"/v1/map/14/99999/6343.png", // x >= 1<<14
+		"/v1/map/14/13972/6343.jpg", // non-png
 		"/v1/map/14/13972/6343.png?a=1",
 	} {
 		badRec := httptest.NewRecorder()

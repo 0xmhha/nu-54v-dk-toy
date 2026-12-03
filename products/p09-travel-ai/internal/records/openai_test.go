@@ -533,7 +533,7 @@ func TestOpenAITripRecapPreservesDeterministicStatsAndScrubsPII(t *testing.T) {
 			"placeId": "nu54-flagship-cafe", "region": "junggu",
 			"branchId": branchID, "saleId": saleID, "linkedPaymentRef": "PAY-REF-SECRET-99",
 			"photoDigest": photoDigest,
-			"title": "NU54 Flagship Coffee", "note": "Tax free latte",
+			"title":       "NU54 Flagship Coffee", "note": "Tax free latte",
 			"mood": "grateful", "lat": 37.5633, "lng": 126.9873,
 			"visitedAt": now.Add(-1 * time.Hour), "expenseKrw": 22000, "taxSavedKrw": 2000,
 			"deleteAfter": now.Add(30 * 24 * time.Hour),
