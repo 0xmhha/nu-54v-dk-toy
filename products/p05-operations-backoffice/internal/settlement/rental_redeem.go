@@ -41,6 +41,7 @@ var (
 
 	ErrOpenOrdersRemaining    = errors.New("rental redeem-wipe: device board still has open orders")
 	ErrInvalidWipeAttestation = errors.New("rental redeem-wipe: invalid 0x8d wipe attestation")
+	ErrWipeAttestationReplay  = errors.New("rental redeem-wipe: wipe attestation or nonce already consumed")
 	ErrInvalidRedeemWipeInput = errors.New("rental redeem-wipe: invalid request")
 	ErrRedeemRecordNotFound   = errors.New("rental redeem-wipe: record not found")
 )
@@ -184,6 +185,7 @@ type RentalRedeemRecord struct {
 	RedeemID           string    `json:"redeemId,omitempty"`
 	TxHash8283         string    `json:"txHash8283,omitempty"`
 	TxHash11155111     string    `json:"txHash11155111,omitempty"`
+	WipeNonce          string    `json:"wipeNonce,omitempty"`
 	WipeAttestationHex string    `json:"wipeAttestationHex,omitempty"`
 	WipeProofDigest    string    `json:"wipeProofDigest,omitempty"`
 	WipeVerified       bool      `json:"wipeVerified"`
@@ -199,11 +201,33 @@ type RentalRedeemStore interface {
 	List(ctx context.Context, branch string, limit int) ([]RentalRedeemRecord, error)
 }
 
+// WipeReplayStore is an optional RentalRedeemStore extension that tracks consumed
+// wipe nonces, attestation digests, and finalized assignment IDs across orchestrator instances.
+type WipeReplayStore interface {
+	HasConsumedWipe(ctx context.Context, wipeNonce, wipeProofDigest string) (bool, error)
+	HasAssignmentConflict(ctx context.Context, assignmentID, branch, device string, generation int64) (bool, error)
+	RecordConsumedWipe(wipeNonce, wipeProofDigest, assignmentID string)
+}
+
+func normalizeHexLower(v string) string {
+	clean := strings.TrimPrefix(strings.ToLower(strings.TrimSpace(v)), "0x")
+	if clean == "" {
+		return ""
+	}
+	return "0x" + clean
+}
+
+func isSettlementWipeFinalized(rec RentalRedeemRecord) bool {
+	return rec.WipeVerified || rec.WipeProofDigest != "" || rec.State == "closed" || rec.State == "wiped_factory"
+}
+
 // MemoryRentalRedeemStore implements RentalRedeemStore in memory for standalone dev mode and tests.
 type MemoryRentalRedeemStore struct {
-	mu      sync.RWMutex
-	records map[string]RentalRedeemRecord // assignmentId -> record
-	clock   func() time.Time
+	mu              sync.RWMutex
+	records         map[string]RentalRedeemRecord // assignmentId -> record
+	consumedNonces  map[string]string             // normalized 0x-wipeNonce -> assignmentId
+	consumedDigests map[string]string             // normalized 0x-wipeProofDigest -> assignmentId
+	clock           func() time.Time
 }
 
 func NewMemoryRentalRedeemStore(clock func() time.Time) *MemoryRentalRedeemStore {
@@ -211,8 +235,10 @@ func NewMemoryRentalRedeemStore(clock func() time.Time) *MemoryRentalRedeemStore
 		clock = time.Now
 	}
 	return &MemoryRentalRedeemStore{
-		records: make(map[string]RentalRedeemRecord),
-		clock:   clock,
+		records:         make(map[string]RentalRedeemRecord),
+		consumedNonces:  make(map[string]string),
+		consumedDigests: make(map[string]string),
+		clock:           clock,
 	}
 }
 
@@ -236,6 +262,9 @@ func mergeRentalRedeemRecord(prev, next RentalRedeemRecord) RentalRedeemRecord {
 	if out.TxHash11155111 == "" {
 		out.TxHash11155111 = prev.TxHash11155111
 	}
+	if out.WipeNonce == "" {
+		out.WipeNonce = prev.WipeNonce
+	}
 	if out.WipeAttestationHex == "" {
 		out.WipeAttestationHex = prev.WipeAttestationHex
 	}
@@ -257,6 +286,9 @@ func mergeRentalRedeemRecord(prev, next RentalRedeemRecord) RentalRedeemRecord {
 func (m *MemoryRentalRedeemStore) Upsert(_ context.Context, rec RentalRedeemRecord) (RentalRedeemRecord, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	if m.records == nil {
+		m.records = make(map[string]RentalRedeemRecord)
+	}
 	if existing, ok := m.records[rec.AssignmentID]; ok {
 		rec = mergeRentalRedeemRecord(existing, rec)
 	} else {
@@ -268,9 +300,88 @@ func (m *MemoryRentalRedeemStore) Upsert(_ context.Context, rec RentalRedeemReco
 			}
 		}
 	}
-	rec.UpdatedAt = m.clock().UTC()
+	clock := m.clock
+	if clock == nil {
+		clock = time.Now
+	}
+	rec.UpdatedAt = clock().UTC()
 	m.records[rec.AssignmentID] = rec
+	if rec.WipeVerified || rec.WipeProofDigest != "" {
+		if n := normalizeHexLower(rec.WipeNonce); n != "" {
+			if m.consumedNonces == nil {
+				m.consumedNonces = make(map[string]string)
+			}
+			m.consumedNonces[n] = rec.AssignmentID
+		}
+		if d := normalizeHexLower(rec.WipeProofDigest); d != "" {
+			if m.consumedDigests == nil {
+				m.consumedDigests = make(map[string]string)
+			}
+			m.consumedDigests[d] = rec.AssignmentID
+		}
+	}
 	return rec, nil
+}
+
+func (m *MemoryRentalRedeemStore) HasConsumedWipe(_ context.Context, wipeNonce, wipeProofDigest string) (bool, error) {
+	n := normalizeHexLower(wipeNonce)
+	d := normalizeHexLower(wipeProofDigest)
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	if n != "" {
+		if _, ok := m.consumedNonces[n]; ok {
+			return true, nil
+		}
+	}
+	if d != "" {
+		if _, ok := m.consumedDigests[d]; ok {
+			return true, nil
+		}
+		for _, r := range m.records {
+			if (r.WipeVerified || r.WipeProofDigest != "") && strings.EqualFold(r.WipeProofDigest, d) {
+				return true, nil
+			}
+		}
+	}
+	return false, nil
+}
+
+func (m *MemoryRentalRedeemStore) HasAssignmentConflict(_ context.Context, assignmentID, branch, device string, generation int64) (bool, error) {
+	if assignmentID == "" {
+		return false, nil
+	}
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	existing, ok := m.records[assignmentID]
+	if !ok {
+		return false, nil
+	}
+	if isSettlementWipeFinalized(existing) {
+		return true, nil
+	}
+	return existing.BranchID != branch || existing.DeviceID != device || existing.Generation != generation, nil
+}
+
+func (m *MemoryRentalRedeemStore) RecordConsumedWipe(wipeNonce, wipeProofDigest, assignmentID string) {
+	n := normalizeHexLower(wipeNonce)
+	d := normalizeHexLower(wipeProofDigest)
+	if n == "" && d == "" {
+		return
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if n != "" {
+		if m.consumedNonces == nil {
+			m.consumedNonces = make(map[string]string)
+		}
+		m.consumedNonces[n] = assignmentID
+	}
+	if d != "" {
+		if m.consumedDigests == nil {
+			m.consumedDigests = make(map[string]string)
+		}
+		m.consumedDigests[d] = assignmentID
+	}
 }
 
 func (m *MemoryRentalRedeemStore) Get(_ context.Context, branch, device string, generation int64) (RentalRedeemRecord, error) {
@@ -313,7 +424,12 @@ func (m *MemoryRentalRedeemStore) List(_ context.Context, branch string, limit i
 
 // PostgresRentalRedeemStore persists records via migration 131/132 SECURITY DEFINER functions.
 type PostgresRentalRedeemStore struct {
-	DB *pgxpool.Pool
+	DB                  *pgxpool.Pool
+	mu                  sync.RWMutex
+	consumedNonces      map[string]string // normalized 0x-wipeNonce -> assignmentId
+	consumedDigests     map[string]string // normalized 0x-wipeProofDigest -> assignmentId
+	consumedAssignments map[string]struct{}
+	nonceByAssignment   map[string]string // assignmentId -> normalized 0x-wipeNonce
 }
 
 type pgRentalReturnRow struct {
@@ -439,6 +555,12 @@ func (p *PostgresRentalRedeemStore) Upsert(ctx context.Context, rec RentalRedeem
 	if out.OpenOrders == 0 {
 		out.OpenOrders = rec.OpenOrders
 	}
+	if out.WipeNonce == "" {
+		out.WipeNonce = rec.WipeNonce
+	}
+	if out.WipeVerified || out.WipeProofDigest != "" {
+		p.RecordConsumedWipe(out.WipeNonce, out.WipeProofDigest, out.AssignmentID)
+	}
 	return out, nil
 }
 
@@ -460,7 +582,18 @@ func (p *PostgresRentalRedeemStore) Get(ctx context.Context, branch, device stri
 	if err := dec.Decode(&row); err != nil {
 		return RentalRedeemRecord{}, err
 	}
-	return row.toRecord(), nil
+	out := row.toRecord()
+	if out.WipeNonce == "" && out.AssignmentID != "" {
+		p.mu.RLock()
+		if nonce, ok := p.nonceByAssignment[out.AssignmentID]; ok {
+			out.WipeNonce = nonce
+		}
+		p.mu.RUnlock()
+	}
+	if out.WipeVerified && out.WipeProofDigest != "" {
+		p.RecordConsumedWipe("", out.WipeProofDigest, out.AssignmentID)
+	}
+	return out, nil
 }
 
 func (p *PostgresRentalRedeemStore) List(ctx context.Context, branch string, limit int) ([]RentalRedeemRecord, error) {
@@ -475,10 +608,114 @@ func (p *PostgresRentalRedeemStore) List(ctx context.Context, branch string, lim
 		return nil, err
 	}
 	out := make([]RentalRedeemRecord, 0, len(rows))
+	p.mu.RLock()
 	for _, r := range rows {
-		out = append(out, r.toRecord())
+		rec := r.toRecord()
+		if rec.WipeNonce == "" && rec.AssignmentID != "" {
+			if nonce, ok := p.nonceByAssignment[rec.AssignmentID]; ok {
+				rec.WipeNonce = nonce
+			}
+		}
+		out = append(out, rec)
 	}
+	p.mu.RUnlock()
 	return out, nil
+}
+
+func (p *PostgresRentalRedeemStore) HasConsumedWipe(ctx context.Context, wipeNonce, wipeProofDigest string) (bool, error) {
+	n := normalizeHexLower(wipeNonce)
+	d := normalizeHexLower(wipeProofDigest)
+	p.mu.RLock()
+	if n != "" {
+		if _, ok := p.consumedNonces[n]; ok {
+			p.mu.RUnlock()
+			return true, nil
+		}
+	}
+	if d != "" {
+		if _, ok := p.consumedDigests[d]; ok {
+			p.mu.RUnlock()
+			return true, nil
+		}
+	}
+	p.mu.RUnlock()
+
+	if d != "" && p.DB != nil {
+		rows, err := p.List(ctx, "", 200)
+		if err != nil {
+			return false, err
+		}
+		for _, r := range rows {
+			if (r.WipeVerified || r.WipeProofDigest != "") && strings.EqualFold(r.WipeProofDigest, d) {
+				p.RecordConsumedWipe("", d, r.AssignmentID)
+				return true, nil
+			}
+		}
+	}
+	return false, nil
+}
+
+func (p *PostgresRentalRedeemStore) HasAssignmentConflict(ctx context.Context, assignmentID, branch, device string, generation int64) (bool, error) {
+	if assignmentID == "" {
+		return false, nil
+	}
+	p.mu.RLock()
+	if _, ok := p.consumedAssignments[assignmentID]; ok {
+		p.mu.RUnlock()
+		return true, nil
+	}
+	p.mu.RUnlock()
+
+	if p.DB != nil {
+		rows, err := p.List(ctx, "", 200)
+		if err != nil {
+			return false, err
+		}
+		for _, r := range rows {
+			if r.AssignmentID == assignmentID {
+				if isSettlementWipeFinalized(r) {
+					p.RecordConsumedWipe("", r.WipeProofDigest, r.AssignmentID)
+					return true, nil
+				}
+				return r.BranchID != branch || r.DeviceID != device || r.Generation != generation, nil
+			}
+		}
+	}
+	return false, nil
+}
+
+func (p *PostgresRentalRedeemStore) RecordConsumedWipe(wipeNonce, wipeProofDigest, assignmentID string) {
+	n := normalizeHexLower(wipeNonce)
+	d := normalizeHexLower(wipeProofDigest)
+	if n == "" && d == "" && assignmentID == "" {
+		return
+	}
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if assignmentID != "" {
+		if p.consumedAssignments == nil {
+			p.consumedAssignments = make(map[string]struct{})
+		}
+		p.consumedAssignments[assignmentID] = struct{}{}
+	}
+	if n != "" {
+		if p.consumedNonces == nil {
+			p.consumedNonces = make(map[string]string)
+		}
+		p.consumedNonces[n] = assignmentID
+		if assignmentID != "" {
+			if p.nonceByAssignment == nil {
+				p.nonceByAssignment = make(map[string]string)
+			}
+			p.nonceByAssignment[assignmentID] = n
+		}
+	}
+	if d != "" {
+		if p.consumedDigests == nil {
+			p.consumedDigests = make(map[string]string)
+		}
+		p.consumedDigests[d] = assignmentID
+	}
 }
 
 // RentalRedeemWipeRequest is the operator payload for POST /v2/operations/rental/{branch}/{device}/redeem-wipe.
@@ -508,6 +745,80 @@ type RentalRedeemOrchestrator struct {
 	Now        func() time.Time
 	// DevMode relaxes mTLS/Origin checks ONLY when explicitly enabled for local demo testing.
 	DevMode bool
+
+	mu              sync.Mutex
+	consumedNonces  map[string]struct{}
+	consumedDigests map[string]struct{}
+	inFlightTargets map[string]struct{}
+	inFlightNonces  map[string]struct{}
+	inFlightDigests map[string]struct{}
+}
+
+func (o *RentalRedeemOrchestrator) acquireExecution(targetKey, wipeNonceHex, wipeProofDigest string) error {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	if o.inFlightTargets == nil {
+		o.inFlightTargets = make(map[string]struct{})
+	}
+	if o.inFlightNonces == nil {
+		o.inFlightNonces = make(map[string]struct{})
+	}
+	if o.inFlightDigests == nil {
+		o.inFlightDigests = make(map[string]struct{})
+	}
+	if _, busy := o.inFlightTargets[targetKey]; busy {
+		return fmt.Errorf("%w: concurrent redeem-wipe already in progress", ErrWipeAttestationReplay)
+	}
+	if wipeNonceHex != "" {
+		if _, used := o.consumedNonces[wipeNonceHex]; used {
+			return fmt.Errorf("%w: wipeNonce already consumed", ErrWipeAttestationReplay)
+		}
+		if _, busy := o.inFlightNonces[wipeNonceHex]; busy {
+			return fmt.Errorf("%w: wipeNonce already in progress", ErrWipeAttestationReplay)
+		}
+	}
+	if wipeProofDigest != "" {
+		if _, used := o.consumedDigests[wipeProofDigest]; used {
+			return fmt.Errorf("%w: wipe attestation digest already consumed", ErrWipeAttestationReplay)
+		}
+		if _, busy := o.inFlightDigests[wipeProofDigest]; busy {
+			return fmt.Errorf("%w: wipe attestation digest already in progress", ErrWipeAttestationReplay)
+		}
+	}
+	o.inFlightTargets[targetKey] = struct{}{}
+	if wipeNonceHex != "" {
+		o.inFlightNonces[wipeNonceHex] = struct{}{}
+	}
+	if wipeProofDigest != "" {
+		o.inFlightDigests[wipeProofDigest] = struct{}{}
+	}
+	return nil
+}
+
+func (o *RentalRedeemOrchestrator) releaseExecution(targetKey, wipeNonceHex, wipeProofDigest string, committedWipe bool) {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	if committedWipe {
+		if wipeNonceHex != "" {
+			if o.consumedNonces == nil {
+				o.consumedNonces = make(map[string]struct{})
+			}
+			o.consumedNonces[wipeNonceHex] = struct{}{}
+		}
+		if wipeProofDigest != "" {
+			if o.consumedDigests == nil {
+				o.consumedDigests = make(map[string]struct{})
+			}
+			o.consumedDigests[wipeProofDigest] = struct{}{}
+		}
+	}
+	delete(o.inFlightTargets, targetKey)
+	if wipeNonceHex != "" {
+		delete(o.inFlightNonces, wipeNonceHex)
+	}
+	if wipeProofDigest != "" {
+		delete(o.inFlightDigests, wipeProofDigest)
+	}
 }
 
 // Execute runs the redeem-wipe workflow atomically for one rental device return.
@@ -561,6 +872,95 @@ func (o *RentalRedeemOrchestrator) Execute(ctx context.Context, branch, device s
 		}
 	}
 
+	// Pre-validate 0x8d wipe attestation & replay-bound wipeNonce fail-closed BEFORE any on-chain swap
+	// or replay check so malformed, zero-nonce, tampered, or mismatched-nonce proofs always return 400.
+	var parsedWipe *ParsedWipeAttestation
+	var wipeNonceHex string
+	var wipeProofDigest string
+	if strings.TrimSpace(req.WipeAttestationHex) != "" {
+		if o.DeviceKeys == nil {
+			return RentalRedeemRecord{}, fmt.Errorf("%w: device key lookup not configured", ErrInvalidWipeAttestation)
+		}
+		wipeNonce, err := parseWipeNonce(req.WipeNonce)
+		if err != nil {
+			return RentalRedeemRecord{}, err
+		}
+		pubKey := o.DeviceKeys(branch, device)
+		parsed, err := VerifyWipeAttestationWithNonce(req.WipeAttestationHex, wipeNonce, uint64(req.Generation), pubKey)
+		if err != nil {
+			return RentalRedeemRecord{}, err
+		}
+		parsedWipe = parsed
+		wipeNonceHex = "0x" + hex.EncodeToString(wipeNonce)
+		wipeProofDigest = "0x" + hex.EncodeToString(parsed.Digest[:])
+	} else if strings.TrimSpace(req.WipeNonce) != "" {
+		wipeNonce, err := parseWipeNonce(req.WipeNonce)
+		if err != nil {
+			return RentalRedeemRecord{}, err
+		}
+		wipeNonceHex = "0x" + hex.EncodeToString(wipeNonce)
+	}
+
+	// Enforce strict anti-replay & concurrency serialization BEFORE mutating state or invoking Swapper.
+	targetKey := fmt.Sprintf("%s:%s:%d", strings.ToLower(branch), strings.ToLower(strings.TrimSpace(device)), req.Generation)
+	if err := o.acquireExecution(targetKey, wipeNonceHex, wipeProofDigest); err != nil {
+		if existing, gErr := o.Store.Get(ctx, branch, device, req.Generation); gErr == nil {
+			return existing, err
+		}
+		return RentalRedeemRecord{}, err
+	}
+	committedWipe := false
+	defer func() {
+		o.releaseExecution(targetKey, wipeNonceHex, wipeProofDigest, committedWipe)
+	}()
+
+	// Load existing progress for (branch, device, generation) even if a retry sends a fresh assignmentId.
+	prev, err := o.Store.Get(ctx, branch, device, req.Generation)
+	hasPrev := false
+	if err == nil {
+		hasPrev = true
+		if prev.BoardAddr != "" && !strings.EqualFold(prev.BoardAddr, board.Hex()) {
+			return RentalRedeemRecord{}, fmt.Errorf("%w: boardAddr mismatch for existing settlement", ErrInvalidRedeemWipeInput)
+		}
+		if isSettlementWipeFinalized(prev) {
+			return prev, fmt.Errorf("%w: settlement already finalized (state=%s, wipeVerified=%t)",
+				ErrWipeAttestationReplay, prev.State, prev.WipeVerified)
+		}
+	} else if !errors.Is(err, ErrRedeemRecordNotFound) {
+		return RentalRedeemRecord{}, err
+	}
+
+	// Reject any wipeNonce, wipe attestation digest, or assignmentId already consumed in the backing store
+	// (same or different assignmentId, generation, device, or after orchestrator restart).
+	if rs, ok := o.Store.(WipeReplayStore); ok {
+		if conflict, aErr := rs.HasAssignmentConflict(ctx, req.AssignmentID, branch, device, req.Generation); aErr != nil {
+			if hasPrev {
+				return prev, aErr
+			}
+			return RentalRedeemRecord{}, aErr
+		} else if conflict {
+			if hasPrev {
+				return prev, fmt.Errorf("%w: assignmentId %s is already bound to another or finalized settlement", ErrWipeAttestationReplay, req.AssignmentID)
+			}
+			return RentalRedeemRecord{}, fmt.Errorf("%w: assignmentId %s is already bound to another or finalized settlement", ErrWipeAttestationReplay, req.AssignmentID)
+		}
+		if wipeNonceHex != "" || wipeProofDigest != "" {
+			consumed, cErr := rs.HasConsumedWipe(ctx, wipeNonceHex, wipeProofDigest)
+			if cErr != nil {
+				if hasPrev {
+					return prev, cErr
+				}
+				return RentalRedeemRecord{}, cErr
+			}
+			if consumed {
+				if hasPrev {
+					return prev, fmt.Errorf("%w: wipeNonce or wipe attestation already consumed", ErrWipeAttestationReplay)
+				}
+				return RentalRedeemRecord{}, fmt.Errorf("%w: wipeNonce or wipe attestation already consumed", ErrWipeAttestationReplay)
+			}
+		}
+	}
+
 	rec := RentalRedeemRecord{
 		AssignmentID:  req.AssignmentID,
 		BranchID:      branch,
@@ -573,12 +973,7 @@ func (o *RentalRedeemOrchestrator) Execute(ctx context.Context, branch, device s
 		OpenOrders:    0,
 		State:         "pending_sweep",
 	}
-
-	// Load existing progress for (branch, device, generation) even if a retry sends a fresh assignmentId.
-	if prev, err := o.Store.Get(ctx, branch, device, req.Generation); err == nil {
-		if prev.BoardAddr != "" && !strings.EqualFold(prev.BoardAddr, board.Hex()) {
-			return RentalRedeemRecord{}, fmt.Errorf("%w: boardAddr mismatch for existing settlement", ErrInvalidRedeemWipeInput)
-		}
+	if hasPrev {
 		rec = prev
 		rec.BoardAddr = strings.ToLower(board.Hex())
 		rec.OpenOrders = 0
@@ -587,28 +982,6 @@ func (o *RentalRedeemOrchestrator) Execute(ctx context.Context, branch, device s
 		}
 		if (rec.RemainingKRWC == "" || rec.RemainingKRWC == "0") && residual.Sign() > 0 {
 			rec.RemainingKRWC = residual.String()
-		}
-	}
-
-	// Pre-validate 0x8d wipe attestation & replay-bound wipeNonce fail-closed BEFORE any on-chain swap.
-	var parsedWipe *ParsedWipeAttestation
-	if strings.TrimSpace(req.WipeAttestationHex) != "" {
-		if o.DeviceKeys == nil {
-			return rec, fmt.Errorf("%w: device key lookup not configured", ErrInvalidWipeAttestation)
-		}
-		wipeNonce, err := parseWipeNonce(req.WipeNonce)
-		if err != nil {
-			return rec, err
-		}
-		pubKey := o.DeviceKeys(branch, device)
-		parsed, err := VerifyWipeAttestationWithNonce(req.WipeAttestationHex, wipeNonce, uint64(req.Generation), pubKey)
-		if err != nil {
-			return rec, err
-		}
-		parsedWipe = parsed
-	} else if strings.TrimSpace(req.WipeNonce) != "" {
-		if _, err := parseWipeNonce(req.WipeNonce); err != nil {
-			return rec, err
 		}
 	}
 
@@ -650,8 +1023,9 @@ func (o *RentalRedeemOrchestrator) Execute(ctx context.Context, branch, device s
 
 	// Step 4: Record verified 0x8d wipe attestation proof if provided.
 	if parsedWipe != nil {
+		rec.WipeNonce = wipeNonceHex
 		rec.WipeAttestationHex = "0x" + strings.TrimPrefix(strings.ToLower(strings.TrimSpace(req.WipeAttestationHex)), "0x")
-		rec.WipeProofDigest = "0x" + hex.EncodeToString(parsedWipe.Digest[:])
+		rec.WipeProofDigest = wipeProofDigest
 		rec.WipeVerified = true
 		if residual.Sign() == 0 || rec.State == "redeemed_11155111" || rec.State == "closed" {
 			rec.State = "closed"
@@ -660,7 +1034,17 @@ func (o *RentalRedeemOrchestrator) Execute(ctx context.Context, branch, device s
 		}
 	}
 
-	return o.Store.Upsert(ctx, rec)
+	saved, err := o.Store.Upsert(ctx, rec)
+	if err != nil {
+		return RentalRedeemRecord{}, err
+	}
+	if parsedWipe != nil {
+		if rs, ok := o.Store.(WipeReplayStore); ok {
+			rs.RecordConsumedWipe(wipeNonceHex, wipeProofDigest, saved.AssignmentID)
+		}
+		committedWipe = true
+	}
+	return saved, nil
 }
 
 // Register wires POST/GET /v2/operations/rental/{branch}/{device}/redeem-wipe onto an operator mux.
@@ -732,6 +1116,9 @@ func (o *RentalRedeemOrchestrator) HandleRedeemWipe(w http.ResponseWriter, r *ht
 		case errors.Is(err, ErrOpenOrdersRemaining):
 			status = http.StatusConflict
 			code = "OPEN_ORDERS_REMAINING"
+		case errors.Is(err, ErrWipeAttestationReplay):
+			status = http.StatusConflict
+			code = "WIPE_ATTESTATION_REPLAY"
 		case errors.Is(err, ErrInvalidWipeAttestation):
 			status = http.StatusBadRequest
 			code = "INVALID_WIPE_ATTESTATION"

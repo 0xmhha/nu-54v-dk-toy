@@ -501,3 +501,279 @@ test("gateway streams PNG tiles with CORS and normalizes dev stores over HTTP", 
   const slowJson = await slowRes.json();
   assert.equal(slowJson.error, "GATEWAY_TIMEOUT");
 });
+
+test("buildConfig handles optional/disabled targets and DEMO_REQUIRED_SERVICES", () => {
+  const saved = {
+    DEMO_EXPLORER_URL: process.env.DEMO_EXPLORER_URL,
+    DEMO_SIM_URL: process.env.DEMO_SIM_URL,
+    DEMO_REQUIRED_SERVICES: process.env.DEMO_REQUIRED_SERVICES,
+  };
+  try {
+    delete process.env.DEMO_EXPLORER_URL;
+    delete process.env.DEMO_SIM_URL;
+    delete process.env.DEMO_REQUIRED_SERVICES;
+
+    // 1. Default config keeps backward-compatible required services
+    const def = buildConfig([]);
+    assert.equal(def.ok, true);
+    assert.deepEqual(
+      [...def.value.requiredServices].sort(),
+      ["indexer", "opsd", "p01-sim", "recordsd"],
+    );
+
+    // 2. Empty/disabled DEMO_EXPLORER_URL disables target and marks indexer optional
+    process.env.DEMO_EXPLORER_URL = "";
+    const noExplorer = buildConfig([]);
+    assert.equal(noExplorer.ok, true);
+    assert.equal(noExplorer.value.targets.explorer, null);
+    assert.deepEqual(
+      [...noExplorer.value.requiredServices].sort(),
+      ["opsd", "p01-sim", "recordsd"],
+    );
+    assert.equal(resolveRoute("/explorer/v2/explorer/exchange", noExplorer.value.targets), null);
+    assert.equal(resolveRoute("/v2/explorer/exchange", noExplorer.value.targets), null);
+
+    // 3. Explicit DEMO_REQUIRED_SERVICES normalizes aliases (sim -> p01-sim, etc.)
+    process.env.DEMO_EXPLORER_URL = "disabled";
+    process.env.DEMO_REQUIRED_SERVICES = "opsd,recordsd,placesd,sim";
+    const explicit = buildConfig([]);
+    assert.equal(explicit.ok, true);
+    assert.deepEqual(
+      [...explicit.value.requiredServices].sort(),
+      ["opsd", "p01-sim", "placesd", "recordsd"],
+    );
+
+    // 4. Empty DEMO_REQUIRED_SERVICES falls back to default minus disabled targets
+    process.env.DEMO_REQUIRED_SERVICES = "";
+    const emptyReq = buildConfig([]);
+    assert.equal(emptyReq.ok, true);
+    assert.deepEqual(
+      [...emptyReq.value.requiredServices].sort(),
+      ["opsd", "p01-sim", "recordsd"],
+    );
+
+    // 5. Unknown service name fails validation cleanly
+    process.env.DEMO_REQUIRED_SERVICES = "opsd,nonexistent-svc";
+    const badReq = buildConfig([]);
+    assert.equal(badReq.ok, false);
+    assert.match(badReq.error, /DEMO_REQUIRED_SERVICES/);
+  } finally {
+    for (const [k, v] of Object.entries(saved)) {
+      if (v === undefined) delete process.env[k];
+      else process.env[k] = v;
+    }
+  }
+});
+
+test("/demo/healthz returns 200 when optional indexer is not running and 503 when any required service is down", async (t) => {
+  const makeHealthyMock = (handler) =>
+    http.createServer((req, res) => {
+      if (handler(req, res)) return;
+      res.writeHead(404);
+      res.end();
+    });
+
+  let opsHealthy = true;
+  let placesHealthy = true;
+
+  const mockOps = makeHealthyMock((req, res) => {
+    if (req.url === "/healthz") {
+      res.writeHead(opsHealthy ? 200 : 503, { "Content-Type": "application/json" });
+      res.end(JSON.stringify({ ok: opsHealthy }));
+      return true;
+    }
+    return false;
+  });
+  const mockRecords = makeHealthyMock((req, res) => {
+    if (req.url === "/healthz") {
+      res.writeHead(200, { "Content-Type": "application/json" });
+      res.end(JSON.stringify({ ok: true }));
+      return true;
+    }
+    return false;
+  });
+  const mockPlaces = makeHealthyMock((req, res) => {
+    if (req.url === "/v1/regions") {
+      res.writeHead(placesHealthy ? 200 : 503, { "Content-Type": "application/json" });
+      res.end(JSON.stringify(["seoul"]));
+      return true;
+    }
+    return false;
+  });
+  const mockSim = makeHealthyMock((req, res) => {
+    if (req.url === "/healthz") {
+      res.writeHead(200, { "Content-Type": "application/json" });
+      res.end(JSON.stringify({ ok: true }));
+      return true;
+    }
+    return false;
+  });
+
+  // Closed port to simulate unstarted indexer/marketd
+  const closedServer = http.createServer();
+  const listenLoopback = (srv) =>
+    new Promise((resolve, reject) => {
+      srv.once("error", reject);
+      srv.listen(0, "127.0.0.1", () => {
+        srv.removeListener("error", reject);
+        resolve();
+      });
+    });
+  const closeServer = (srv) =>
+    new Promise((resolve) => {
+      if (!srv || !srv.listening) {
+        resolve();
+        return;
+      }
+      if (typeof srv.closeAllConnections === "function") srv.closeAllConnections();
+      srv.close(() => resolve());
+    });
+
+  await Promise.all([
+    listenLoopback(mockOps),
+    listenLoopback(mockRecords),
+    listenLoopback(mockPlaces),
+    listenLoopback(mockSim),
+    listenLoopback(closedServer),
+  ]);
+  const unusedPort = closedServer.address().port;
+  await closeServer(closedServer);
+
+  const servers = [mockOps, mockRecords, mockPlaces, mockSim];
+  t.after(async () => {
+    await Promise.all(servers.map((s) => closeServer(s)));
+  });
+
+  const savedEnv = {
+    DEMO_REQUIRED_SERVICES: process.env.DEMO_REQUIRED_SERVICES,
+    DEMO_EXPLORER_URL: process.env.DEMO_EXPLORER_URL,
+  };
+
+  try {
+    // Scenario A: indexer is excluded from DEMO_REQUIRED_SERVICES and URL points to closed port
+    process.env.DEMO_REQUIRED_SERVICES = "opsd,recordsd,placesd,sim";
+    const cfgA = buildConfig([
+      "--ops",
+      `http://127.0.0.1:${mockOps.address().port}`,
+      "--travel",
+      `http://127.0.0.1:${mockRecords.address().port}`,
+      "--places",
+      `http://127.0.0.1:${mockPlaces.address().port}`,
+      "--sim",
+      `http://127.0.0.1:${mockSim.address().port}`,
+      "--explorer",
+      `http://127.0.0.1:${unusedPort}`,
+      "--market",
+      `http://127.0.0.1:${unusedPort}`,
+    ]);
+    assert.equal(cfgA.ok, true);
+    const gwA = createGatewayServer({ ...cfgA.value });
+    servers.push(gwA.server);
+    await listenLoopback(gwA.server);
+    const baseA = `http://127.0.0.1:${gwA.server.address().port}`;
+
+    const resOk = await fetch(`${baseA}/demo/healthz`);
+    assert.equal(resOk.status, 200);
+    const bodyOk = await resOk.json();
+    assert.equal(bodyOk.ok, true);
+    assert.equal(bodyOk.allOk, false);
+    assert.equal(bodyOk.services.indexer.required, false);
+    assert.equal(bodyOk.services.indexer.ok, false);
+    assert.equal(bodyOk.services.opsd.required, true);
+    assert.equal(bodyOk.services.opsd.ok, true);
+    assert.equal(bodyOk.services.placesd.required, true);
+    assert.equal(bodyOk.services.placesd.ok, true);
+    assert.equal(bodyOk.services["p01-sim"].required, true);
+    assert.equal(bodyOk.services["p01-sim"].ok, true);
+
+    // ?strict=1 still fails with 503 when optional service is down
+    const resStrict = await fetch(`${baseA}/demo/healthz?strict=1`);
+    assert.equal(resStrict.status, 503);
+
+    // Required service (placesd) goes down -> 503
+    placesHealthy = false;
+    const resPlacesDown = await fetch(`${baseA}/demo/healthz`);
+    assert.equal(resPlacesDown.status, 503);
+    const bodyPlacesDown = await resPlacesDown.json();
+    assert.equal(bodyPlacesDown.ok, false);
+    assert.equal(bodyPlacesDown.services.placesd.required, true);
+    assert.equal(bodyPlacesDown.services.placesd.ok, false);
+    placesHealthy = true;
+
+    // Required service (opsd) goes down -> 503
+    opsHealthy = false;
+    const resOpsDown = await fetch(`${baseA}/demo/healthz`);
+    assert.equal(resOpsDown.status, 503);
+    opsHealthy = true;
+
+    // Scenario B: DEMO_EXPLORER_URL="" with default DEMO_REQUIRED_SERVICES -> 200 & disabled target safe
+    delete process.env.DEMO_REQUIRED_SERVICES;
+    process.env.DEMO_EXPLORER_URL = "";
+    const cfgB = buildConfig([
+      "--ops",
+      `http://127.0.0.1:${mockOps.address().port}`,
+      "--travel",
+      `http://127.0.0.1:${mockRecords.address().port}`,
+      "--places",
+      `http://127.0.0.1:${mockPlaces.address().port}`,
+      "--sim",
+      `http://127.0.0.1:${mockSim.address().port}`,
+      "--market",
+      `http://127.0.0.1:${unusedPort}`,
+    ]);
+    assert.equal(cfgB.ok, true);
+    const gwB = createGatewayServer({ ...cfgB.value });
+    servers.push(gwB.server);
+    await listenLoopback(gwB.server);
+    const baseB = `http://127.0.0.1:${gwB.server.address().port}`;
+
+    const resB = await fetch(`${baseB}/demo/healthz`);
+    assert.equal(resB.status, 200);
+    const bodyB = await resB.json();
+    assert.equal(bodyB.ok, true);
+    assert.equal(bodyB.services.indexer.required, false);
+    assert.equal(bodyB.services.indexer.ok, false);
+
+    // Index page & disabled explorer route must not crash when explorer target is null
+    const indexHtmlRes = await fetch(`${baseB}/`);
+    assert.equal(indexHtmlRes.status, 200);
+    const indexJsonRes = await fetch(`${baseB}/`, { headers: { Accept: "application/json" } });
+    assert.equal(indexJsonRes.status, 200);
+    const disabledRouteRes = await fetch(`${baseB}/v2/explorer/exchange`);
+    assert.equal(disabledRouteRes.status, 404);
+
+    // Scenario C: Default config with indexer down (not disabled) still returns 503
+    delete process.env.DEMO_EXPLORER_URL;
+    const cfgC = buildConfig([
+      "--ops",
+      `http://127.0.0.1:${mockOps.address().port}`,
+      "--travel",
+      `http://127.0.0.1:${mockRecords.address().port}`,
+      "--places",
+      `http://127.0.0.1:${mockPlaces.address().port}`,
+      "--sim",
+      `http://127.0.0.1:${mockSim.address().port}`,
+      "--explorer",
+      `http://127.0.0.1:${unusedPort}`,
+      "--market",
+      `http://127.0.0.1:${unusedPort}`,
+    ]);
+    assert.equal(cfgC.ok, true);
+    const gwC = createGatewayServer({ ...cfgC.value });
+    servers.push(gwC.server);
+    await listenLoopback(gwC.server);
+    const baseC = `http://127.0.0.1:${gwC.server.address().port}`;
+
+    const resC = await fetch(`${baseC}/demo/healthz`);
+    assert.equal(resC.status, 503);
+    const bodyC = await resC.json();
+    assert.equal(bodyC.ok, false);
+    assert.equal(bodyC.services.indexer.required, true);
+    assert.equal(bodyC.services.indexer.ok, false);
+  } finally {
+    for (const [k, v] of Object.entries(savedEnv)) {
+      if (v === undefined) delete process.env[k];
+      else process.env[k] = v;
+    }
+  }
+});

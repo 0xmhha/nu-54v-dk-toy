@@ -5,6 +5,7 @@
   - [SIMULATOR-AND-DEMO-ARCHITECTURE.md](../design-v3/SIMULATOR-AND-DEMO-ARCHITECTURE.md)
   - [TRAVEL-MAP-GPT-DEMO-ARCHITECTURE.md](../design-v3/TRAVEL-MAP-GPT-DEMO-ARCHITECTURE.md)
 - **테스트 케이스 매뉴얼**: [ALL-PRODUCTS-TEST-CASE-MANUAL.md](./ALL-PRODUCTS-TEST-CASE-MANUAL.md)
+- **제품 간 통합 테스트 보고서**: [CROSS-PRODUCT-INTEGRATION-TEST-REPORT.md](./CROSS-PRODUCT-INTEGRATION-TEST-REPORT.md)
 - **배포 런북**: [DEMO-DEPLOYMENT-RUNBOOK.md](../deployment/DEMO-DEPLOYMENT-RUNBOOK.md)
 - **검증 체계(역할·모델 분리)**:
   - **설계 (`fw_sim_architect` / `pro`)**: 53/53 C 코어 매핑, 6종 HAL 명세, 검증 계획, Vercel/Supabase 배포 아키텍처 동결
@@ -129,3 +130,15 @@
 1. **22:00 KST 이후 실물 보드 플래싱 (`TC-SIM-08`)**: [DEMO-DEPLOYMENT-RUNBOOK.md](../deployment/DEMO-DEPLOYMENT-RUNBOOK.md) Part 6 절차에 따라 `fw.py build --release --spending --approtect --security-counter=1` 및 실물 1대 단독 플래싱·수동 인수.
 2. **2026-12-04 02:55 KST 이후 Sepolia `setSpender`**: `ChargeDeposit`(`0x5987011531B99084b1ff099Be55fC53833bF704b`)의 `setSpender` 1건 트랜잭션 실행으로 `WonRedeem` 공식 spender 활성화.
 3. **클라우드 Supabase/Vercel 운영 배포 및 08:30 리허설**: Supabase Session Pooler(`:5432`) 마이그레이션, Vercel `/ops/` 배포 및 `TC-E2E-08` 15분 리허설 수행.
+
+---
+
+## 5. 전 제품 간 유기적 통합 검증 요약 (`TC-INT-01` ~ `TC-INT-10`, `10/10 PASS`)
+
+- **상세 통합 보고서**: [CROSS-PRODUCT-INTEGRATION-TEST-REPORT.md](./CROSS-PRODUCT-INTEGRATION-TEST-REPORT.md)
+- **마스터 매뉴얼 승격 현황**: 독립 4개 병렬 스위트(`X1`~`X4`)에서 `TC-INT-01` ~ `TC-INT-10` **10/10 PASS (100%)**를 달성하여, [ALL-PRODUCTS-TEST-CASE-MANUAL.md](./ALL-PRODUCTS-TEST-CASE-MANUAL.md) 기준 전체 승인 수치가 `65 / 82`에서 **`75 / 82`**로 승격되었다(실물 보드 플래싱 `TC-SIM-08`, `02:55 KST` `setSpender`, 클라우드 배포·`08:30` 리허설 등 일정/하드웨어 게이트 7건만 미체크 유지).
+- **통합 실행 중 포착·종결된 신규 결함 7건 (전수 재검증 PASS)**:
+  1. **`deploy/demo` (`start-demo-stack.sh` / `demo-gateway.mjs`)**: `wait_http`의 `set -e` 환경 `((i++))` 초기 종료 결함 수정(`i=$((i + 1))`), `DEMO_REQUIRED_SERVICES` 동적 계산 및 비활성 업스트림(`p07-indexer` 미기동 시 `indexer.required: false`로 `/demo/healthz` `200 OK`) 정합화 (`demo-gateway.test.mjs` **15/15 PASS**).
+  2. **`P05` (`internal/settlement/rental_redeem.go` + `cmd/opsd`)**: 소비된 `0x8d` 128B 증명 및 `wipeNonce`의 동일/타 `assignmentId` 재제출에 대해 `WipeReplayStore`와 인플라이트 락으로 **`409 Conflict` (`WIPE_ATTESTATION_REPLAY`)** 차단 및 `updatedAt` 불변 보장 (`internal/settlement` **42 PASS**, `cmd/opsd` **30 PASS**).
+  3. **`P07` (`internal/chainview/charge_exchange.go` + `internal/ingest/charge_events.go` + `migrations/024_charge_exchange_contest_resolution.sql`)**: Dual-Anvil 동시 인제스트 시 `pg_advisory_xact_lock(pg_catalog.hashtextextended($1, 0))` 기반 전역 순서 잠금으로 `depositId`/`redeemId` 경합 제거(`100/100` 스트레스 & 라이브 동시 콜드 스타트 `3/3` PASS) 및 `ChargeDeposit.ContestAnswered`/`CompletionRejected` 디코더·`024` 마이그레이션 추가.
+  4. **`P10` (`products/p10-platform/database/test_owner_migrations.sql`)**: `chainview.evidence` 테스트 픽스처의 `log_index` 불일치 수정으로 `test_owner_migrations.py` (`p07 001..024` + `p10 001..013`) 통과.

@@ -15,6 +15,8 @@ import (
 	"net/http/httptest"
 	"os"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -711,5 +713,565 @@ func TestPostgresRentalRedeemStoreMigration131(t *testing.T) {
 	if err != nil || got.AssignmentID != assignment || got.WipeProofDigest != saved.WipeProofDigest ||
 		got.TxHash8283 != tx8283 || got.TxHash11155111 != tx11155111 || got.OpenOrders != 0 {
 		t.Fatalf("PostgresRentalRedeemStore.Get failed: %+v (%v)", got, err)
+	}
+	// Fresh orchestrator over the same Postgres store MUST reject replay of the finalized settlement (409).
+	pgOrch := &RentalRedeemOrchestrator{
+		OpenOrders: &stubOpenOrders{count: 0},
+		DeviceKeys: func(_, _ string) ed25519.PublicKey { return devPub },
+		Store:      &PostgresRentalRedeemStore{DB: pool},
+		Now:        time.Now,
+		DevMode:    true,
+	}
+	if _, err := pgOrch.Execute(ctx, branch, "hw-dev-01", RentalRedeemWipeRequest{
+		AssignmentID:       retryAssignment,
+		Generation:         2,
+		BoardAddr:          "0x1111111111111111111111111111111111111111",
+		ReturnEvmAddr:      "0x2222222222222222222222222222222222222222",
+		ResidualWonAmount:  "0",
+		WipeNonce:          "0x" + hex.EncodeToString(wipeNonce[:]),
+		WipeAttestationHex: wipeHex,
+	}); !errors.Is(err, ErrWipeAttestationReplay) {
+		t.Fatalf("Postgres replay across fresh orchestrator expected ErrWipeAttestationReplay, got %v", err)
+	}
+}
+
+type concurrentReverseSwapper struct {
+	called atomic.Int32
+	delay  time.Duration
+	order  exchange.RedeemSwapOrder
+	err    error
+}
+
+func (s *concurrentReverseSwapper) QuoteAndSubmitReverse(context.Context, exchange.ReverseQuoteRequest, uint64, uint64, string, string) (exchange.RedeemSwapOrder, error) {
+	if s.delay > 0 {
+		time.Sleep(s.delay)
+	}
+	s.called.Add(1)
+	if s.err != nil {
+		return exchange.RedeemSwapOrder{}, s.err
+	}
+	return s.order, nil
+}
+
+func TestRentalRedeemWipeAntiReplayHTTP(t *testing.T) {
+	currentNow := time.Date(2026, 12, 3, 10, 0, 0, 0, time.UTC)
+	var clockMu sync.RWMutex
+	clock := func() time.Time {
+		clockMu.RLock()
+		defer clockMu.RUnlock()
+		return currentNow
+	}
+	advanceClock := func(d time.Duration) {
+		clockMu.Lock()
+		currentNow = currentNow.Add(d)
+		clockMu.Unlock()
+	}
+
+	devPub, devPriv, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	branch := "11111111-1111-4111-8111-111111111111"
+	device := "22222222-2222-4222-8222-222222222222"
+	otherDevice := "22222222-2222-4222-8222-222222222229"
+	assignmentA := "33333333-3333-4333-8333-333333333331"
+	assignmentB := "33333333-3333-4333-8333-333333333332"
+	assignmentC := "33333333-3333-4333-8333-333333333333"
+	boardAddr := "0x2000000000000000000000000000000000000002"
+	returnAddr := "0x1234567890abcdef1234567890abcdef12345678"
+	origin := "https://ops.nu54.test"
+
+	swapper := &trackingReverseSwapper{
+		order: exchange.RedeemSwapOrder{
+			RedeemID:       "0x" + strings.Repeat("aa", 32),
+			USDCAmount:     "10000000",
+			TxHash8283:     "0x" + strings.Repeat("83", 32),
+			TxHash11155111: "0x" + strings.Repeat("11", 32),
+			State:          "usdc_redeemed_11155111",
+		},
+	}
+	store := NewMemoryRentalRedeemStore(clock)
+	orch := &RentalRedeemOrchestrator{
+		OpenOrders: &stubOpenOrders{count: 0},
+		Swapper:    swapper,
+		DeviceKeys: func(b, _ string) ed25519.PublicKey {
+			if b == branch {
+				return devPub
+			}
+			return nil
+		},
+		Store: store,
+		Now:   clock,
+	}
+	mux := http.NewServeMux()
+	orch.Register(mux, func(*http.Request) (service.Principal, bool) {
+		return service.Principal{Tenant: "44444444-4444-4444-8444-444444444444", Subject: "55555555-5555-4555-8555-555555555555", Role: "operator"}, true
+	}, origin)
+
+	postTo := func(dev string, body RentalRedeemWipeRequest) *httptest.ResponseRecorder {
+		raw, _ := json.Marshal(body)
+		req := httptest.NewRequest(http.MethodPost, "/v2/operations/rental/"+branch+"/"+dev+"/redeem-wipe", bytes.NewReader(raw))
+		req.Header.Set("Origin", origin)
+		req.Header.Set("Content-Type", "application/json")
+		rec := httptest.NewRecorder()
+		mux.ServeHTTP(rec, req)
+		return rec
+	}
+
+	nonceA := sha256.Sum256([]byte("anti-replay-nonce-A"))
+	nonceB := sha256.Sum256([]byte("anti-replay-nonce-B"))
+	nonceC := sha256.Sum256([]byte("anti-replay-nonce-C"))
+	nonceD := sha256.Sum256([]byte("anti-replay-nonce-D"))
+	nonceE := sha256.Sum256([]byte("anti-replay-nonce-E"))
+	attestA := makeWipeAttestationV2(t, devPriv, nonceA[:], 10, 0x00, 0x01)
+
+	baseReq := RentalRedeemWipeRequest{
+		AssignmentID:       assignmentA,
+		Generation:         10,
+		BoardAddr:          boardAddr,
+		ReturnEvmAddr:      returnAddr,
+		ResidualWonAmount:  "1400000",
+		AuthNonce:          "0x" + strings.Repeat("55", 32),
+		EIP3009AuthSig:     "0x" + strings.Repeat("66", 65),
+		WipeNonce:          "0x" + hex.EncodeToString(nonceA[:]),
+		WipeAttestationHex: attestA,
+	}
+
+	// 1. First valid 128B 0x8d attestation -> 200 OK, wipeVerified: true, state: closed.
+	rec1 := postTo(device, baseReq)
+	if rec1.Code != http.StatusOK {
+		t.Fatalf("first valid attestation expected 200, got %d: %s", rec1.Code, rec1.Body.String())
+	}
+	var reply1 struct {
+		Status     string             `json:"status"`
+		Settlement RentalRedeemRecord `json:"settlement"`
+	}
+	if err := json.Unmarshal(rec1.Body.Bytes(), &reply1); err != nil {
+		t.Fatal(err)
+	}
+	if !reply1.Settlement.WipeVerified || reply1.Settlement.State != "closed" || reply1.Settlement.AssignmentID != assignmentA {
+		t.Fatalf("unexpected first settlement: %+v", reply1.Settlement)
+	}
+	initialUpdatedAt := reply1.Settlement.UpdatedAt
+	if swapper.called != 1 {
+		t.Fatalf("expected swapper called once, got %d", swapper.called)
+	}
+
+	// Advance clock so any unintended upsert would bump updatedAt.
+	advanceClock(30 * time.Second)
+
+	// 2. Replay #1: Same 128B attestation + same assignmentId + same wipeNonce -> 409 Conflict, record untouched.
+	recReplay1 := postTo(device, baseReq)
+	if recReplay1.Code != http.StatusConflict {
+		t.Fatalf("replay #1 expected 409 Conflict, got %d: %s", recReplay1.Code, recReplay1.Body.String())
+	}
+	var errReply1 struct {
+		Status     string             `json:"status"`
+		Error      string             `json:"error"`
+		Settlement RentalRedeemRecord `json:"settlement"`
+	}
+	if err := json.Unmarshal(recReplay1.Body.Bytes(), &errReply1); err != nil {
+		t.Fatal(err)
+	}
+	if errReply1.Error != "WIPE_ATTESTATION_REPLAY" || !errReply1.Settlement.UpdatedAt.Equal(initialUpdatedAt) || errReply1.Settlement.AssignmentID != assignmentA {
+		t.Fatalf("replay #1 unexpected body: %+v (want updatedAt=%v)", errReply1, initialUpdatedAt)
+	}
+	if swapper.called != 1 {
+		t.Fatalf("replay #1 must not invoke swapper, called=%d", swapper.called)
+	}
+
+	// 3. Replay #2: Same 128B attestation + different assignmentId + same wipeNonce -> 409 Conflict.
+	advanceClock(30 * time.Second)
+	replay2 := baseReq
+	replay2.AssignmentID = assignmentB
+	recReplay2 := postTo(device, replay2)
+	if recReplay2.Code != http.StatusConflict || !strings.Contains(recReplay2.Body.String(), "WIPE_ATTESTATION_REPLAY") {
+		t.Fatalf("replay #2 (different assignmentId) expected 409 WIPE_ATTESTATION_REPLAY, got %d: %s", recReplay2.Code, recReplay2.Body.String())
+	}
+
+	// 3b. Replay #2b: Same wipeNonce formatted uppercase without 0x prefix -> still 409 Conflict.
+	replay2b := replay2
+	replay2b.WipeNonce = strings.ToUpper(hex.EncodeToString(nonceA[:]))
+	if rec := postTo(device, replay2b); rec.Code != http.StatusConflict || !strings.Contains(rec.Body.String(), "WIPE_ATTESTATION_REPLAY") {
+		t.Fatalf("replay #2b (uppercase bare nonce) expected 409 WIPE_ATTESTATION_REPLAY, got %d: %s", rec.Code, rec.Body.String())
+	}
+
+	// Verify persisted record is completely untouched and updatedAt was NOT bumped.
+	persisted, err := store.Get(context.Background(), branch, device, 10)
+	if err != nil {
+		t.Fatalf("store.Get failed: %v", err)
+	}
+	if persisted.AssignmentID != assignmentA || !persisted.UpdatedAt.Equal(initialUpdatedAt) || !persisted.WipeVerified {
+		t.Fatalf("persisted settlement mutated by replay: %+v (want assignment=%s updatedAt=%v)", persisted, assignmentA, initialUpdatedAt)
+	}
+
+	// 4. Replay #3: Same 128B attestation + NEW wipeNonce -> 400 Bad Request (INVALID_WIPE_ATTESTATION).
+	replay3 := baseReq
+	replay3.WipeNonce = "0x" + hex.EncodeToString(nonceB[:])
+	recReplay3 := postTo(device, replay3)
+	if recReplay3.Code != http.StatusBadRequest || !strings.Contains(recReplay3.Body.String(), "INVALID_WIPE_ATTESTATION") {
+		t.Fatalf("replay #3 (new wipeNonce) expected 400 INVALID_WIPE_ATTESTATION, got %d: %s", recReplay3.Code, recReplay3.Body.String())
+	}
+
+	// 5. Zero wipeNonce -> 400 Bad Request (INVALID_WIPE_ATTESTATION).
+	zeroReq := baseReq
+	zeroReq.WipeNonce = "0x" + strings.Repeat("00", 32)
+	if rec := postTo(device, zeroReq); rec.Code != http.StatusBadRequest || !strings.Contains(rec.Body.String(), "INVALID_WIPE_ATTESTATION") {
+		t.Fatalf("zero wipeNonce expected 400 INVALID_WIPE_ATTESTATION, got %d: %s", rec.Code, rec.Body.String())
+	}
+
+	// 6. Tampered 1-byte signature (tested with both consumed nonceA and fresh nonceC) -> 400 INVALID_WIPE_ATTESTATION.
+	rawAttest, err := hex.DecodeString(strings.TrimPrefix(attestA, "0x"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	rawAttest[96] ^= 0x80
+	tamperedHex := "0x" + hex.EncodeToString(rawAttest)
+	for _, tc := range []struct {
+		name  string
+		nonce [32]byte
+	}{
+		{"same_nonce", nonceA},
+		{"fresh_nonce", nonceC},
+	} {
+		tamperedReq := baseReq
+		tamperedReq.WipeNonce = "0x" + hex.EncodeToString(tc.nonce[:])
+		tamperedReq.WipeAttestationHex = tamperedHex
+		if rec := postTo(device, tamperedReq); rec.Code != http.StatusBadRequest || !strings.Contains(rec.Body.String(), "INVALID_WIPE_ATTESTATION") {
+			t.Fatalf("tampered 1-byte sig (%s) expected 400 INVALID_WIPE_ATTESTATION, got %d: %s", tc.name, rec.Code, rec.Body.String())
+		}
+	}
+
+	// 7. Cross-generation & cross-device reuse of consumed wipeNonceA / attestA -> 409 WIPE_ATTESTATION_REPLAY.
+	crossGenReq := baseReq
+	crossGenReq.AssignmentID = assignmentB
+	crossGenReq.Generation = 11
+	crossGenReq.WipeAttestationHex = makeWipeAttestationV2(t, devPriv, nonceA[:], 11, 0x00, 0x01)
+	if rec := postTo(device, crossGenReq); rec.Code != http.StatusConflict || !strings.Contains(rec.Body.String(), "WIPE_ATTESTATION_REPLAY") {
+		t.Fatalf("cross-gen consumed nonce reuse expected 409 WIPE_ATTESTATION_REPLAY, got %d: %s", rec.Code, rec.Body.String())
+	}
+	if _, err := store.Get(context.Background(), branch, device, 11); !errors.Is(err, ErrRedeemRecordNotFound) {
+		t.Fatalf("cross-gen replay must not persist gen=11, got err=%v", err)
+	}
+	crossDevReq := baseReq
+	crossDevReq.AssignmentID = assignmentC
+	if rec := postTo(otherDevice, crossDevReq); rec.Code != http.StatusConflict || !strings.Contains(rec.Body.String(), "WIPE_ATTESTATION_REPLAY") {
+		t.Fatalf("cross-device replay expected 409 WIPE_ATTESTATION_REPLAY, got %d: %s", rec.Code, rec.Body.String())
+	}
+	if _, err := store.Get(context.Background(), branch, otherDevice, 10); !errors.Is(err, ErrRedeemRecordNotFound) {
+		t.Fatalf("cross-device replay must not persist otherDevice, got err=%v", err)
+	}
+	if swapper.called != 1 {
+		t.Fatalf("none of the rejected replays may invoke swapper, called=%d", swapper.called)
+	}
+
+	// 8. Legitimate new generation (gen=11) with fresh wipeNonceD -> 200 OK.
+	freshGenReq := baseReq
+	freshGenReq.AssignmentID = assignmentB
+	freshGenReq.Generation = 11
+	freshGenReq.ResidualWonAmount = "0"
+	freshGenReq.WipeNonce = "0x" + hex.EncodeToString(nonceD[:])
+	freshGenReq.WipeAttestationHex = makeWipeAttestationV2(t, devPriv, nonceD[:], 11, 0x00, 0x01)
+	if rec := postTo(device, freshGenReq); rec.Code != http.StatusOK {
+		t.Fatalf("fresh gen=11 with new wipeNonceD expected 200, got %d: %s", rec.Code, rec.Body.String())
+	}
+
+	// 9. Restarted orchestrator backed by the same store MUST still reject replays (409).
+	restartedOrch := &RentalRedeemOrchestrator{
+		OpenOrders: &stubOpenOrders{count: 0},
+		Swapper:    swapper,
+		DeviceKeys: orch.DeviceKeys,
+		Store:      store,
+		Now:        clock,
+		DevMode:    true,
+	}
+	if _, err := restartedOrch.Execute(context.Background(), branch, device, baseReq); !errors.Is(err, ErrWipeAttestationReplay) {
+		t.Fatalf("restarted orchestrator replay #1 expected ErrWipeAttestationReplay, got %v", err)
+	}
+	if _, err := restartedOrch.Execute(context.Background(), branch, device, replay2); !errors.Is(err, ErrWipeAttestationReplay) {
+		t.Fatalf("restarted orchestrator replay #2 expected ErrWipeAttestationReplay, got %v", err)
+	}
+	if _, err := restartedOrch.Execute(context.Background(), branch, device, RentalRedeemWipeRequest{
+		AssignmentID:       assignmentC,
+		Generation:         12,
+		BoardAddr:          boardAddr,
+		ReturnEvmAddr:      returnAddr,
+		ResidualWonAmount:  "0",
+		WipeNonce:          "0x" + hex.EncodeToString(nonceA[:]),
+		WipeAttestationHex: makeWipeAttestationV2(t, devPriv, nonceA[:], 12, 0x00, 0x01),
+	}); !errors.Is(err, ErrWipeAttestationReplay) {
+		t.Fatalf("restarted orchestrator cross-gen consumed nonceA expected ErrWipeAttestationReplay, got %v", err)
+	}
+
+	// 10. Transient swap failure (ErrReceiptNotFinal -> 202) MUST NOT consume wipeNonceE;
+	// legitimate retry after finality succeeds (200), then replay fails (409).
+	swapper.err = exchange.ErrReceiptNotFinal
+	pendingReq := RentalRedeemWipeRequest{
+		AssignmentID:       assignmentC,
+		Generation:         12,
+		BoardAddr:          boardAddr,
+		ReturnEvmAddr:      returnAddr,
+		ResidualWonAmount:  "700000",
+		AuthNonce:          "0x" + strings.Repeat("77", 32),
+		EIP3009AuthSig:     "0x" + strings.Repeat("88", 65),
+		WipeNonce:          "0x" + hex.EncodeToString(nonceE[:]),
+		WipeAttestationHex: makeWipeAttestationV2(t, devPriv, nonceE[:], 12, 0x00, 0x01),
+	}
+	if rec := postTo(device, pendingReq); rec.Code != http.StatusAccepted {
+		t.Fatalf("transient ErrReceiptNotFinal expected 202, got %d: %s", rec.Code, rec.Body.String())
+	}
+	swapper.err = nil
+	if rec := postTo(device, pendingReq); rec.Code != http.StatusOK {
+		t.Fatalf("retry after ErrReceiptNotFinal expected 200, got %d: %s", rec.Code, rec.Body.String())
+	}
+	if rec := postTo(device, pendingReq); rec.Code != http.StatusConflict || !strings.Contains(rec.Body.String(), "WIPE_ATTESTATION_REPLAY") {
+		t.Fatalf("replay after successful retry expected 409 WIPE_ATTESTATION_REPLAY, got %d: %s", rec.Code, rec.Body.String())
+	}
+}
+
+func TestRentalRedeemWipeAntiReplayConcurrent(t *testing.T) {
+	now := time.Date(2026, 12, 3, 11, 0, 0, 0, time.UTC)
+	clock := func() time.Time { return now }
+	devPub, devPriv, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	branch := "11111111-1111-4111-8111-111111111111"
+	device := "22222222-2222-4222-8222-222222222222"
+	assignmentA := "33333333-3333-4333-8333-333333333331"
+	assignmentB := "33333333-3333-4333-8333-333333333332"
+	boardAddr := "0x2000000000000000000000000000000000000002"
+	returnAddr := "0x1234567890abcdef1234567890abcdef12345678"
+
+	swapper := &concurrentReverseSwapper{
+		delay: 15 * time.Millisecond,
+		order: exchange.RedeemSwapOrder{
+			RedeemID:       "0x" + strings.Repeat("cc", 32),
+			USDCAmount:     "5000000",
+			TxHash8283:     "0x" + strings.Repeat("83", 32),
+			TxHash11155111: "0x" + strings.Repeat("11", 32),
+			State:          "usdc_redeemed_11155111",
+		},
+	}
+	store := NewMemoryRentalRedeemStore(clock)
+	orch := &RentalRedeemOrchestrator{
+		OpenOrders: &stubOpenOrders{count: 0},
+		Swapper:    swapper,
+		DeviceKeys: func(_, _ string) ed25519.PublicKey { return devPub },
+		Store:      store,
+		Now:        clock,
+		DevMode:    true,
+	}
+
+	nonce := sha256.Sum256([]byte("concurrent-wipe-nonce"))
+	attest := makeWipeAttestationV2(t, devPriv, nonce[:], 20, 0x00, 0x01)
+
+	const workers = 12
+	var wg sync.WaitGroup
+	start := make(chan struct{})
+	var succeeded atomic.Int32
+	var replayed atomic.Int32
+	var unexpectedErrs atomic.Int32
+
+	for i := 0; i < workers; i++ {
+		wg.Add(1)
+		asg := assignmentA
+		if i%2 == 1 {
+			asg = assignmentB
+		}
+		go func(assignmentID string) {
+			defer wg.Done()
+			<-start
+			rec, err := orch.Execute(context.Background(), branch, device, RentalRedeemWipeRequest{
+				AssignmentID:       assignmentID,
+				Generation:         20,
+				BoardAddr:          boardAddr,
+				ReturnEvmAddr:      returnAddr,
+				ResidualWonAmount:  "700000",
+				AuthNonce:          "0x" + strings.Repeat("12", 32),
+				EIP3009AuthSig:     "0x" + strings.Repeat("34", 65),
+				WipeNonce:          "0x" + hex.EncodeToString(nonce[:]),
+				WipeAttestationHex: attest,
+			})
+			switch {
+			case err == nil:
+				if rec.WipeVerified && rec.State == "closed" {
+					succeeded.Add(1)
+				} else {
+					unexpectedErrs.Add(1)
+				}
+			case errors.Is(err, ErrWipeAttestationReplay):
+				replayed.Add(1)
+			default:
+				unexpectedErrs.Add(1)
+			}
+		}(asg)
+	}
+	close(start)
+	wg.Wait()
+
+	if succeeded.Load() != 1 || replayed.Load() != workers-1 || unexpectedErrs.Load() != 0 {
+		t.Fatalf("concurrent replay guard mismatch: succeeded=%d replayed=%d unexpected=%d",
+			succeeded.Load(), replayed.Load(), unexpectedErrs.Load())
+	}
+	if swapper.called.Load() != 1 {
+		t.Fatalf("expected exactly 1 swap execution under concurrent replay, got %d", swapper.called.Load())
+	}
+	listed, err := store.List(context.Background(), branch, 10)
+	if err != nil || len(listed) != 1 {
+		t.Fatalf("expected 1 persisted settlement, got %d (%v)", len(listed), err)
+	}
+}
+
+func TestRentalRedeemWipeAntiReplayWipedFactoryAndTwoStep(t *testing.T) {
+	now := time.Date(2026, 12, 3, 12, 0, 0, 0, time.UTC)
+	clock := func() time.Time { return now }
+	devPub, devPriv, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	branch := "11111111-1111-4111-8111-111111111111"
+	device := "22222222-2222-4222-8222-222222222222"
+	assignmentA := "33333333-3333-4333-8333-333333333331"
+	assignmentB := "33333333-3333-4333-8333-333333333332"
+	assignmentC := "33333333-3333-4333-8333-333333333333"
+	assignmentD := "33333333-3333-4333-8333-333333333334"
+	boardAddr := "0x2000000000000000000000000000000000000002"
+	returnAddr := "0x1234567890abcdef1234567890abcdef12345678"
+
+	// Case A: wiped_factory state (swap still swept_8283, wipe verified) MUST reject replay with 409.
+	swapper := &trackingReverseSwapper{
+		order: exchange.RedeemSwapOrder{
+			RedeemID:   "0x" + strings.Repeat("de", 32),
+			USDCAmount: "5000000",
+			TxHash8283: "0x" + strings.Repeat("83", 32),
+			State:      "won_locked_8283",
+		},
+	}
+	store := NewMemoryRentalRedeemStore(clock)
+	orch := &RentalRedeemOrchestrator{
+		OpenOrders: &stubOpenOrders{count: 0},
+		Swapper:    swapper,
+		DeviceKeys: func(_, _ string) ed25519.PublicKey { return devPub },
+		Store:      store,
+		Now:        clock,
+		DevMode:    true,
+	}
+	nonce1 := sha256.Sum256([]byte("wiped-factory-nonce"))
+	req1 := RentalRedeemWipeRequest{
+		AssignmentID:       assignmentA,
+		Generation:         30,
+		BoardAddr:          boardAddr,
+		ReturnEvmAddr:      returnAddr,
+		ResidualWonAmount:  "700000",
+		AuthNonce:          "0x" + strings.Repeat("aa", 32),
+		EIP3009AuthSig:     "0x" + strings.Repeat("bb", 65),
+		WipeNonce:          "0x" + hex.EncodeToString(nonce1[:]),
+		WipeAttestationHex: makeWipeAttestationV2(t, devPriv, nonce1[:], 30, 0x00, 0x01),
+	}
+	res1, err := orch.Execute(context.Background(), branch, device, req1)
+	if err != nil || res1.State != "wiped_factory" || !res1.WipeVerified {
+		t.Fatalf("expected wiped_factory with wipeVerified=true, got %+v (%v)", res1, err)
+	}
+	now = now.Add(time.Minute)
+	if _, err := orch.Execute(context.Background(), branch, device, req1); !errors.Is(err, ErrWipeAttestationReplay) {
+		t.Fatalf("replay against wiped_factory expected ErrWipeAttestationReplay, got %v", err)
+	}
+	req1DiffAsg := req1
+	req1DiffAsg.AssignmentID = assignmentB
+	if _, err := orch.Execute(context.Background(), branch, device, req1DiffAsg); !errors.Is(err, ErrWipeAttestationReplay) {
+		t.Fatalf("replay with different assignment against wiped_factory expected ErrWipeAttestationReplay, got %v", err)
+	}
+	got1, err := store.Get(context.Background(), branch, device, 30)
+	if err != nil || !got1.UpdatedAt.Equal(res1.UpdatedAt) {
+		t.Fatalf("wiped_factory settlement mutated on replay: %+v vs %+v", got1, res1)
+	}
+
+	// Reusing already-finalized assignmentA on a DIFFERENT generation (gen=31) MUST be rejected with 409
+	// so it can never overwrite the finalized gen=30 record.
+	swapper.order.State = "usdc_redeemed_11155111"
+	if _, err := orch.Execute(context.Background(), branch, device, RentalRedeemWipeRequest{
+		AssignmentID:      assignmentA,
+		Generation:        31,
+		BoardAddr:         boardAddr,
+		ReturnEvmAddr:     returnAddr,
+		ResidualWonAmount: "700000",
+		AuthNonce:         "0x" + strings.Repeat("cc", 32),
+		EIP3009AuthSig:    "0x" + strings.Repeat("dd", 65),
+	}); !errors.Is(err, ErrWipeAttestationReplay) {
+		t.Fatalf("reusing finalized assignmentA on gen=31 expected ErrWipeAttestationReplay, got %v", err)
+	}
+	got1After, err := store.Get(context.Background(), branch, device, 30)
+	if err != nil || got1After.State != "wiped_factory" || !got1After.UpdatedAt.Equal(res1.UpdatedAt) {
+		t.Fatalf("gen=30 settlement corrupted by assignmentA reuse: %+v", got1After)
+	}
+
+	// Case B: Two-step flow (step 1 redeemed without wipe -> step 2 wipe closes -> step 3 replay rejected).
+	step1, err := orch.Execute(context.Background(), branch, device, RentalRedeemWipeRequest{
+		AssignmentID:      assignmentC,
+		Generation:        31,
+		BoardAddr:         boardAddr,
+		ReturnEvmAddr:     returnAddr,
+		ResidualWonAmount: "700000",
+		AuthNonce:         "0x" + strings.Repeat("cc", 32),
+		EIP3009AuthSig:    "0x" + strings.Repeat("dd", 65),
+	})
+	if err != nil || step1.State != "redeemed_11155111" || step1.WipeVerified {
+		t.Fatalf("two-step step1 unexpected: %+v (%v)", step1, err)
+	}
+	nonce2 := sha256.Sum256([]byte("two-step-wipe-nonce"))
+	step2Req := RentalRedeemWipeRequest{
+		AssignmentID:       assignmentD,
+		Generation:         31,
+		BoardAddr:          boardAddr,
+		ReturnEvmAddr:      returnAddr,
+		ResidualWonAmount:  "700000",
+		WipeNonce:          "0x" + hex.EncodeToString(nonce2[:]),
+		WipeAttestationHex: makeWipeAttestationV2(t, devPriv, nonce2[:], 31, 0x00, 0x01),
+	}
+	step2, err := orch.Execute(context.Background(), branch, device, step2Req)
+	if err != nil || step2.State != "closed" || !step2.WipeVerified || step2.AssignmentID != assignmentC {
+		t.Fatalf("two-step step2 unexpected: %+v (%v)", step2, err)
+	}
+	if _, err := orch.Execute(context.Background(), branch, device, step2Req); !errors.Is(err, ErrWipeAttestationReplay) {
+		t.Fatalf("replay of two-step wipe expected ErrWipeAttestationReplay, got %v", err)
+	}
+}
+
+func TestPostgresRentalRedeemStoreReplayTracking(t *testing.T) {
+	pgStore := &PostgresRentalRedeemStore{}
+	nonce := "0x" + strings.Repeat("ab", 32)
+	digest := "0x" + strings.Repeat("cd", 32)
+
+	consumed, err := pgStore.HasConsumedWipe(context.Background(), nonce, digest)
+	if err != nil || consumed {
+		t.Fatalf("fresh PostgresRentalRedeemStore must report not consumed, got consumed=%v err=%v", consumed, err)
+	}
+
+	var wg sync.WaitGroup
+	for i := 0; i < 8; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			pgStore.RecordConsumedWipe(strings.ToUpper(strings.TrimPrefix(nonce, "0x")), digest, "33333333-3333-4333-8333-333333333331")
+			_, _ = pgStore.HasConsumedWipe(context.Background(), nonce, "")
+		}()
+	}
+	wg.Wait()
+
+	if ok, err := pgStore.HasConsumedWipe(context.Background(), nonce, ""); err != nil || !ok {
+		t.Fatalf("expected consumed nonce=true, got ok=%v err=%v", ok, err)
+	}
+	if ok, err := pgStore.HasConsumedWipe(context.Background(), "", strings.ToUpper(strings.TrimPrefix(digest, "0x"))); err != nil || !ok {
+		t.Fatalf("expected consumed digest=true, got ok=%v err=%v", ok, err)
+	}
+	if conflict, err := pgStore.HasAssignmentConflict(context.Background(), "33333333-3333-4333-8333-333333333331", "11111111-1111-4111-8111-111111111111", "dev-1", 99); err != nil || !conflict {
+		t.Fatalf("expected consumed assignment conflict=true, got conflict=%v err=%v", conflict, err)
+	}
+	if conflict, err := pgStore.HasAssignmentConflict(context.Background(), "33333333-3333-4333-8333-333333333399", "11111111-1111-4111-8111-111111111111", "dev-1", 99); err != nil || conflict {
+		t.Fatalf("expected fresh assignment conflict=false, got conflict=%v err=%v", conflict, err)
 	}
 }

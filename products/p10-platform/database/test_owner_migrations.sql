@@ -29,12 +29,13 @@ UPDATE chainview.generation SET tip_height = 1, tip_hash = 'active', finalized_h
 UPDATE chainview.generation SET state = 'ready' WHERE id = '00000000-0000-0000-0000-000000000002';
 INSERT INTO chainview.observed_event VALUES
     ('00000000-0000-0000-0000-000000000002', 'active', 'tx', 0, 'paid', true, 'recipient', 'nonce', 'merchant', 'order', NULL, 'asset', 30),
+    ('00000000-0000-0000-0000-000000000002', 'active', 'tx', 1, 'paid', true, 'recipient', 'nonce', 'merchant', 'order', NULL, 'asset', 30),
     ('00000000-0000-0000-0000-000000000002', 'fork', 'tx', 0, 'paid', true, 'recipient', 'nonce', 'merchant', 'order', NULL, 'asset', 30);
 INSERT INTO chainview.evidence
     (id, generation_id, merchant_key, order_key, kind, anchor_height, anchor_hash, policy_ref, log_block, tx_hash, log_index, created_at)
 VALUES
     (gen_random_uuid(), '00000000-0000-0000-0000-000000000002', 'merchant', 'order', 'paid', 1, 'active', 'policy', 'active', 'tx', 0, now()),
-    (gen_random_uuid(), '00000000-0000-0000-0000-000000000002', 'other-merchant', 'order', 'paid', 1, 'active', 'policy', 'active', 'tx', 0, now()),
+    (gen_random_uuid(), '00000000-0000-0000-0000-000000000002', 'other-merchant', 'order', 'paid', 1, 'active', 'policy', 'active', 'tx', 1, now()),
     (gen_random_uuid(), '00000000-0000-0000-0000-000000000002', 'merchant', 'order', 'paid', 1, 'active', 'policy', 'fork', 'tx', 0, now());
 INSERT INTO chainview.evidence
     (id, generation_id, merchant_key, order_key, kind, anchor_height, anchor_hash, policy_ref, expires_at, coverage_start, state_proof_ref, created_at)

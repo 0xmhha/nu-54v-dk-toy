@@ -46,6 +46,26 @@ const SHUTDOWN_GRACE_MS = 3000;
 const MAX_NORMALIZED_JSON_BYTES = 2 * 1024 * 1024;
 const UUID_V4_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 const KST_OFFSET_MS = 9 * 60 * 60 * 1000;
+const DEFAULT_REQUIRED_SERVICES = ["opsd", "indexer", "recordsd", "p01-sim"];
+const SERVICE_NAME_ALIASES = new Map([
+  ["ops", "opsd"],
+  ["opsd", "opsd"],
+  ["explorer", "indexer"],
+  ["indexer", "indexer"],
+  ["p07-indexer", "indexer"],
+  ["travel", "recordsd"],
+  ["recordsd", "recordsd"],
+  ["sim", "p01-sim"],
+  ["p01-sim", "p01-sim"],
+  ["p01-device-simulator", "p01-sim"],
+  ["places", "placesd"],
+  ["placesd", "placesd"],
+  ["market", "marketd"],
+  ["marketd", "marketd"],
+  ["indexerv1", "indexer-v1"],
+  ["indexer-v1", "indexer-v1"],
+  ["v1-indexer", "indexer-v1"],
+]);
 
 const LOOPBACK_HOSTS = new Set(["127.0.0.1", "::1", "localhost"]);
 const HOP_BY_HOP_HEADERS = new Set([
@@ -74,15 +94,48 @@ function printUsage() {
       "  --market <url>           P08 marketd serve origin (default: http://127.0.0.1:8284)",
       "  --sim <url>              P01 simulator origin (default: http://127.0.0.1:8092)",
       "  --v1-indexer <url>       Optional P07 v1 receipts origin (e.g. http://127.0.0.1:8082)",
+      "  --required-services <cs> Comma-separated required health services (default: opsd,indexer,recordsd,p01-sim)",
       "  --allow-non-loopback     Explicitly permit non-loopback bind (use behind trusted firewall only)",
       "  -h, --help               Show this help",
       "",
       "Environment overrides: DEMO_GATEWAY_HOST, DEMO_GATEWAY_PORT, DEMO_OPS_URL,",
       "DEMO_EXPLORER_URL, DEMO_TRAVEL_URL, PLACESD_URL, DEMO_PLACES_URL,",
-      "DEMO_MARKET_URL, DEMO_SIM_URL, DEMO_INDEXER_V1_URL, DEMO_GATEWAY_ALLOW_NON_LOOPBACK=1",
+      "DEMO_MARKET_URL, DEMO_SIM_URL, DEMO_INDEXER_V1_URL, DEMO_REQUIRED_SERVICES,",
+      "DEMO_GATEWAY_ALLOW_NON_LOOPBACK=1",
+      "Set any upstream URL env var to \"\" / \"disabled\" / \"none\" to mark that service optional/disabled.",
       "",
     ].join("\n"),
   );
+}
+
+function isDisabledOriginValue(raw) {
+  if (typeof raw !== "string") return false;
+  const normalized = raw.trim().toLowerCase();
+  return normalized === "" || normalized === "disabled" || normalized === "none";
+}
+
+export function parseRequiredServices(raw, disabledServices = new Set()) {
+  if (raw === undefined || raw === null || String(raw).trim() === "") {
+    return {
+      ok: true,
+      value: new Set(DEFAULT_REQUIRED_SERVICES.filter((name) => !disabledServices.has(name))),
+    };
+  }
+  const trimmedRaw = String(raw).trim();
+  if (trimmedRaw.toLowerCase() === "none") {
+    return { ok: true, value: new Set() };
+  }
+  const selected = new Set();
+  for (const token of trimmedRaw.split(",")) {
+    const trimmed = token.trim().toLowerCase();
+    if (!trimmed) continue;
+    const canonical = SERVICE_NAME_ALIASES.get(trimmed);
+    if (!canonical) {
+      return { ok: false, error: `unknown service in DEMO_REQUIRED_SERVICES: ${token.trim()}` };
+    }
+    selected.add(canonical);
+  }
+  return { ok: true, value: selected };
 }
 
 function parseOrigin(raw, name) {
@@ -119,6 +172,7 @@ export function buildConfig(argv = process.argv.slice(2)) {
       market: { type: "string" },
       sim: { type: "string" },
       "v1-indexer": { type: "string" },
+      "required-services": { type: "string" },
       "allow-non-loopback": { type: "boolean", default: false },
       help: { type: "boolean", short: "h", default: false },
     },
@@ -148,22 +202,24 @@ export function buildConfig(argv = process.argv.slice(2)) {
 
   const targets = {};
   const specs = [
-    ["ops", parsed.values.ops ?? process.env.DEMO_OPS_URL ?? "http://127.0.0.1:8090", true],
-    ["explorer", parsed.values.explorer ?? process.env.DEMO_EXPLORER_URL ?? "http://127.0.0.1:8081", true],
-    ["travel", parsed.values.travel ?? process.env.DEMO_TRAVEL_URL ?? "http://127.0.0.1:8091", true],
+    ["ops", "opsd", parsed.values.ops ?? process.env.DEMO_OPS_URL ?? "http://127.0.0.1:8090"],
+    ["explorer", "indexer", parsed.values.explorer ?? process.env.DEMO_EXPLORER_URL ?? "http://127.0.0.1:8081"],
+    ["travel", "recordsd", parsed.values.travel ?? process.env.DEMO_TRAVEL_URL ?? "http://127.0.0.1:8091"],
     [
       "places",
+      "placesd",
       parsed.values.places ?? process.env.PLACESD_URL ?? process.env.DEMO_PLACES_URL ?? "http://127.0.0.1:8098",
-      true,
     ],
-    ["market", parsed.values.market ?? process.env.DEMO_MARKET_URL ?? "http://127.0.0.1:8284", true],
-    ["sim", parsed.values.sim ?? process.env.DEMO_SIM_URL ?? "http://127.0.0.1:8092", true],
-    ["indexerV1", parsed.values["v1-indexer"] ?? process.env.DEMO_INDEXER_V1_URL ?? "", false],
+    ["market", "marketd", parsed.values.market ?? process.env.DEMO_MARKET_URL ?? "http://127.0.0.1:8284"],
+    ["sim", "p01-sim", parsed.values.sim ?? process.env.DEMO_SIM_URL ?? "http://127.0.0.1:8092"],
+    ["indexerV1", "indexer-v1", parsed.values["v1-indexer"] ?? process.env.DEMO_INDEXER_V1_URL ?? ""],
   ];
 
-  for (const [key, rawUrl, required] of specs) {
-    if (!rawUrl && !required) {
+  const disabledServices = new Set();
+  for (const [key, healthName, rawUrl] of specs) {
+    if (isDisabledOriginValue(rawUrl)) {
       targets[key] = null;
+      disabledServices.add(healthName);
       continue;
     }
     const res = parseOrigin(rawUrl, key);
@@ -171,7 +227,11 @@ export function buildConfig(argv = process.argv.slice(2)) {
     targets[key] = res.value;
   }
 
-  return { ok: true, value: { host, port, targets } };
+  const reqServicesRaw = parsed.values["required-services"] ?? process.env.DEMO_REQUIRED_SERVICES;
+  const reqServicesRes = parseRequiredServices(reqServicesRaw, disabledServices);
+  if (!reqServicesRes.ok) return reqServicesRes;
+
+  return { ok: true, value: { host, port, targets, requiredServices: reqServicesRes.value } };
 }
 
 function stripPrefix(pathname, prefix) {
@@ -209,6 +269,7 @@ export function resolveRoute(rawUrl, targets) {
 
   for (const entry of prefixMap) {
     if (pathname === entry.prefix || pathname.startsWith(`${entry.prefix}/`)) {
+      if (!entry.url) return null;
       const stripped = stripPrefix(pathname, entry.prefix);
       return {
         service: entry.service,
@@ -227,7 +288,9 @@ export function resolveRoute(rawUrl, targets) {
     pathname === "/v1/nus" ||
     pathname.startsWith("/v1/nus/")
   ) {
-    return { service: "sim", target: targets.sim, targetPath: `${pathname}${search}`, wsAllowed: true, mode: "root" };
+    return targets.sim
+      ? { service: "sim", target: targets.sim, targetPath: `${pathname}${search}`, wsAllowed: true, mode: "root" }
+      : null;
   }
 
   if (
@@ -237,13 +300,15 @@ export function resolveRoute(rawUrl, targets) {
     pathname === "/web/explorer.js" ||
     pathname === "/web/explorer.css"
   ) {
-    return {
-      service: "explorer",
-      target: targets.explorer,
-      targetPath: `${pathname}${search}`,
-      wsAllowed: false,
-      mode: "root",
-    };
+    return targets.explorer
+      ? {
+          service: "explorer",
+          target: targets.explorer,
+          targetPath: `${pathname}${search}`,
+          wsAllowed: false,
+          mode: "root",
+        }
+      : null;
   }
 
   if (
@@ -256,23 +321,27 @@ export function resolveRoute(rawUrl, targets) {
     pathname.startsWith("/v1/map/") ||
     pathname.startsWith("/v1/reviews/")
   ) {
-    return {
-      service: "places",
-      target: targets.places,
-      targetPath: `${pathname}${search}`,
-      wsAllowed: false,
-      mode: "root",
-    };
+    return targets.places
+      ? {
+          service: "places",
+          target: targets.places,
+          targetPath: `${pathname}${search}`,
+          wsAllowed: false,
+          mode: "root",
+        }
+      : null;
   }
 
   if (pathname.startsWith("/v1/private/") || pathname.startsWith("/v1/issuer/")) {
-    return {
-      service: "travel",
-      target: targets.travel,
-      targetPath: `${pathname}${search}`,
-      wsAllowed: false,
-      mode: "root",
-    };
+    return targets.travel
+      ? {
+          service: "travel",
+          target: targets.travel,
+          targetPath: `${pathname}${search}`,
+          wsAllowed: false,
+          mode: "root",
+        }
+      : null;
   }
 
   if (
@@ -284,13 +353,15 @@ export function resolveRoute(rawUrl, targets) {
     pathname.startsWith("/v1/executions/") ||
     pathname.startsWith("/v1/approvals/")
   ) {
-    return {
-      service: "market",
-      target: targets.market,
-      targetPath: `${pathname}${search}`,
-      wsAllowed: false,
-      mode: "root",
-    };
+    return targets.market
+      ? {
+          service: "market",
+          target: targets.market,
+          targetPath: `${pathname}${search}`,
+          wsAllowed: false,
+          mode: "root",
+        }
+      : null;
   }
 
   if (targets.indexerV1 && pathname.startsWith("/receipts/")) {
@@ -304,13 +375,15 @@ export function resolveRoute(rawUrl, targets) {
   }
 
   if (pathname.startsWith("/v2/")) {
-    return {
-      service: "ops",
-      target: targets.ops,
-      targetPath: `${pathname}${search}`,
-      wsAllowed: false,
-      mode: "root",
-    };
+    return targets.ops
+      ? {
+          service: "ops",
+          target: targets.ops,
+          targetPath: `${pathname}${search}`,
+          wsAllowed: false,
+          mode: "root",
+        }
+      : null;
   }
 
   return null;
@@ -551,6 +624,19 @@ export function normalizeCustomerMenuPayload(rawBody, now = new Date()) {
 }
 
 async function probeService(spec) {
+  if (!spec.target) {
+    return {
+      name: spec.name,
+      required: spec.required,
+      ok: false,
+      status: null,
+      latencyMs: 0,
+      target: null,
+      probePath: spec.probePath,
+      disabled: true,
+    };
+  }
+
   const startedAt = Date.now();
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), PROBE_TIMEOUT_MS);
@@ -589,17 +675,27 @@ async function probeService(spec) {
   }
 }
 
-async function collectHealth(targets) {
+function defaultRequiredServicesForTargets(targets) {
+  const disabled = new Set();
+  if (!targets.ops) disabled.add("opsd");
+  if (!targets.explorer) disabled.add("indexer");
+  if (!targets.travel) disabled.add("recordsd");
+  if (!targets.sim) disabled.add("p01-sim");
+  return new Set(DEFAULT_REQUIRED_SERVICES.filter((name) => !disabled.has(name)));
+}
+
+export async function collectHealth(targets, requiredServices) {
+  const reqSet = requiredServices ?? defaultRequiredServicesForTargets(targets);
   const probes = [
-    { name: "opsd", required: true, target: targets.ops, probePath: "/healthz" },
-    { name: "indexer", required: true, target: targets.explorer, probePath: "/v2/explorer/exchange" },
-    { name: "recordsd", required: true, target: targets.travel, probePath: "/healthz" },
-    { name: "p01-sim", required: true, target: targets.sim, probePath: "/healthz" },
-    { name: "placesd", required: false, target: targets.places, probePath: "/v1/regions" },
-    { name: "marketd", required: false, target: targets.market, probePath: "/v1/profile" },
+    { name: "opsd", required: reqSet.has("opsd"), target: targets.ops, probePath: "/healthz" },
+    { name: "indexer", required: reqSet.has("indexer"), target: targets.explorer, probePath: "/v2/explorer/exchange" },
+    { name: "recordsd", required: reqSet.has("recordsd"), target: targets.travel, probePath: "/healthz" },
+    { name: "p01-sim", required: reqSet.has("p01-sim"), target: targets.sim, probePath: "/healthz" },
+    { name: "placesd", required: reqSet.has("placesd"), target: targets.places, probePath: "/v1/regions" },
+    { name: "marketd", required: reqSet.has("marketd"), target: targets.market, probePath: "/v1/profile" },
   ];
-  if (targets.indexerV1) {
-    probes.push({ name: "indexer-v1", required: false, target: targets.indexerV1, probePath: "/healthz" });
+  if (targets.indexerV1 || reqSet.has("indexer-v1")) {
+    probes.push({ name: "indexer-v1", required: reqSet.has("indexer-v1"), target: targets.indexerV1, probePath: "/healthz" });
   }
 
   const results = await Promise.all(probes.map((spec) => probeService(spec)));
@@ -631,12 +727,12 @@ function sendJson(res, status, payload) {
 
 function renderIndexHtml(targets) {
   const rows = [
-    ["/ops-api/*", targets.ops.origin, "P05 opsd (Backoffice / Customer / Exchange API)"],
-    ["/explorer/*", targets.explorer.origin, "P07 indexer charge-exchange (Explorer UI & API)"],
-    ["/travel/*", targets.travel.origin, "P09 recordsd (Private Travel / Concierge / Memories)"],
-    ["/places/*", targets.places.origin, "P09 placesd (Signed Public Catalog & Map Tiles)"],
-    ["/market/*", targets.market.origin, "P08 marketd serve (MarketLab Quotes & Relay)"],
-    ["/sim/*", targets.sim.origin, "P01 C-HAL Simulator UI & WS (/sim/v2/sim)"],
+    ["/ops-api/*", targets.ops?.origin ?? "(disabled)", "P05 opsd (Backoffice / Customer / Exchange API)"],
+    ["/explorer/*", targets.explorer?.origin ?? "(disabled)", "P07 indexer charge-exchange (Explorer UI & API)"],
+    ["/travel/*", targets.travel?.origin ?? "(disabled)", "P09 recordsd (Private Travel / Concierge / Memories)"],
+    ["/places/*", targets.places?.origin ?? "(disabled)", "P09 placesd (Signed Public Catalog & Map Tiles)"],
+    ["/market/*", targets.market?.origin ?? "(disabled)", "P08 marketd serve (MarketLab Quotes & Relay)"],
+    ["/sim/*", targets.sim?.origin ?? "(disabled)", "P01 C-HAL Simulator UI & WS (/sim/v2/sim)"],
   ];
   if (targets.indexerV1) {
     rows.push(["/v1-indexer/*", targets.indexerV1.origin, "P07 v1 receipts indexer"]);
@@ -730,6 +826,10 @@ function forwardHttp(req, res, route, proxyTimeoutMs = PROXY_TIMEOUT_MS) {
   }
 
   const target = route.target;
+  if (!target) {
+    sendJson(res, 503, { ok: false, error: "SERVICE_DISABLED", service: route.service });
+    return;
+  }
   const isHttps = target.protocol === "https:";
   const transport = isHttps ? https : http;
   const targetPort = Number(target.port) || (isHttps ? 443 : 80);
@@ -859,13 +959,17 @@ function forwardHttp(req, res, route, proxyTimeoutMs = PROXY_TIMEOUT_MS) {
 }
 
 function forwardWebSocketUpgrade(req, clientSocket, head, route, activeSockets) {
-  if (!route || !route.wsAllowed) {
+  if (!route || !route.wsAllowed || !route.target) {
     clientSocket.write("HTTP/1.1 404 Not Found\r\nConnection: close\r\n\r\n");
     clientSocket.destroy();
     return;
   }
 
   const target = route.target;
+  if (!target) {
+    sendJson(res, 503, { ok: false, error: "SERVICE_DISABLED", service: route.service });
+    return;
+  }
   const isHttps = target.protocol === "https:";
   const upstreamPort = Number(target.port) || (isHttps ? 443 : 80);
   const connectEvent = isHttps ? "secureConnect" : "connect";
@@ -925,7 +1029,7 @@ function forwardWebSocketUpgrade(req, clientSocket, head, route, activeSockets) 
   upstreamSocket.on("close", cleanup);
 }
 
-export function createGatewayServer({ targets, proxyTimeoutMs = PROXY_TIMEOUT_MS }) {
+export function createGatewayServer({ targets, requiredServices, proxyTimeoutMs = PROXY_TIMEOUT_MS }) {
   const activeSockets = new Set();
 
   const server = http.createServer((req, res) => {
@@ -942,7 +1046,7 @@ export function createGatewayServer({ targets, proxyTimeoutMs = PROXY_TIMEOUT_MS
         return;
       }
       const strict = new URLSearchParams(search).get("strict") === "1";
-      void collectHealth(targets)
+      void collectHealth(targets, requiredServices)
         .then((report) => {
           const healthy = strict ? report.allOk : report.ok;
           sendJson(res, healthy ? 200 : 503, report);
@@ -960,12 +1064,12 @@ export function createGatewayServer({ targets, proxyTimeoutMs = PROXY_TIMEOUT_MS
           ok: true,
           gateway: "nu54-demo-gateway",
           routes: {
-            ops: "/ops-api/* -> " + targets.ops.origin,
-            explorer: "/explorer/* -> " + targets.explorer.origin,
-            travel: "/travel/* -> " + targets.travel.origin,
-            places: "/places/* -> " + targets.places.origin,
-            market: "/market/* -> " + targets.market.origin,
-            sim: "/sim/* -> " + targets.sim.origin,
+            ops: "/ops-api/* -> " + (targets.ops?.origin ?? "(disabled)"),
+            explorer: "/explorer/* -> " + (targets.explorer?.origin ?? "(disabled)"),
+            travel: "/travel/* -> " + (targets.travel?.origin ?? "(disabled)"),
+            places: "/places/* -> " + (targets.places?.origin ?? "(disabled)"),
+            market: "/market/* -> " + (targets.market?.origin ?? "(disabled)"),
+            sim: "/sim/* -> " + (targets.sim?.origin ?? "(disabled)"),
             healthz: "/demo/healthz",
           },
         });
@@ -1009,8 +1113,8 @@ function main() {
     process.stderr.write(`ERROR: ${cfgResult.error}\n`);
     process.exit(1);
   }
-  const { host, port, targets } = cfgResult.value;
-  const { server, activeSockets } = createGatewayServer({ targets });
+  const { host, port, targets, requiredServices } = cfgResult.value;
+  const { server, activeSockets } = createGatewayServer({ targets, requiredServices });
 
   server.on("error", (err) => {
     process.stderr.write(`ERROR: gateway listener failed: ${err.message}\n`);
@@ -1049,13 +1153,13 @@ function main() {
     process.stdout.write(
       [
         `nu54 demo-gateway listening on http://${host}:${port}`,
-        `  /ops-api/*   -> ${targets.ops.origin}`,
-        `  /explorer/*  -> ${targets.explorer.origin}`,
-        `  /travel/*    -> ${targets.travel.origin}`,
-        `  /places/*    -> ${targets.places.origin}`,
-        `  /market/*    -> ${targets.market.origin}`,
-        `  /sim/*       -> ${targets.sim.origin} (HTTP + WS /sim/v2/sim)`,
-        `  /demo/healthz -> aggregated health check (?strict=1 for optional services)`,
+        `  /ops-api/*   -> ${targets.ops?.origin ?? "(disabled)"}`,
+        `  /explorer/*  -> ${targets.explorer?.origin ?? "(disabled)"}`,
+        `  /travel/*    -> ${targets.travel?.origin ?? "(disabled)"}`,
+        `  /places/*    -> ${targets.places?.origin ?? "(disabled)"}`,
+        `  /market/*    -> ${targets.market?.origin ?? "(disabled)"}`,
+        `  /sim/*       -> ${targets.sim?.origin ?? "(disabled)"} (HTTP + WS /sim/v2/sim)`,
+        `  /demo/healthz -> aggregated health check (required: ${[...requiredServices].join(",") || "none"}; ?strict=1 for all)`,
         "",
       ].join("\n"),
     );

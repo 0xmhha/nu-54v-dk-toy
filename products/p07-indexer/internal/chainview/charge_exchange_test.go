@@ -3,12 +3,14 @@ package chainview
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"math/big"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"regexp"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/0xmhha/nu-54v-dk-toy/products/p07-indexer/internal/ingest"
@@ -428,8 +430,8 @@ func TestContractsAndTopicsStrictlyScopedPerChain(t *testing.T) {
 		sepScoped.WonPool != (common.Address{}) || sepScoped.WonReturnVault != (common.Address{}) {
 		t.Fatalf("Sepolia contracts leaked StableNet addresses: %+v", sepScoped)
 	}
-	if len(sepAddrs) != 2 || len(sepTopics) != 6 {
-		t.Fatalf("expected 2 Sepolia addresses and 6 Sepolia topics, got %d / %d", len(sepAddrs), len(sepTopics))
+	if len(sepAddrs) != 2 || len(sepTopics) != 8 {
+		t.Fatalf("expected 2 Sepolia addresses and 8 Sepolia topics, got %d / %d", len(sepAddrs), len(sepTopics))
 	}
 	for _, topic := range sepTopics {
 		if topic == ingest.TopicWonPaid || topic == ingest.TopicRedeemInitiated ||
@@ -448,10 +450,135 @@ func TestContractsAndTopicsStrictlyScopedPerChain(t *testing.T) {
 	}
 	for _, topic := range stbTopics {
 		if topic == ingest.TopicChargeDeposited || topic == ingest.TopicChargeCompleted ||
-			topic == ingest.TopicChargeContested || topic == ingest.TopicChargeRefunded ||
+			topic == ingest.TopicChargeContested || topic == ingest.TopicChargeContestAnswered ||
+			topic == ingest.TopicChargeCompletionRejected || topic == ingest.TopicChargeRefunded ||
 			topic == ingest.TopicChargeSpent || topic == ingest.TopicUsdcRedeemed {
 			t.Fatalf("StableNet topics MUST NOT include Sepolia topic %s", topic.Hex())
 		}
+	}
+}
+
+func TestExchangeSubjectLockKeysSortedAndValidated(t *testing.T) {
+	depZ := "0xFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFF"
+	depA := "0x000000000000000000000000000000000000000000000000000000000000000a"
+	redM := "0x5555555555555555555555555555555555555555555555555555555555555555"
+
+	keys, err := exchangeSubjectLockKeys([]ingest.ChargeExchangeEvent{
+		{Kind: ingest.KindChargeDeposited, DepositID: depZ},
+		{Kind: ingest.KindRedeemInitiated, RedeemID: redM, OriginDepositID: depA},
+		{Kind: ingest.KindWonPaid, DepositID: strings.ToLower(depZ)}, // duplicate with different case
+		{Kind: ingest.KindChargeCompleted, DepositID: depA},
+	})
+	if err != nil {
+		t.Fatalf("exchangeSubjectLockKeys: %v", err)
+	}
+	want := []string{
+		"p07-exchange:" + depA,
+		"p07-exchange:" + redM,
+		"p07-exchange:" + strings.ToLower(depZ),
+	}
+	if len(keys) != len(want) {
+		t.Fatalf("got %v, want %v", keys, want)
+	}
+	for i := range want {
+		if keys[i] != want[i] {
+			t.Fatalf("keys[%d] = %q, want %q", i, keys[i], want[i])
+		}
+	}
+
+	if _, err := exchangeSubjectLockKeys([]ingest.ChargeExchangeEvent{{Kind: ingest.KindChargeDeposited}}); err == nil {
+		t.Fatal("expected error for missing subject id")
+	}
+}
+
+func TestExchangeProjectorContestResolutionLifecycle(t *testing.T) {
+	proj := NewExchangeProjector(big.NewInt(1))
+	const (
+		depAns = "0x11111111111111111111111111111111111111111111111111111111111111aa"
+		depRej = "0x22222222222222222222222222222222222222222222222222222222222222bb"
+		board  = "0x2000000000000000000000000000000000000055"
+		payer  = "0x1000000000000000000000000000000000000055"
+		cdAddr = "0x5987011531b99084b1ff099be55fc53833bf704b"
+		wonBlk = "0xcccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"
+		sepBlk = "0xdddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd"
+	)
+
+	// Path 1: Deposited -> Completed -> Contested -> ContestAnswered => state=completed, contestUntil=0
+	for _, ev := range []ingest.ChargeExchangeEvent{
+		{
+			Kind: ingest.KindChargeDeposited, ChainID: ChainIDSepolia, Contract: cdAddr,
+			TxHash: "0x5100000000000000000000000000000000000000000000000000000000000001", LogIndex: 0,
+			BlockHeight: 100, BlockHash: sepBlk, DepositID: depAns, Payer: payer, Board: board,
+			UsdcAmount: "100000000", WonAmount: "14000000", Rate: "140000",
+		},
+		{
+			Kind: ingest.KindChargeCompleted, ChainID: ChainIDSepolia, Contract: cdAddr,
+			TxHash: "0x5100000000000000000000000000000000000000000000000000000000000002", LogIndex: 0,
+			BlockHeight: 101, BlockHash: sepBlk, DepositID: depAns, WonBlockHash: wonBlk,
+		},
+		{
+			Kind: ingest.KindChargeContested, ChainID: ChainIDSepolia, Contract: cdAddr,
+			TxHash: "0x5100000000000000000000000000000000000000000000000000000000000003", LogIndex: 0,
+			BlockHeight: 102, BlockHash: sepBlk, DepositID: depAns, AnswerBy: 1801209600,
+		},
+		{
+			Kind: ingest.KindChargeContestAnswered, ChainID: ChainIDSepolia, Contract: cdAddr,
+			TxHash: "0x5100000000000000000000000000000000000000000000000000000000000004", LogIndex: 0,
+			BlockHeight: 103, BlockHash: sepBlk, DepositID: depAns, BySigners: true,
+		},
+	} {
+		if applied, err := proj.Apply(ev); err != nil || !applied {
+			t.Fatalf("Apply %s: applied=%v err=%v", ev.Kind, applied, err)
+		}
+	}
+
+	resAns, err := proj.QueryExchange(context.Background(), ExchangeFilter{DepositID: depAns})
+	if err != nil || len(resAns.Deposits) != 1 {
+		t.Fatalf("query depAns: %+v (%v)", resAns, err)
+	}
+	if resAns.Deposits[0].State != "completed" || resAns.Deposits[0].ContestUntil != 0 ||
+		resAns.Deposits[0].WonBlockHash == nil || *resAns.Deposits[0].WonBlockHash != wonBlk ||
+		resAns.Deposits[0].BlockHeight11155111 == nil || *resAns.Deposits[0].BlockHeight11155111 != 103 {
+		t.Fatalf("unexpected depAns after ContestAnswered: %+v", resAns.Deposits[0])
+	}
+
+	// Path 2: Deposited -> Completed -> Contested -> CompletionRejected => state=open, contestUntil=0, wonBlockHash=nil
+	for _, ev := range []ingest.ChargeExchangeEvent{
+		{
+			Kind: ingest.KindChargeDeposited, ChainID: ChainIDSepolia, Contract: cdAddr,
+			TxHash: "0x5200000000000000000000000000000000000000000000000000000000000001", LogIndex: 0,
+			BlockHeight: 200, BlockHash: sepBlk, DepositID: depRej, Payer: payer, Board: board,
+			UsdcAmount: "100000000", WonAmount: "14000000", Rate: "140000",
+		},
+		{
+			Kind: ingest.KindChargeCompleted, ChainID: ChainIDSepolia, Contract: cdAddr,
+			TxHash: "0x5200000000000000000000000000000000000000000000000000000000000002", LogIndex: 0,
+			BlockHeight: 201, BlockHash: sepBlk, DepositID: depRej, WonBlockHash: wonBlk,
+		},
+		{
+			Kind: ingest.KindChargeContested, ChainID: ChainIDSepolia, Contract: cdAddr,
+			TxHash: "0x5200000000000000000000000000000000000000000000000000000000000003", LogIndex: 0,
+			BlockHeight: 202, BlockHash: sepBlk, DepositID: depRej, AnswerBy: 1801209600,
+		},
+		{
+			Kind: ingest.KindChargeCompletionRejected, ChainID: ChainIDSepolia, Contract: cdAddr,
+			TxHash: "0x5200000000000000000000000000000000000000000000000000000000000004", LogIndex: 0,
+			BlockHeight: 203, BlockHash: sepBlk, DepositID: depRej, BySigners: true,
+		},
+	} {
+		if applied, err := proj.Apply(ev); err != nil || !applied {
+			t.Fatalf("Apply %s: applied=%v err=%v", ev.Kind, applied, err)
+		}
+	}
+
+	resRej, err := proj.QueryExchange(context.Background(), ExchangeFilter{DepositID: depRej})
+	if err != nil || len(resRej.Deposits) != 1 {
+		t.Fatalf("query depRej: %+v (%v)", resRej, err)
+	}
+	if resRej.Deposits[0].State != "open" || resRej.Deposits[0].ContestUntil != 0 ||
+		resRej.Deposits[0].WonBlockHash != nil ||
+		resRej.Deposits[0].BlockHeight11155111 == nil || *resRej.Deposits[0].BlockHeight11155111 != 203 {
+		t.Fatalf("unexpected depRej after CompletionRejected: %+v", resRej.Deposits[0])
 	}
 }
 
@@ -512,6 +639,30 @@ func TestMigration023ConformsToRunnerAndSecurityRules(t *testing.T) {
 	} {
 		if !strings.Contains(sql, required) {
 			t.Fatalf("023_charge_exchange_dual_chain.sql missing required clause %q", required)
+		}
+	}
+}
+
+func TestMigration024ConformsToRunnerAndSecurityRules(t *testing.T) {
+	raw, err := os.ReadFile("../../migrations/024_charge_exchange_contest_resolution.sql")
+	if err != nil {
+		t.Fatal(err)
+	}
+	sql := string(raw)
+	forbidden := regexp.MustCompile(`(?im)(?:^|;)[ \t]*(?:(?:BEGIN|COMMIT|ROLLBACK)\s*(?:;|TRANSACTION\b)|\\)`)
+	if forbidden.MatchString(sql) {
+		t.Fatal("024_charge_exchange_contest_resolution.sql contains forbidden transaction or psql directive")
+	}
+	for _, required := range []string{
+		"ALTER TABLE chainview.observed_event",
+		"DROP CONSTRAINT observed_event_kind_check",
+		"ALTER TABLE chainview.exchange_event_log",
+		"DROP CONSTRAINT exchange_event_log_event_kind_check",
+		"'charge_contest_answered'",
+		"'charge_completion_rejected'",
+	} {
+		if !strings.Contains(sql, required) {
+			t.Fatalf("024_charge_exchange_contest_resolution.sql missing required clause %q", required)
 		}
 	}
 }
@@ -767,5 +918,285 @@ func TestPostgresChargeExchangeDualChainWatermarksAndBootstrap(t *testing.T) {
 	payerOut, err := pub.QueryExchange(ctx, ExchangeFilter{Payer: payer})
 	if err != nil || len(payerOut.Deposits) != 1 || payerOut.Deposits[0].DepositID != depID || len(payerOut.Redeems) != 0 {
 		t.Fatalf("unexpected ?payer response: %+v (%v)", payerOut, err)
+	}
+}
+
+func TestPostgresChargeExchangeConcurrentDualChainMerge(t *testing.T) {
+	url := os.Getenv("P07_CHAINVIEW_TEST_URL")
+	if url == "" {
+		t.Skip("P07_CHAINVIEW_TEST_URL not set")
+	}
+	ctx := context.Background()
+	db, err := pgxpool.New(ctx, url)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(db.Close)
+
+	_, ingestURL := fixtureLogin(t, url, db, "nu54_p07_ingest")
+	repoSepolia, err := Open(ctx, ingestURL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer repoSepolia.Close()
+
+	repoStableNet, err := Open(ctx, ingestURL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer repoStableNet.Close()
+
+	_, publicURL := fixtureLogin(t, url, db, "nu54_p07_public")
+	pub, err := OpenPublic(ctx, publicURL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer pub.Close()
+
+	streamID := "e3a7c828-3111-4551-8111-000000000091"
+	genID := "e3a7c828-3111-4551-8111-000000000092"
+	anchorHash := "0x0000000000000000000000000000000000000000000000000000000000000099"
+	sepHash := "0x0000000000000000000000000000000000000000000000000000000000001000"
+	stbHash := "0x0000000000000000000000000000000000000000000000000000000000050000"
+	board := "0x2000000000000000000000000000000000000091"
+	payer := "0x1000000000000000000000000000000000000091"
+	beneficiary := "0x3000000000000000000000000000000000000091"
+	cdAddr := "0x5987011531b99084b1ff099be55fc53833bf9091"
+	wpAddr := "0xfee0cc1e688f06707810915fc7f946375f5b9091"
+	vrAddr := "0x3403d6c0651013ccfb384b221cbc8dbcabd59091"
+	wrAddr := "0x82e8392ce1416cb4a06b0834e42f30ba17fc9091"
+
+	activeGen, err := repoSepolia.BootstrapExchangeStream(ctx, streamID, genID, "11155111", cdAddr, 0, anchorHash)
+	if err != nil {
+		t.Fatalf("BootstrapExchangeStream failed: %v", err)
+	}
+
+	const rounds = 20
+	for i := 1; i <= rounds; i++ {
+		depID := fmt.Sprintf("0xaa%062x", i)
+		redID := fmt.Sprintf("0xbb%062x", i)
+		txDep := fmt.Sprintf("0x11%062x", i)
+		txPaid := fmt.Sprintf("0x22%062x", i)
+		txInit := fmt.Sprintf("0x33%062x", i)
+		txRedeem := fmt.Sprintf("0x44%062x", i)
+		sepHeight := int64(1000 + i)
+		stbHeight := int64(60000 + i)
+
+		sepBatch := []ingest.ChargeExchangeEvent{
+			{
+				Kind: ingest.KindChargeDeposited, ChainID: ChainIDSepolia, Contract: cdAddr,
+				TxHash: txDep, LogIndex: 0, BlockHeight: sepHeight, BlockHash: sepHash,
+				DepositID: depID, Payer: payer, Board: board,
+				UsdcAmount: "100000000", WonAmount: "14000000", Rate: "140000",
+			},
+			{
+				Kind: ingest.KindUsdcRedeemed, ChainID: ChainIDSepolia, Contract: wrAddr,
+				TxHash: txRedeem, LogIndex: 0, BlockHeight: sepHeight, BlockHash: sepHash,
+				RedeemID: redID, OriginDepositID: depID, Beneficiary: beneficiary,
+				WonAmount: "7000000", UsdcAmount: "50000000", SourceBlockHash: stbHash,
+			},
+		}
+		stbBatch := []ingest.ChargeExchangeEvent{
+			{
+				Kind: ingest.KindWonPaid, ChainID: ChainIDStableNet, Contract: wpAddr,
+				TxHash: txPaid, LogIndex: 0, BlockHeight: stbHeight, BlockHash: stbHash,
+				DepositID: depID, Board: board, Payer: payer,
+				WonAmount: "14000000", AssetAmount: "14000000", Rate: "140000",
+			},
+			{
+				Kind: ingest.KindRedeemInitiated, ChainID: ChainIDStableNet, Contract: vrAddr,
+				TxHash: txInit, LogIndex: 0, BlockHeight: stbHeight, BlockHash: stbHash,
+				RedeemID: redID, OriginDepositID: depID, Board: board, Beneficiary: beneficiary,
+				WonAmount: "7000000", UsdcAmount: "50000000", Rate: "140000", QuoteExpiry: 1800009000,
+			},
+		}
+
+		// Reverse batch order on alternating rounds to verify sorted advisory lock ordering prevents deadlocks.
+		if i%2 == 0 {
+			sepBatch[0], sepBatch[1] = sepBatch[1], sepBatch[0]
+		}
+
+		var ready sync.WaitGroup
+		ready.Add(2)
+		start := make(chan struct{})
+		var wg sync.WaitGroup
+		wg.Add(2)
+		var errSep, errStb error
+
+		go func() {
+			defer wg.Done()
+			ready.Done()
+			<-start
+			errSep = repoSepolia.IngestExchangeEvents(ctx, activeGen, big.NewInt(1), sepBatch)
+		}()
+		go func() {
+			defer wg.Done()
+			ready.Done()
+			<-start
+			errStb = repoStableNet.IngestExchangeEvents(ctx, activeGen, big.NewInt(1), stbBatch)
+		}()
+
+		ready.Wait()
+		close(start)
+		wg.Wait()
+
+		if errSep != nil || errStb != nil {
+			t.Fatalf("round %d concurrent ingest failed: sep=%v stb=%v", i, errSep, errStb)
+		}
+
+		if err := repoSepolia.UpsertChainWatermark(ctx, ChainIDSepolia, "sepolia-11155111", sepHeight, sepHash); err != nil {
+			t.Fatalf("round %d watermark 11155111: %v", i, err)
+		}
+		if err := repoStableNet.UpsertChainWatermark(ctx, ChainIDStableNet, "stablenet-8283", stbHeight, stbHash); err != nil {
+			t.Fatalf("round %d watermark 8283: %v", i, err)
+		}
+
+		resp, err := pub.QueryExchange(ctx, ExchangeFilter{DepositID: depID})
+		if err != nil {
+			t.Fatalf("round %d QueryExchange: %v", i, err)
+		}
+		if len(resp.Deposits) != 1 {
+			t.Fatalf("round %d: expected 1 deposit, got %d", i, len(resp.Deposits))
+		}
+		dep := resp.Deposits[0]
+		if !dep.WonPaid || dep.WonPaidTxHash == nil || *dep.WonPaidTxHash != txPaid ||
+			dep.BlockHeight8283 == nil || *dep.BlockHeight8283 != stbHeight ||
+			dep.BlockHeight11155111 == nil || *dep.BlockHeight11155111 != sepHeight {
+			t.Fatalf("round %d lost dual-chain deposit merge: %+v (want wonPaid=true tx=%s h8283=%d h11155111=%d)",
+				i, dep, txPaid, stbHeight, sepHeight)
+		}
+
+		if len(resp.Redeems) != 1 {
+			t.Fatalf("round %d: expected 1 redeem, got %d", i, len(resp.Redeems))
+		}
+		red := resp.Redeems[0]
+		if red.State != "redeemed_11155111" || red.Board != board ||
+			red.TxHash8283 == nil || *red.TxHash8283 != txInit ||
+			red.TxHash11155111 == nil || *red.TxHash11155111 != txRedeem ||
+			red.BlockHeight8283 == nil || *red.BlockHeight8283 != stbHeight ||
+			red.BlockHeight11155111 == nil || *red.BlockHeight11155111 != sepHeight {
+			t.Fatalf("round %d lost dual-chain redeem merge: %+v", i, red)
+		}
+	}
+}
+
+func TestPostgresChargeExchangeContestResolution(t *testing.T) {
+	url := os.Getenv("P07_CHAINVIEW_TEST_URL")
+	if url == "" {
+		t.Skip("P07_CHAINVIEW_TEST_URL not set")
+	}
+	ctx := context.Background()
+	db, err := pgxpool.New(ctx, url)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(db.Close)
+
+	_, ingestURL := fixtureLogin(t, url, db, "nu54_p07_ingest")
+	repo, err := Open(ctx, ingestURL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer repo.Close()
+
+	_, publicURL := fixtureLogin(t, url, db, "nu54_p07_public")
+	pub, err := OpenPublic(ctx, publicURL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer pub.Close()
+
+	streamID := "e3a7c828-3111-4551-8111-000000000095"
+	genID := "e3a7c828-3111-4551-8111-000000000096"
+	anchorHash := "0x0000000000000000000000000000000000000000000000000000000000000095"
+	sepHash := "0x0000000000000000000000000000000000000000000000000000000000002000"
+	wonBlk := "0xcccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"
+	depAns := "0x6161616161616161616161616161616161616161616161616161616161616161"
+	depRej := "0x6262626262626262626262626262626262626262626262626262626262626262"
+	board := "0x2000000000000000000000000000000000000095"
+	payer := "0x1000000000000000000000000000000000000095"
+	cdAddr := "0x5987011531b99084b1ff099be55fc53833bf9095"
+
+	activeGen, err := repo.BootstrapExchangeStream(ctx, streamID, genID, "11155111", cdAddr, 0, anchorHash)
+	if err != nil {
+		t.Fatalf("BootstrapExchangeStream failed: %v", err)
+	}
+
+	events := []ingest.ChargeExchangeEvent{
+		// Deposit 1: Deposited -> Completed -> Contested -> ContestAnswered (completed)
+		{
+			Kind: ingest.KindChargeDeposited, ChainID: ChainIDSepolia, Contract: cdAddr,
+			TxHash: "0x6100000000000000000000000000000000000000000000000000000000000001", LogIndex: 0,
+			BlockHeight: 2001, BlockHash: sepHash, DepositID: depAns, Payer: payer, Board: board,
+			UsdcAmount: "100000000", WonAmount: "14000000", Rate: "140000",
+		},
+		{
+			Kind: ingest.KindChargeCompleted, ChainID: ChainIDSepolia, Contract: cdAddr,
+			TxHash: "0x6100000000000000000000000000000000000000000000000000000000000002", LogIndex: 0,
+			BlockHeight: 2002, BlockHash: sepHash, DepositID: depAns, WonBlockHash: wonBlk,
+		},
+		{
+			Kind: ingest.KindChargeContested, ChainID: ChainIDSepolia, Contract: cdAddr,
+			TxHash: "0x6100000000000000000000000000000000000000000000000000000000000003", LogIndex: 0,
+			BlockHeight: 2003, BlockHash: sepHash, DepositID: depAns, AnswerBy: 1801209600,
+		},
+		{
+			Kind: ingest.KindChargeContestAnswered, ChainID: ChainIDSepolia, Contract: cdAddr,
+			TxHash: "0x6100000000000000000000000000000000000000000000000000000000000004", LogIndex: 0,
+			BlockHeight: 2004, BlockHash: sepHash, DepositID: depAns, BySigners: true,
+		},
+		// Deposit 2: Deposited -> Completed -> Contested -> CompletionRejected (open)
+		{
+			Kind: ingest.KindChargeDeposited, ChainID: ChainIDSepolia, Contract: cdAddr,
+			TxHash: "0x6200000000000000000000000000000000000000000000000000000000000001", LogIndex: 0,
+			BlockHeight: 2005, BlockHash: sepHash, DepositID: depRej, Payer: payer, Board: board,
+			UsdcAmount: "100000000", WonAmount: "14000000", Rate: "140000",
+		},
+		{
+			Kind: ingest.KindChargeCompleted, ChainID: ChainIDSepolia, Contract: cdAddr,
+			TxHash: "0x6200000000000000000000000000000000000000000000000000000000000002", LogIndex: 0,
+			BlockHeight: 2006, BlockHash: sepHash, DepositID: depRej, WonBlockHash: wonBlk,
+		},
+		{
+			Kind: ingest.KindChargeContested, ChainID: ChainIDSepolia, Contract: cdAddr,
+			TxHash: "0x6200000000000000000000000000000000000000000000000000000000000003", LogIndex: 0,
+			BlockHeight: 2007, BlockHash: sepHash, DepositID: depRej, AnswerBy: 1801209600,
+		},
+		{
+			Kind: ingest.KindChargeCompletionRejected, ChainID: ChainIDSepolia, Contract: cdAddr,
+			TxHash: "0x6200000000000000000000000000000000000000000000000000000000000004", LogIndex: 0,
+			BlockHeight: 2008, BlockHash: sepHash, DepositID: depRej, BySigners: true,
+		},
+	}
+
+	// Ingest twice to verify idempotency.
+	if err := repo.IngestExchangeEvents(ctx, activeGen, big.NewInt(1), events); err != nil {
+		t.Fatalf("IngestExchangeEvents: %v", err)
+	}
+	if err := repo.IngestExchangeEvents(ctx, activeGen, big.NewInt(1), events); err != nil {
+		t.Fatalf("idempotent IngestExchangeEvents: %v", err)
+	}
+	if err := repo.UpsertChainWatermark(ctx, ChainIDSepolia, "sepolia-11155111", 2010, sepHash); err != nil {
+		t.Fatalf("UpsertChainWatermark: %v", err)
+	}
+
+	ansResp, err := pub.QueryExchange(ctx, ExchangeFilter{DepositID: depAns})
+	if err != nil || len(ansResp.Deposits) != 1 {
+		t.Fatalf("QueryExchange depAns: %+v (%v)", ansResp, err)
+	}
+	if ansResp.Deposits[0].State != "completed" || ansResp.Deposits[0].ContestUntil != 0 ||
+		ansResp.Deposits[0].WonBlockHash == nil || *ansResp.Deposits[0].WonBlockHash != wonBlk ||
+		ansResp.Deposits[0].BlockHeight11155111 == nil || *ansResp.Deposits[0].BlockHeight11155111 != 2004 {
+		t.Fatalf("unexpected depAns state in PostgreSQL: %+v", ansResp.Deposits[0])
+	}
+
+	rejResp, err := pub.QueryExchange(ctx, ExchangeFilter{DepositID: depRej})
+	if err != nil || len(rejResp.Deposits) != 1 {
+		t.Fatalf("QueryExchange depRej: %+v (%v)", rejResp, err)
+	}
+	if rejResp.Deposits[0].State != "open" || rejResp.Deposits[0].ContestUntil != 0 ||
+		rejResp.Deposits[0].WonBlockHash != nil ||
+		rejResp.Deposits[0].BlockHeight11155111 == nil || *rejResp.Deposits[0].BlockHeight11155111 != 2008 {
+		t.Fatalf("unexpected depRej state in PostgreSQL: %+v", rejResp.Deposits[0])
 	}
 }

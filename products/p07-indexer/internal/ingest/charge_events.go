@@ -20,30 +20,34 @@ import (
 
 // Event kinds persisted in chainview.exchange_event_log and observed_event.
 const (
-	KindChargeDeposited = "charge_deposited"
-	KindChargeCompleted = "charge_completed"
-	KindChargeContested = "charge_contested"
-	KindChargeRefunded  = "charge_refunded"
-	KindChargeSpent     = "charge_spent"
-	KindWonPaid         = "won_paid"
-	KindRedeemInitiated = "redeem_initiated"
-	KindRedeemCompleted = "redeem_completed"
-	KindRedeemRefunded  = "redeem_refunded"
-	KindUsdcRedeemed    = "usdc_redeemed"
+	KindChargeDeposited          = "charge_deposited"
+	KindChargeCompleted          = "charge_completed"
+	KindChargeContested          = "charge_contested"
+	KindChargeContestAnswered    = "charge_contest_answered"
+	KindChargeCompletionRejected = "charge_completion_rejected"
+	KindChargeRefunded           = "charge_refunded"
+	KindChargeSpent              = "charge_spent"
+	KindWonPaid                  = "won_paid"
+	KindRedeemInitiated          = "redeem_initiated"
+	KindRedeemCompleted          = "redeem_completed"
+	KindRedeemRefunded           = "redeem_refunded"
+	KindUsdcRedeemed             = "usdc_redeemed"
 )
 
 // Exact keccak256 topic0 hashes matching the Solidity event signatures in products/p06-stablenet-contracts/src/charge.
 var (
-	TopicChargeDeposited = crypto.Keccak256Hash([]byte("Deposited(bytes32,address,address,uint256,uint256,uint256,uint8,uint64,uint64,bytes32)"))
-	TopicChargeCompleted = crypto.Keccak256Hash([]byte("Completed(bytes32,bytes32,bool)"))
-	TopicChargeContested = crypto.Keccak256Hash([]byte("Contested(bytes32,uint64)"))
-	TopicChargeRefunded  = crypto.Keccak256Hash([]byte("Refunded(bytes32,address,uint256,uint8,bytes32)"))
-	TopicChargeSpent     = crypto.Keccak256Hash([]byte("Spent(bytes32,address,uint256)"))
-	TopicWonPaid         = crypto.Keccak256Hash([]byte("Paid(bytes32,address,address,uint256,uint256,uint256,bool,uint256,address,bytes32)"))
-	TopicRedeemInitiated = crypto.Keccak256Hash([]byte("RedeemInitiated(bytes32,bytes32,address,address,uint256,uint256,uint256,uint64)"))
-	TopicRedeemCompleted = crypto.Keccak256Hash([]byte("RedeemCompleted(bytes32,address,uint256,uint256,bytes32)"))
-	TopicRedeemRefunded  = crypto.Keccak256Hash([]byte("RedeemRefunded(bytes32,address,uint256,uint256)"))
-	TopicUsdcRedeemed    = crypto.Keccak256Hash([]byte("Redeemed(bytes32,bytes32,address,uint256,uint256,bytes32)"))
+	TopicChargeDeposited          = crypto.Keccak256Hash([]byte("Deposited(bytes32,address,address,uint256,uint256,uint256,uint8,uint64,uint64,bytes32)"))
+	TopicChargeCompleted          = crypto.Keccak256Hash([]byte("Completed(bytes32,bytes32,bool)"))
+	TopicChargeContested          = crypto.Keccak256Hash([]byte("Contested(bytes32,uint64)"))
+	TopicChargeContestAnswered    = crypto.Keccak256Hash([]byte("ContestAnswered(bytes32)"))
+	TopicChargeCompletionRejected = crypto.Keccak256Hash([]byte("CompletionRejected(bytes32)"))
+	TopicChargeRefunded           = crypto.Keccak256Hash([]byte("Refunded(bytes32,address,uint256,uint8,bytes32)"))
+	TopicChargeSpent              = crypto.Keccak256Hash([]byte("Spent(bytes32,address,uint256)"))
+	TopicWonPaid                  = crypto.Keccak256Hash([]byte("Paid(bytes32,address,address,uint256,uint256,uint256,bool,uint256,address,bytes32)"))
+	TopicRedeemInitiated          = crypto.Keccak256Hash([]byte("RedeemInitiated(bytes32,bytes32,address,address,uint256,uint256,uint256,uint64)"))
+	TopicRedeemCompleted          = crypto.Keccak256Hash([]byte("RedeemCompleted(bytes32,address,uint256,uint256,bytes32)"))
+	TopicRedeemRefunded           = crypto.Keccak256Hash([]byte("RedeemRefunded(bytes32,address,uint256,uint256)"))
+	TopicUsdcRedeemed             = crypto.Keccak256Hash([]byte("Redeemed(bytes32,bytes32,address,uint256,uint256,bytes32)"))
 )
 
 var (
@@ -195,6 +199,10 @@ func (d *ChargeEventDecoder) Decode(l types.Log) (ChargeExchangeEvent, error) {
 		return d.decodeChargeCompleted(base, l)
 	case TopicChargeContested:
 		return d.decodeChargeContested(base, l)
+	case TopicChargeContestAnswered:
+		return d.decodeChargeContestAnswered(base, l)
+	case TopicChargeCompletionRejected:
+		return d.decodeChargeCompletionRejected(base, l)
 	case TopicChargeRefunded:
 		return d.decodeChargeRefunded(base, l)
 	case TopicChargeSpent:
@@ -307,6 +315,40 @@ func (d *ChargeEventDecoder) decodeChargeContested(out ChargeExchangeEvent, l ty
 	out.Kind = KindChargeContested
 	out.DepositID = lowerHash(common.Hash(ev.Id))
 	out.AnswerBy = int64(ev.AnswerBy)
+	return out, nil
+}
+
+func (d *ChargeEventDecoder) decodeChargeContestAnswered(out ChargeExchangeEvent, l types.Log) (ChargeExchangeEvent, error) {
+	if err := d.checkContract(l.Address, d.contracts.ChargeDeposit); err != nil {
+		return ChargeExchangeEvent{}, err
+	}
+	if len(l.Topics) != 2 || len(l.Data) != 0 {
+		return ChargeExchangeEvent{}, errInvalidExchangeLog
+	}
+	ev, err := d.cdFilter.ParseContestAnswered(l)
+	if err != nil || ev.Id == ([32]byte{}) {
+		return ChargeExchangeEvent{}, errInvalidExchangeLog
+	}
+	out.Kind = KindChargeContestAnswered
+	out.DepositID = lowerHash(common.Hash(ev.Id))
+	out.BySigners = true
+	return out, nil
+}
+
+func (d *ChargeEventDecoder) decodeChargeCompletionRejected(out ChargeExchangeEvent, l types.Log) (ChargeExchangeEvent, error) {
+	if err := d.checkContract(l.Address, d.contracts.ChargeDeposit); err != nil {
+		return ChargeExchangeEvent{}, err
+	}
+	if len(l.Topics) != 2 || len(l.Data) != 0 {
+		return ChargeExchangeEvent{}, errInvalidExchangeLog
+	}
+	ev, err := d.cdFilter.ParseCompletionRejected(l)
+	if err != nil || ev.Id == ([32]byte{}) {
+		return ChargeExchangeEvent{}, errInvalidExchangeLog
+	}
+	out.Kind = KindChargeCompletionRejected
+	out.DepositID = lowerHash(common.Hash(ev.Id))
+	out.BySigners = true
 	return out, nil
 }
 
