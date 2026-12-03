@@ -1,0 +1,122 @@
+# NU-54V-DK Caddy 2 Production / Staging Reverse Proxy Template
+#
+# Usage:
+#   1. Replace demo.YOUR_DOMAIN.com (or use your Tailscale *.ts.net / Cloudflare hostname).
+#   2. Validate syntax: caddy validate --config deploy/demo/Caddyfile.example
+#   3. Run: caddy run --config deploy/demo/Caddyfile.example
+#
+# Security & Architecture Notes:
+# - Profile A exposes all core + extended demo APIs under ONE HTTPS origin using BOTH
+#   path-stripping routes (/ops-api/*, /explorer/*, /travel/*, /places/*, /market/*, /sim/*)
+#   AND disjoint root API paths so path-less mobile clients (NU54_P09_PUBLIC_ORIGIN) work
+#   without modifying app source code.
+# - Profile B (commented) shows dedicated subdomains required for pinned-CA / mTLS / P03
+#   4-realm origin isolation / P08 MarketLab production staging.
+
+# ============================================================================
+# Profile A: Unified Single-Origin Demo Gateway (Recommended for Live Demo)
+# ============================================================================
+demo.YOUR_DOMAIN.com {
+	encode zstd gzip
+
+	header {
+		X-Content-Type-Options "nosniff"
+		Referrer-Policy "no-referrer"
+		-Server
+	}
+
+	# Optional: serve P05 Backoffice Web same-origin under /ops/ (eliminates CORS!)
+	# To use Vercel instead, comment out this /ops* block and set P05_OPERATOR_ORIGIN / P07_CORS_ORIGIN.
+	# @ops_root path /
+	# redir @ops_root /ops/ 302
+	# handle_path /ops/* {
+	# 	root * /ABS/PATH/TO/nu-54v-dk-toy/products/p05-operations-backoffice/web/dist
+	# 	try_files {path} /index.html
+	# 	file_server
+	# }
+
+	# --- Path-Prefixed Routes (Caddy handle_path automatically strips the prefix) ---
+	handle_path /ops-api/* {
+		reverse_proxy 127.0.0.1:8090
+	}
+
+	handle_path /explorer/* {
+		reverse_proxy 127.0.0.1:8081
+	}
+
+	handle_path /travel/* {
+		reverse_proxy 127.0.0.1:8091
+	}
+
+	# Note: cmd/placesd/main.go defaults to 127.0.0.1:8098 (Dockerfile exposes 8098)
+	handle_path /places/* {
+		reverse_proxy 127.0.0.1:8098
+	}
+
+	handle_path /market/* {
+		reverse_proxy 127.0.0.1:8284
+	}
+
+	# Caddy proxies HTTP + WebSocket upgrades (/sim/v2/sim, /sim/v1/nus) automatically
+	handle_path /sim/* {
+		reverse_proxy 127.0.0.1:8092
+	}
+
+	# --- Root-Path Disjoint API Routes (for path-less mobile build inputs) ---
+	@sim_root path /v2/sim /v2/sim/* /v1/nus /v1/nus/*
+	handle @sim_root {
+		reverse_proxy 127.0.0.1:8092
+	}
+
+	@explorer_root path /v2/explorer /v2/explorer/* /v2/receipts /web/explorer.js /web/explorer.css
+	handle @explorer_root {
+		reverse_proxy 127.0.0.1:8081
+	}
+
+	@places_root path /v1/places /v1/regions /v1/region-options /v1/map /v1/map/* /v1/reviews/*
+	handle @places_root {
+		reverse_proxy 127.0.0.1:8098
+	}
+
+	@travel_root path /v1/private/* /v1/issuer/*
+	handle @travel_root {
+		reverse_proxy 127.0.0.1:8091
+	}
+
+	@market_root path /v1/profile /v1/wallet/* /v1/positions/* /v1/quotes /v1/transactions /v1/executions/* /v1/approvals/*
+	handle @market_root {
+		reverse_proxy 127.0.0.1:8284
+	}
+
+	@ops_root_api path /v2/*
+	handle @ops_root_api {
+		reverse_proxy 127.0.0.1:8090
+	}
+
+	# Optional: default root falls back to demo-gateway status page (:8080) or P01 simulator
+	handle {
+		reverse_proxy 127.0.0.1:8080
+	}
+}
+
+# ============================================================================
+# Profile B: Multi-Subdomain Staging (Pinned Customer Entrance, P08, P03 MPC)
+# ============================================================================
+# P02 Customer Entrance (NU54_CUSTOMER_ORDER_BUILD) and P08 (P08_MOBILE_ORIGIN)
+# verify pinned leaf SPKI / CA DER. Behind Caddy with internal/custom CA or stable
+# ACME certs, keep each security boundary on its own host:
+#
+# places.staging.YOUR_DOMAIN.com {
+# 	reverse_proxy 127.0.0.1:8098
+# }
+#
+# market.staging.YOUR_DOMAIN.com {
+# 	# Only expose public MarketLab learner routes (never proxy :8286 operator mTLS)
+# 	reverse_proxy 127.0.0.1:8284
+# }
+#
+# # P03 Cloud MPC Wallet enforces 4 distinct HTTPS origins ({"api","identity","approval","recovery"}):
+# mpc-api.staging.YOUR_DOMAIN.com     { reverse_proxy https://127.0.0.1:8450 { transport http { tls_insecure_skip_verify } } }
+# mpc-id.staging.YOUR_DOMAIN.com      { reverse_proxy https://127.0.0.1:8451 { transport http { tls_insecure_skip_verify } } }
+# mpc-approve.staging.YOUR_DOMAIN.com { reverse_proxy https://127.0.0.1:8452 { transport http { tls_insecure_skip_verify } } }
+# mpc-recover.staging.YOUR_DOMAIN.com { reverse_proxy https://127.0.0.1:8453 { transport http { tls_insecure_skip_verify } } }
