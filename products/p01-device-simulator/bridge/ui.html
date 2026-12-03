@@ -1,0 +1,705 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>NU-54V-DK C-HAL Hardware Board Simulator</title>
+<link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'><rect width='16' height='16' rx='3' fill='%230d3a2c'/><circle cx='5' cy='8' r='2.2' fill='%2322c55e'/><circle cx='11' cy='8' r='2.2' fill='%233b82f6'/></svg>" />
+<style>
+  :root {
+    --bg: #0b1017;
+    --panel: #131b26;
+    --panel-border: #243244;
+    --pcb: #0d3a2c;
+    --pcb-edge: #1b634b;
+    --pcb-silk: #d8efe6;
+    --text: #e6edf3;
+    --muted: #8b9bb0;
+    --accent: #38bdf8;
+    --green: #22c55e;
+    --amber: #f59e0b;
+    --red: #ef4444;
+    --purple: #a78bfa;
+    --mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+    --sans: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0;
+    background: var(--bg);
+    color: var(--text);
+    font-family: var(--sans);
+    font-size: 14px;
+    line-height: 1.45;
+  }
+  header {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    padding: 14px 20px;
+    border-bottom: 1px solid var(--panel-border);
+    background: #0f1620;
+  }
+  header h1 {
+    margin: 0;
+    font-size: 16px;
+    font-weight: 700;
+    letter-spacing: 0.02em;
+    display: flex;
+    align-items: center;
+    gap: 10px;
+  }
+  .badge {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    padding: 3px 10px;
+    border-radius: 999px;
+    font-size: 12px;
+    font-weight: 600;
+    font-family: var(--mono);
+    border: 1px solid var(--panel-border);
+    background: #182230;
+  }
+  .badge.factory { color: #cbd5e1; border-color: #475569; }
+  .badge.rental { color: var(--amber); border-color: #92400e; background: #2a1d0c; }
+  .badge.personal { color: var(--green); border-color: #166534; background: #0c2618; }
+  .badge.ws-ok { color: var(--green); border-color: #166534; }
+  .badge.ws-off { color: var(--red); border-color: #7f1d1d; }
+  .badge.adv-open { color: var(--accent); border-color: #0369a1; background: #0a2538; }
+  .badge.danger { color: #fecaca; border-color: var(--red); background: #450a0a; }
+
+  #fail-banner {
+    display: none;
+    background: #7f1d1d;
+    color: #fff;
+    padding: 10px 20px;
+    font-weight: 600;
+    border-bottom: 1px solid var(--red);
+  }
+  #fail-banner.show { display: block; }
+
+  main {
+    display: grid;
+    grid-template-columns: minmax(340px, 460px) 1fr;
+    gap: 16px;
+    padding: 16px 20px 28px;
+    max-width: 1440px;
+    margin: 0 auto;
+  }
+  @media (max-width: 960px) {
+    main { grid-template-columns: 1fr; }
+  }
+  .col { display: flex; flex-direction: column; gap: 16px; }
+  .card {
+    background: var(--panel);
+    border: 1px solid var(--panel-border);
+    border-radius: 10px;
+    padding: 14px 16px;
+  }
+  .card h2 {
+    margin: 0 0 12px;
+    font-size: 13px;
+    text-transform: uppercase;
+    letter-spacing: 0.08em;
+    color: var(--muted);
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+  }
+
+  /* Visual NU-54V-DK PCB Card */
+  .pcb {
+    background: radial-gradient(circle at 20% 20%, #14533f 0%, var(--pcb) 70%);
+    border: 2px solid var(--pcb-edge);
+    border-radius: 14px;
+    padding: 18px;
+    box-shadow: inset 0 0 28px rgba(0, 0, 0, 0.45), 0 10px 24px rgba(0, 0, 0, 0.35);
+    position: relative;
+  }
+  .pcb-top {
+    display: flex;
+    justify-content: space-between;
+    align-items: flex-start;
+    margin-bottom: 16px;
+    font-family: var(--mono);
+    color: var(--pcb-silk);
+  }
+  .pcb-title { font-size: 15px; font-weight: 700; letter-spacing: 0.06em; }
+  .pcb-sub { font-size: 11px; opacity: 0.8; }
+
+  .mcu-chip {
+    background: #14171c;
+    border: 2px solid #4b5563;
+    border-radius: 6px;
+    padding: 10px 12px;
+    margin: 12px 0 16px;
+    font-family: var(--mono);
+    font-size: 11px;
+    color: #9ca3af;
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+  }
+  .mcu-chip strong { color: #e5e7eb; font-size: 12px; }
+
+  .leds-row {
+    display: grid;
+    grid-template-columns: repeat(4, 1fr);
+    gap: 10px;
+    margin-bottom: 16px;
+  }
+  .led-slot {
+    background: rgba(0, 0, 0, 0.32);
+    border: 1px solid rgba(255, 255, 255, 0.12);
+    border-radius: 8px;
+    padding: 10px 6px;
+    text-align: center;
+  }
+  .led-bulb {
+    width: 22px;
+    height: 22px;
+    border-radius: 50%;
+    margin: 0 auto 6px;
+    background: #1f2937;
+    border: 2px solid #4b5563;
+    transition: background 80ms ease, box-shadow 80ms ease;
+  }
+  .led-bulb.on {
+    background: #4ade80;
+    border-color: #bbf7d0;
+    box-shadow: 0 0 14px #22c55e, 0 0 28px rgba(34, 197, 94, 0.7);
+  }
+  .led-label { font-family: var(--mono); font-size: 11px; color: var(--pcb-silk); }
+  .led-meta {
+    display: flex;
+    justify-content: space-between;
+    font-family: var(--mono);
+    font-size: 11px;
+    color: var(--pcb-silk);
+    opacity: 0.9;
+    margin-bottom: 14px;
+    padding: 6px 10px;
+    background: rgba(0, 0, 0, 0.25);
+    border-radius: 6px;
+  }
+
+  .sw-row {
+    display: grid;
+    grid-template-columns: repeat(4, 1fr);
+    gap: 8px;
+  }
+  .sw-btn {
+    background: #1f2937;
+    color: #f3f4f6;
+    border: 2px solid #64748b;
+    border-radius: 8px;
+    padding: 10px 4px;
+    cursor: pointer;
+    font-family: var(--mono);
+    font-weight: 700;
+    font-size: 12px;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 3px;
+    transition: transform 60ms, border-color 120ms, background 120ms;
+  }
+  .sw-btn span { font-size: 10px; font-weight: 400; color: #94a3b8; }
+  .sw-btn:hover { border-color: var(--accent); background: #263447; }
+  .sw-btn:active, .sw-btn.pressed { transform: translateY(1px); border-color: var(--green); background: #14532d; }
+
+  .sw-actions {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px;
+    margin-top: 10px;
+  }
+  button.ctrl {
+    background: #1e293b;
+    color: var(--text);
+    border: 1px solid #334155;
+    border-radius: 6px;
+    padding: 6px 10px;
+    font-size: 12px;
+    cursor: pointer;
+    font-family: var(--mono);
+  }
+  button.ctrl:hover { border-color: var(--accent); background: #27364d; }
+  button.ctrl.warn { border-color: #92400e; color: #fcd34d; }
+  button.ctrl.danger { border-color: #991b1b; color: #fca5a5; }
+  button.ctrl.primary { border-color: #0284c7; background: #0c4a6e; color: #e0f2fe; }
+
+  .kv-grid {
+    display: grid;
+    grid-template-columns: 140px 1fr;
+    gap: 6px 10px;
+    font-family: var(--mono);
+    font-size: 12px;
+  }
+  .kv-k { color: var(--muted); }
+  .kv-v { color: var(--text); word-break: break-all; }
+
+  .pin-pad {
+    display: grid;
+    grid-template-columns: repeat(5, 1fr);
+    gap: 6px;
+    margin-top: 8px;
+  }
+  .pin-row {
+    display: flex;
+    gap: 8px;
+    align-items: center;
+    margin-bottom: 8px;
+  }
+  input.mono-in {
+    background: #0b111a;
+    border: 1px solid #334155;
+    color: var(--text);
+    border-radius: 6px;
+    padding: 6px 10px;
+    font-family: var(--mono);
+    font-size: 13px;
+    width: 100%;
+  }
+
+  table.flash-tbl {
+    width: 100%;
+    border-collapse: collapse;
+    font-family: var(--mono);
+    font-size: 11px;
+  }
+  table.flash-tbl th, table.flash-tbl td {
+    text-align: left;
+    padding: 5px 6px;
+    border-bottom: 1px solid #1e293b;
+  }
+  table.flash-tbl th { color: var(--muted); font-weight: 600; }
+  .sealed { color: var(--purple); font-weight: 600; }
+
+  .console-box {
+    background: #070b10;
+    border: 1px solid #1e293b;
+    border-radius: 6px;
+    padding: 8px 10px;
+    height: 220px;
+    overflow-y: auto;
+    font-family: var(--mono);
+    font-size: 11px;
+    white-space: pre-wrap;
+    word-break: break-all;
+  }
+  .log-tel { color: #67e8f9; }
+  .log-adv { color: #fde047; }
+  .log-op { color: #86efac; }
+  .log-err { color: #fca5a5; }
+</style>
+</head>
+<body>
+<header>
+  <h1>
+    NU-54V-DK C-HAL Simulator
+    <span id="mode-badge" class="badge factory">MODE: FACTORY</span>
+    <span id="adv-badge" class="badge">ADV: --</span>
+  </h1>
+  <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;">
+    <span class="badge">ENGINE: C-HAL (53 CORE MODULES)</span>
+    <span id="ws-badge" class="badge ws-off">WS: CONNECTING</span>
+  </div>
+</header>
+<div id="fail-banner">BOOT FAILED CLOSED — 0x5575 pending wipe could not erase secrets; BLE is disabled until storage fault is cleared &amp; rebooted.</div>
+
+<main>
+  <!-- Left Column: PCB + PIN + Faults -->
+  <div class="col">
+    <div class="pcb">
+      <div class="pcb-top">
+        <div>
+          <div class="pcb-title">NU-54V-DK</div>
+          <div class="pcb-sub">nRF54L15 · PSA ITS · Design v3.1</div>
+        </div>
+        <div style="text-align:right;">
+          <div id="pcb-hwuid" class="pcb-sub">HWUID: --</div>
+          <div id="pcb-uptime" class="pcb-sub">UPTIME: 0 ms</div>
+        </div>
+      </div>
+
+      <div class="leds-row">
+        <div class="led-slot"><div id="led-0" class="led-bulb"></div><div class="led-label">LED1</div></div>
+        <div class="led-slot"><div id="led-1" class="led-bulb"></div><div class="led-label">LED2</div></div>
+        <div class="led-slot"><div id="led-2" class="led-bulb"></div><div class="led-label">LED3</div></div>
+        <div class="led-slot"><div id="led-3" class="led-bulb"></div><div class="led-label">LED4</div></div>
+      </div>
+
+      <div class="led-meta">
+        <span>PATTERN: <strong id="led-pat-name">OFF (0)</strong></span>
+        <span>MASK: <strong id="led-mask-hex">0x0</strong></span>
+        <span>EPOCH: <strong id="ble-epoch">0</strong></span>
+      </div>
+
+      <div class="mcu-chip">
+        <div><strong>nRF54L15-QFAA</strong><div>nu54_fw_sim (native C)</div></div>
+        <div style="text-align:right;"><div>FINGERPRINT</div><strong id="mcu-fp">0x00000000</strong></div>
+      </div>
+
+      <div class="sw-row">
+        <button class="sw-btn" id="btn-sw1" onclick="pressBtn(1,'tap',120)">SW1<span>Approve</span></button>
+        <button class="sw-btn" id="btn-sw2" onclick="pressBtn(2,'tap',120)">SW2<span>Reject</span></button>
+        <button class="sw-btn" id="btn-sw3" onclick="pressBtn(3,'tap',120)">SW3<span>Next/Pair</span></button>
+        <button class="sw-btn" id="btn-sw4" onclick="pressBtn(4,'tap',120)">SW4<span>Pay/Enroll</span></button>
+      </div>
+
+      <div class="sw-actions">
+        <button class="ctrl primary" onclick="pressBtn(4,'press',1200)">Hold SW4 (1.2s Enroll Window)</button>
+        <button class="ctrl" onclick="pressBtn(3,'press',1200)">Hold SW3 (1.2s Pairing)</button>
+        <button class="ctrl warn" onclick="pressChord([2,3],5000)">Chord SW2+SW3 (5s Reset)</button>
+        <button class="ctrl" onclick="pressChord([1,2],1200)">Chord SW1+SW2 (Maint)</button>
+      </div>
+    </div>
+
+    <div class="card">
+      <h2>PIN Keypad &amp; Lockout State <span id="pin-state-badge" class="badge">OK</span></h2>
+      <div class="kv-grid" style="margin-bottom:10px;">
+        <div class="kv-k">PIN Fail Count</div><div class="kv-v" id="pin-fails">0 / 10</div>
+        <div class="kv-k">PIN Wait / Sentinel</div><div class="kv-v" id="pin-wait">0 s</div>
+      </div>
+      <div class="pin-row">
+        <input id="pin-input" class="mono-in" type="text" maxlength="8" placeholder="4-digit PIN (e.g. 1593)" value="1593" />
+        <button class="ctrl primary" onclick="submitPin()">Enter PIN</button>
+        <button class="ctrl" onclick="document.getElementById('pin-input').value=''">Clr</button>
+      </div>
+      <div class="pin-pad">
+        <button class="ctrl" onclick="appendPin('1')">1</button>
+        <button class="ctrl" onclick="appendPin('2')">2</button>
+        <button class="ctrl" onclick="appendPin('3')">3</button>
+        <button class="ctrl" onclick="appendPin('4')">4</button>
+        <button class="ctrl" onclick="appendPin('5')">5</button>
+        <button class="ctrl" onclick="appendPin('6')">6</button>
+        <button class="ctrl" onclick="appendPin('7')">7</button>
+        <button class="ctrl" onclick="appendPin('8')">8</button>
+        <button class="ctrl" onclick="appendPin('9')">9</button>
+        <button class="ctrl" onclick="appendPin('0')">0</button>
+      </div>
+    </div>
+
+    <div class="card">
+      <h2>Fault Injection Controls <span id="fault-badge" class="badge">NONE</span></h2>
+      <div class="sw-actions">
+        <button class="ctrl" onclick="triggerFault('none')">Clear Faults (none)</button>
+        <button class="ctrl warn" onclick="triggerFault('pin_lock_trigger')">PIN 10x Lock</button>
+        <button class="ctrl danger" onclick="triggerFault('power_loss_during_wipe')">Power Loss Wipe (0x5575)</button>
+        <button class="ctrl danger" onclick="triggerFault('storage_refuse_erase')">Storage Refuse Erase</button>
+        <button class="ctrl warn" onclick="triggerFault('ble_drop_frame')">BLE Drop Frame</button>
+        <button class="ctrl warn" onclick="triggerFault('clock_skew', 600)">Clock Skew (+600s)</button>
+        <button class="ctrl primary" onclick="triggerFault('reboot')">Reboot (0x5575 Boot Check)</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Right Column: BLE Adv + Multichain + Flash + Console -->
+  <div class="col">
+    <div class="card">
+      <h2>BLE Advertising (H-05 / H-06) <span id="adv-win-badge" class="badge">WINDOW CLOSED</span></h2>
+      <div class="kv-grid">
+        <div class="kv-k">Scan Name</div><div class="kv-v" id="adv-name">--</div>
+        <div class="kv-k">Maker Payload</div><div class="kv-v" id="adv-maker">--</div>
+        <div class="kv-k">SW4 Window</div><div class="kv-v" id="adv-window">Closed (0s)</div>
+        <div class="kv-k">Board Identity Pub</div><div class="kv-v" id="id-pub">--</div>
+      </div>
+    </div>
+
+    <div class="card">
+      <h2>Derived Multichain Addresses (Zero-Export C HD Core)
+        <span style="display:flex;gap:6px;">
+          <button class="ctrl primary" onclick="quickPersonalEnroll()">Enroll Personal (0x8d02)</button>
+          <button class="ctrl" onclick="quickAddChains()">+Sepolia &amp; BTC (0x83)</button>
+        </span>
+      </h2>
+      <div class="kv-grid">
+        <div class="kv-k">StableNet (8283)</div><div class="kv-v" id="addr-stb">--</div>
+        <div class="kv-k">Sepolia (11155111)</div><div class="kv-v" id="addr-sep">--</div>
+        <div class="kv-k">Bitcoin P2WPKH</div><div class="kv-v" id="addr-btc">--</div>
+        <div class="kv-k">Solana (SLIP-10)</div><div class="kv-v" id="addr-sol">--</div>
+        <div class="kv-k">XRPL (RIPEMD160)</div><div class="kv-v" id="addr-xrpl">--</div>
+        <div class="kv-k">EVM Return (0x5572)</div><div class="kv-v" id="ret-evm">--</div>
+        <div class="kv-k">BTC Return (0x5576)</div><div class="kv-v" id="ret-btc">--</div>
+      </div>
+    </div>
+
+    <div class="card">
+      <h2>Secure Flash Journal (PSA ITS 0x5570..0x5577) <button class="ctrl" onclick="refreshState()">Refresh</button></h2>
+      <table class="flash-tbl">
+        <thead><tr><th>UID</th><th>Size</th><th>Status / Preview (Secrets Redacted)</th><th>SHA-256 Prefix</th></tr></thead>
+        <tbody id="flash-tbody"><tr><td colspan="4" style="color:var(--muted)">Loading...</td></tr></tbody>
+      </table>
+    </div>
+
+    <div class="card">
+      <h2>Live Opcode &amp; 0x8c Telemetry Console
+        <button class="ctrl" onclick="document.getElementById('console').textContent=''">Clear</button>
+      </h2>
+      <div class="pin-row">
+        <input id="opcode-hex" class="mono-in" type="text" value="7f" placeholder="Hex opcode e.g. 7f, 82, 84, 8c00" />
+        <button class="ctrl primary" onclick="sendRawOpcode()">Send Opcode</button>
+        <button class="ctrl" onclick="sendPresetOpcode('7f')">0x7f</button>
+        <button class="ctrl" onclick="sendPresetOpcode('84')">0x84</button>
+        <button class="ctrl" onclick="sendPresetOpcode('8c00')">0x8c</button>
+      </div>
+      <div id="console" class="console-box"></div>
+    </div>
+  </div>
+</main>
+
+<script>
+const PAT_NAMES = [
+  'OFF','P_MODE','P_PAIRING','P_LOCATE','P_BONDED','P_WAITING','P_SIGNED','P_APPROVED',
+  'P_FAILED','P_PIN_START','P_PIN_TAP','P_PIN_KEEP','P_PIN_CLEAR','P_PRESSED','P_LOCKED',
+  'P_PIN_LOCKED','P_RESET_ARMED','P_RESET_DONE','P_PIN_CHASE'
+];
+const MODE_NAMES = ['FACTORY', 'RENTAL', 'PERSONAL'];
+const PIN_STATES = ['OK', 'WAIT', 'LOCKED (0x7fffffff)', 'LOCKED_RETURNED (0x7ffffffe)'];
+
+let ws = null;
+let lastState = null;
+
+function logLine(cls, msg) {
+  const el = document.getElementById('console');
+  const div = document.createElement('div');
+  div.className = cls;
+  const ts = new Date().toISOString().slice(11, 23);
+  div.textContent = '[' + ts + '] ' + msg;
+  el.appendChild(div);
+  while (el.childNodes.length > 200) el.removeChild(el.firstChild);
+  el.scrollTop = el.scrollHeight;
+}
+
+function updateTelemetryView(tel) {
+  if (!tel) return;
+  for (let i = 0; i < 4; i++) {
+    const bulb = document.getElementById('led-' + i);
+    if (bulb) bulb.classList.toggle('on', ((tel.ledActiveMask >> i) & 1) === 1);
+  }
+  for (let i = 0; i < 4; i++) {
+    const btn = document.getElementById('btn-sw' + (i + 1));
+    if (btn) btn.classList.toggle('pressed', ((tel.swDebouncedMask >> i) & 1) === 1);
+  }
+  const patName = PAT_NAMES[tel.ledPatternId] || ('PAT_' + tel.ledPatternId);
+  document.getElementById('led-pat-name').textContent = patName + ' (' + tel.ledPatternId + ')';
+  document.getElementById('led-mask-hex').textContent = '0x' + tel.ledActiveMask.toString(16);
+  document.getElementById('ble-epoch').textContent = String(tel.bleEpoch);
+  document.getElementById('pcb-uptime').textContent = 'UPTIME: ' + tel.uptimeMs + ' ms';
+  document.getElementById('pin-fails').textContent = tel.pinFailCount + ' / 10';
+  document.getElementById('pin-state-badge').textContent = PIN_STATES[tel.pinLockedState] || 'OK';
+
+  const modeBadge = document.getElementById('mode-badge');
+  const mName = MODE_NAMES[tel.deviceMode] || 'FACTORY';
+  modeBadge.textContent = 'MODE: ' + mName;
+  modeBadge.className = 'badge ' + mName.toLowerCase();
+}
+
+function updateAdvView(adv) {
+  if (!adv) return;
+  document.getElementById('adv-name').textContent = adv.name || '--';
+  document.getElementById('adv-maker').textContent = adv.makerHex || '--';
+  const winTxt = adv.disabled ? 'DISABLED (FAIL-CLOSED)' : (adv.windowOpen ? 'OPEN (' + adv.windowRemainingSec + 's)' : 'CLOSED');
+  document.getElementById('adv-window').textContent = winTxt;
+  const advBadge = document.getElementById('adv-badge');
+  advBadge.textContent = 'ADV: ' + (adv.name || '--') + ' [' + (adv.makerHex || '--') + ']';
+  advBadge.className = 'badge ' + (adv.disabled ? 'danger' : (adv.windowOpen ? 'adv-open' : ''));
+  const winBadge = document.getElementById('adv-win-badge');
+  winBadge.textContent = adv.windowOpen ? 'SW4 WINDOW OPEN' : 'WINDOW CLOSED';
+  winBadge.className = 'badge ' + (adv.windowOpen ? 'adv-open' : '');
+}
+
+function renderState(st) {
+  lastState = st;
+  if (st.telemetry) updateTelemetryView(st.telemetry);
+  if (st.adv) updateAdvView(st.adv);
+
+  document.getElementById('fail-banner').classList.toggle('show', Boolean(st.bootFailedClosed));
+  document.getElementById('id-pub').textContent = st.identityPubHex || '--';
+  document.getElementById('mcu-fp').textContent = '0x' + ((st.masterFingerprint || 0) >>> 0).toString(16).padStart(8, '0');
+  document.getElementById('fault-badge').textContent = (st.activeFaults && st.activeFaults.length)
+    ? st.activeFaults.join(', ')
+    : (st.faultMode || 'none').toUpperCase();
+
+  if (st.status) {
+    const pw = st.status.pinWait;
+    document.getElementById('pin-wait').textContent = pw === 0x7fffffff ? '0x7fffffff (LOCKED)'
+      : pw === 0x7ffffffe ? '0x7ffffffe (LOCKED_RETURNED)'
+      : (pw + ' s');
+  }
+
+  const mc = st.multichain || {};
+  document.getElementById('addr-stb').textContent = mc.stablenet8283 || '(no wallet)';
+  document.getElementById('addr-sep').textContent = mc.sepolia11155111 || '(no wallet)';
+  document.getElementById('addr-btc').textContent = mc.bitcoinTestnet || '(add chain 3)';
+  document.getElementById('addr-sol').textContent = mc.solana || '(no wallet)';
+  document.getElementById('addr-xrpl').textContent = mc.xrpl || '(no wallet)';
+  const ret = st.returnAddresses || {};
+  document.getElementById('ret-evm').textContent = ret.evm || '(unset)';
+  document.getElementById('ret-btc').textContent = ret.btcHex || '(unset)';
+
+  const tbody = document.getElementById('flash-tbody');
+  tbody.innerHTML = '';
+  const items = Array.isArray(st.flash) ? st.flash : [];
+  if (items.length === 0) {
+    tbody.innerHTML = '<tr><td colspan="4" style="color:var(--muted)">Empty flash</td></tr>';
+  } else {
+    for (const item of items) {
+      const tr = document.createElement('tr');
+      const tdUid = document.createElement('td');
+      tdUid.textContent = item.uid;
+      const tdSz = document.createElement('td');
+      tdSz.textContent = item.size + ' B';
+      const tdVal = document.createElement('td');
+      if (item.secret) {
+        tdVal.className = 'sealed';
+        tdVal.textContent = '[SEALED SECRET — ZERO EXPORT]';
+      } else {
+        tdVal.textContent = item.hex ? (item.hex.length > 48 ? item.hex.slice(0, 48) + '...' : item.hex) : '--';
+      }
+      const tdSha = document.createElement('td');
+      tdSha.textContent = (item.sha256 || '').slice(0, 16) + '...';
+      tr.append(tdUid, tdSz, tdVal, tdSha);
+      tbody.appendChild(tr);
+    }
+  }
+}
+
+async function apiJson(method, path, body) {
+  const opts = { method, headers: { Accept: 'application/json' } };
+  if (body !== undefined) {
+    opts.headers['Content-Type'] = 'application/json';
+    opts.body = JSON.stringify(body);
+  }
+  const res = await fetch(path, opts);
+  const data = await res.json();
+  return { status: res.status, data };
+}
+
+async function refreshState() {
+  try {
+    const h = await apiJson('GET', '/healthz');
+    if (h.data && h.data.hwUid) {
+      document.getElementById('pcb-hwuid').textContent = 'HWUID: ' + h.data.hwUid.slice(0, 16) + '...';
+    }
+    const r = await apiJson('GET', '/v2/sim/state');
+    if (r.status === 200) renderState(r.data);
+  } catch (e) {
+    logLine('log-err', 'State fetch failed: ' + e.message);
+  }
+}
+
+async function pressBtn(button, action, holdMs) {
+  const r = await apiJson('POST', '/v2/sim/button', { button, action, holdMs });
+  if (r.data.ok) {
+    logLine('log-op', 'SW' + button + ' ' + action + ' (' + holdMs + 'ms) -> gesture=' + r.data.gesture);
+    if (r.data.telemetry) updateTelemetryView(r.data.telemetry);
+    if (r.data.adv) updateAdvView(r.data.adv);
+  } else {
+    logLine('log-err', 'Button error: ' + r.data.error);
+  }
+  await refreshState();
+}
+
+async function pressChord(buttons, holdMs) {
+  const r = await apiJson('POST', '/v2/sim/button', { button: buttons[0], action: 'chord', buttons, holdMs });
+  logLine(r.data.ok ? 'log-op' : 'log-err', 'Chord SW' + buttons.join('+SW') + ' -> ' + (r.data.gesture || r.data.error));
+  await refreshState();
+}
+
+function appendPin(d) {
+  const el = document.getElementById('pin-input');
+  if (el.value.length < 8) el.value += d;
+}
+
+async function submitPin() {
+  const pin = document.getElementById('pin-input').value.trim();
+  const r = await apiJson('POST', '/v2/sim/pin', { pin });
+  if (r.data.ok) {
+    logLine('log-op', 'PIN -> result=' + r.data.result + ' fails=' + r.data.pinFailCount + ' wait=' + r.data.pinWait);
+  } else {
+    logLine('log-err', 'PIN error: ' + r.data.error);
+  }
+  await refreshState();
+}
+
+async function triggerFault(fault, clockSkewSec) {
+  const body = clockSkewSec !== undefined ? { fault, clockSkewSec } : { fault };
+  const r = await apiJson('POST', '/v2/sim/fault', body);
+  logLine(r.data.ok ? 'log-op' : 'log-err', 'FAULT ' + fault + ' [' + r.status + '] -> ' + JSON.stringify(r.data));
+  await refreshState();
+}
+
+async function sendRawOpcode() {
+  const hex = document.getElementById('opcode-hex').value.trim();
+  const r = await apiJson('POST', '/v2/sim/opcode', { hex });
+  if (r.data.ok) {
+    logLine('log-op', 'OP ' + hex + ' -> ' + r.data.replyHex);
+  } else {
+    logLine('log-err', 'OP ' + hex + ' ERR -> ' + r.data.error);
+  }
+  await refreshState();
+}
+
+async function sendPresetOpcode(hex) {
+  document.getElementById('opcode-hex').value = hex;
+  await sendRawOpcode();
+}
+
+async function quickPersonalEnroll() {
+  const ownerHash = '51'.repeat(32);
+  const r = await apiJson('POST', '/v2/sim/opcode', { hex: '8d02' + ownerHash });
+  logLine(r.data.ok ? 'log-op' : 'log-err', '0x8d02 Personal Enroll -> ' + (r.data.ok ? ('128B attest ' + r.data.replyHex.slice(0, 24) + '...') : r.data.error));
+  await refreshState();
+}
+
+async function quickAddChains() {
+  await apiJson('POST', '/v2/sim/opcode', { hex: '830200000000' });
+  await apiJson('POST', '/v2/sim/opcode', { hex: '830300000000' });
+  logLine('log-op', 'Added Sepolia #0 (0x8302...) and Bitcoin Testnet #0 (0x8303...)');
+  await refreshState();
+}
+
+function connectWs() {
+  const proto = location.protocol === 'https:' ? 'wss://' : 'ws://';
+  const badge = document.getElementById('ws-badge');
+  ws = new WebSocket(proto + location.host + '/v2/sim');
+  ws.onopen = () => {
+    badge.textContent = 'WS: LIVE';
+    badge.className = 'badge ws-ok';
+    ws.send(JSON.stringify({ type: 'subscribeTelemetry' }));
+    logLine('log-op', 'Connected WS /v2/sim & subscribed to 0x8c telemetry');
+  };
+  ws.onmessage = (ev) => {
+    try {
+      const m = JSON.parse(ev.data);
+      if (m.type === 'telemetry' && m.decoded) {
+        updateTelemetryView(m.decoded);
+        logLine('log-tel', '0x8c ' + m.frameHex + ' pat=' + (PAT_NAMES[m.decoded.ledPatternId] || m.decoded.ledPatternId) + ' led=0x' + m.decoded.ledActiveMask.toString(16));
+      } else if (m.type === 'adv') {
+        updateAdvView(m);
+        logLine('log-adv', 'ADV ' + m.name + ' maker=' + m.makerHex + ' windowOpen=' + m.windowOpen);
+      } else if (m.type === 'pinPrompt') {
+        logLine('log-err', 'PIN PROMPT required=' + m.required + ' fails=' + m.pinFailCount + ' wait=' + m.pinWait);
+      }
+    } catch {
+      // Ignore non-JSON frames
+    }
+  };
+  ws.onclose = () => {
+    badge.textContent = 'WS: RECONNECTING';
+    badge.className = 'badge ws-off';
+    setTimeout(connectWs, 1500);
+  };
+}
+
+refreshState();
+connectWs();
+setInterval(refreshState, 3000);
+</script>
+</body>
+</html>
