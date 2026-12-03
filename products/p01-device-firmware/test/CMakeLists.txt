@@ -603,3 +603,38 @@ target_include_directories(test_mode_lifecycle PRIVATE ../core/include)
 target_link_libraries(test_mode_lifecycle PRIVATE nu54_crypto OpenSSL::Crypto)
 target_compile_options(test_mode_lifecycle PRIVATE -Wall -Wextra -Werror)
 add_test(NAME mode_lifecycle COMMAND test_mode_lifecycle)
+
+# Phase 0 HW-01 & HW-02 regression tests over real extracted device_pilot.c & device_install.c functions.
+add_custom_command(OUTPUT ${CMAKE_CURRENT_BINARY_DIR}/board_hw_v2_install.h
+  COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/extract_c.py ${CMAKE_CURRENT_BINARY_DIR}/board_hw_v2_install.h
+    ${CMAKE_CURRENT_SOURCE_DIR}/../app/src/device_install.c INSTALL_ID ID_ALG sign_installation_review
+    device_install_account_statement
+  DEPENDS extract_c.py ../app/src/device_install.c VERBATIM)
+add_custom_command(OUTPUT ${CMAKE_CURRENT_BINARY_DIR}/board_hw_v2_boot_wipe.h
+  COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/extract_c.py ${CMAKE_CURRENT_BINARY_DIR}/board_hw_v2_boot_wipe.h
+    ${CMAKE_CURRENT_SOURCE_DIR}/../app/src/device_pilot.c
+    HW_V2_MODE_RECORD_SIZE HW_V2_FW_VERSION HW_V2_EVM_FEE_LIMIT_WEI HW_V2_BTC_MAX_FEE_SATS
+    reset_link hw_v2_sign_ed25519 hw_v2_verify_operator_ed25519
+    hw_v2_save_mode_state hw_v2_load_mode_state hw_v2_wipe_read_journal hw_v2_wipe_write_journal
+    hw_v2_wipe_remove_journal hw_v2_wipe_remove_seed hw_v2_wipe_remove_accounts hw_v2_wipe_remove_legacy
+    hw_v2_wipe_remove_evm_return hw_v2_wipe_remove_btc_return hw_v2_wipe_remove_pin
+    hw_v2_wipe_verify_absent hw_v2_wipe_zeroize_ram device_pilot_hw_v2_boot_check
+    hw_v2_reboot_fn hw_v2_schedule_factory_reboot
+    hw_v2_load_accounts hw_v2_btc_hash256 hw_v2_btc_derive_cb hw_v2_btc_sign_cb hw_v2_btc_policy_build
+    hw_v2_handle_mode_lifecycle hw_v2_button stream poll_tls device_pilot_button device_pilot_device_id receive_bytes
+  DEPENDS extract_c.py ../app/src/device_pilot.c VERBATIM)
+add_executable(test_hw_v2_boot_wipe test_hw_v2_boot_wipe.c
+  ${CMAKE_CURRENT_BINARY_DIR}/board_hw_v2_install.h ${CMAKE_CURRENT_BINARY_DIR}/board_hw_v2_boot_wipe.h
+  ../core/src/nu54_hw_v2.c ../core/src/nu54_spending.c ../core/src/nu54_spend_accounts.c
+  ../core/src/nu54_evm_tx.c ../core/src/nu54_btc.c ../core/src/nu54_hd.c
+  ../core/src/nu54_bip39.c ../core/src/nu54_bip39_english.c ../core/src/nu54_pin_attempt.c
+  ../core/src/nu54_order.c ../core/src/nu54_pilot.c ../core/src/nu54_local_approval.c
+  ../core/src/nu54_vault.c ../core/src/nu54_owner.c ../core/src/nu54_install.c
+  ../../../packages/protocol/c/src/nu54_quote_v2.c ../../../packages/protocol/c/src/nu54_transport_v2.c
+  ../app/src/device_spending.c ../app/src/device_spending_hd.c ../app/src/device_order.c)
+target_include_directories(test_hw_v2_boot_wipe BEFORE PRIVATE fakes-spending-hd fakes-spending ../app/src ${CMAKE_CURRENT_BINARY_DIR})
+target_compile_definitions(test_hw_v2_boot_wipe PRIVATE CONFIG_NU54_SPENDING_PROFILE=1 CONFIG_NU54_SPENDING_HD=1
+  CONFIG_NU54_HW_V2=1 CONFIG_NU54_SPENDING_DAILY_CAP=100)
+target_link_libraries(test_hw_v2_boot_wipe PRIVATE nu54_crypto OpenSSL::Crypto)
+target_compile_options(test_hw_v2_boot_wipe PRIVATE -Wall -Wextra -Werror)
+add_test(NAME hw_v2_boot_wipe COMMAND test_hw_v2_boot_wipe)

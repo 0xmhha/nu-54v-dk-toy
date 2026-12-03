@@ -30,6 +30,7 @@ static nu54_hw_v2_mode_state hw_v2_mode;
 static bool hw_v2_telemetry_subscribed;
 static struct k_work hw_v2_telemetry_work;
 static uint32_t hw_v2_telemetry_seq;
+static bool hw_v2_rebooting;
 
 /* Dedicated pending staging buffer for HW V2 opcodes (0x88, 0x89, 0x8d) without changing nu54_spending.h. */
 static struct {
@@ -743,7 +744,7 @@ static int hw_v2_wipe_remove_seed(void *ctx)
 	if (device_order_erase()) rc = -1;
 	if (device_install_forget()) rc = -1;
 	nu54_vault *v = device_vault_owner();
-	if (v && v->enabled && nu54_vault_release(v)) rc = -1;
+	if (!v || !v->enabled || nu54_vault_release(v)) rc = -1;
 	return rc;
 }
 
@@ -811,6 +812,10 @@ static const nu54_hw_v2_wipe_ops hw_v2_wipe_ops = {
 /* Called by main.c BEFORE pay_link_init(). Fails closed (< 0) if pending 0x5575 wipe cannot finish. */
 int device_pilot_hw_v2_boot_check(void)
 {
+	if (psa_crypto_init() != PSA_SUCCESS || device_vault_load() != 0) {
+		status_led_event(NU54_EVENT_REFUSED);
+		return -1;
+	}
 	if (hw_v2_load_mode_state(&hw_v2_mode) != 0) {
 		status_led_event(NU54_EVENT_REFUSED);
 		return -1;
@@ -821,6 +826,32 @@ int device_pilot_hw_v2_boot_check(void)
 		return -1;
 	}
 	return rc;
+}
+
+static void hw_v2_reboot_fn(struct k_work *ignored)
+{
+	(void)ignored;
+	sys_reboot(SYS_REBOOT_COLD);
+}
+
+static K_WORK_DELAYABLE_DEFINE(hw_v2_reboot_work, hw_v2_reboot_fn);
+
+static void hw_v2_schedule_factory_reboot(bool attested)
+{
+	initialized = false;
+	ready = false;
+	enrollment_window = 0;
+	recovery_window = 0;
+	hw_v2_rebooting = true;
+	atomic_set(&pending_prompt, 0);
+	board_io_set_prompt(0);
+	status_led_clear();
+	if (attested) {
+		status_led_reset_done();
+	} else {
+		status_led_event(NU54_EVENT_REFUSED);
+	}
+	k_work_reschedule(&hw_v2_reboot_work, K_MSEC(4000));
 }
 
 static int hw_v2_build_telemetry(uint8_t frame_buf[NU54_HW_TELEMETRY_SIZE])
@@ -1082,8 +1113,8 @@ static int hw_v2_handle_mode_lifecycle(nu54_v2_request *request, const nu54_vaul
 			request->payload = attest;
 			request->payload_length = sizeof(attest);
 			int sent = nu54_v2_link_send(&link, request, send_frame, NULL);
-			status_led_reset_done();
-			return sent;
+			hw_v2_schedule_factory_reboot(sent == 0);
+			return sent == 0 ? 0 : -1;
 		}
 		/* 34B owner wipe: forbidden in RENTAL mode; requires local SW1 + PIN in PERSONAL mode. */
 		if (hw_v2_mode.device_mode != NU54_DEVICE_MODE_PERSONAL ||
@@ -1172,8 +1203,9 @@ static int hw_v2_button(uint32_t prompt, bool approved)
 			reply.payload = attest;
 			reply.payload_length = sizeof(attest);
 			int sent = nu54_v2_link_send(&link, &reply, send_frame, NULL);
-			status_led_reset_done();
-			return sent;
+			reset_link();
+			hw_v2_schedule_factory_reboot(sent == 0);
+			return sent == 0 ? 0 : -1;
 		}
 		return -1;
 	}
@@ -1497,7 +1529,7 @@ void device_pilot_button_reset(void)
 	bool allowed = vault->enabled && vault->record.generation && !(vault->record.flags & NU54_VAULT_RELEASED) &&
 		       !approval.pending && !enrollment.issued && !spend_action.pending && !clock_wait.pending &&
 #if defined(CONFIG_NU54_HW_V2)
-		       !hw_v2_pending.pending &&
+		       !hw_v2_pending.pending && !hw_v2_rebooting &&
 #endif
 		       !pay_link_waiting() && !device_order_open(device_install_earliest(), k_uptime_get());
 	if (allowed) reset_link();
@@ -1527,7 +1559,7 @@ void device_pilot_button_reset(void)
 	/* A phone may have connected while the PIN was entered. */
 	if (!approval.pending && !spend_action.pending && !clock_wait.pending &&
 #if defined(CONFIG_NU54_HW_V2)
-	    !hw_v2_pending.pending &&
+	    !hw_v2_pending.pending && !hw_v2_rebooting &&
 #endif
 	    !device_order_open(device_install_earliest(), k_uptime_get())) {
 		reset_link();
@@ -2709,6 +2741,9 @@ static int stream(const uint8_t *data, size_t length)
 		if (wire_length == wanted + 2) {
 			if (frame(wire + 2, wanted)) return -1;
 			wire_length = 0;
+#if defined(CONFIG_NU54_HW_V2)
+			if (hw_v2_rebooting) return 0;
+#endif
 		}
 	}
 	return 0;
@@ -2804,6 +2839,9 @@ static void poll_tls(struct k_work *ignored)
 	bool refresh_adv = false;
 	k_mutex_lock(&pilot_lock, K_FOREVER);
 	if (!connection) goto done;
+#if defined(CONFIG_NU54_HW_V2)
+	if (hw_v2_rebooting) goto failed;
+#endif
 	if (install_phase != INSTALL_IDLE) {
 		const bool had_window = enrollment_window != 0;
 		const int rc = poll_install(k_uptime_get());
@@ -2866,6 +2904,9 @@ static void poll_tls(struct k_work *ignored)
 			if (profile == NU54_V2_MANAGEMENT) refused = bt_conn_ref(connection);
 			goto failed;
 		}
+#if defined(CONFIG_NU54_HW_V2)
+		if (hw_v2_rebooting) goto failed;
+#endif
 	}
 wait:
 	k_work_reschedule(&worker, K_MSEC(25));
@@ -3114,6 +3155,7 @@ void device_pilot_button(uint32_t prompt, bool approved)
 #if defined(CONFIG_NU54_HW_V2)
 	if (hw_v2_pending.pending) {
 		if (hw_v2_button(prompt, approved)) goto failed;
+		if (hw_v2_rebooting) goto done;
 		goto answered;
 	}
 #endif
@@ -3349,6 +3391,9 @@ static ssize_t receive_bytes(struct bt_conn *conn, const struct bt_gatt_attr *at
 	const uint8_t *bytes = data;
 	k_mutex_lock(&pilot_lock, K_FOREVER);
 	ssize_t result = BT_GATT_ERR(BT_ATT_ERR_WRITE_NOT_PERMITTED);
+#if defined(CONFIG_NU54_HW_V2)
+	if (hw_v2_rebooting) goto done;
+#endif
 	if (install_phase == INSTALL_IDLE && (!ready || !device_install_policy())) goto done;
 	if (!connection) {
 		if (bytes[0] != NU54_V2_MANAGEMENT && bytes[0] != NU54_V2_PAYMENT) goto done;

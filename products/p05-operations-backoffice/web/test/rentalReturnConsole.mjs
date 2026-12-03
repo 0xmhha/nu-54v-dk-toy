@@ -123,3 +123,56 @@ assert.equal(fullReverse.payload?.residualWonAmount, "1400000");
 assert.equal(fullReverse.payload?.authNonce, "0x" + "ab".repeat(32));
 assert.equal(fullReverse.payload?.eip3009AuthSig, "0x" + "cd".repeat(65));
 assert.equal(fullReverse.payload?.wipeNonce, wipeNonce);
+
+// P05-02: empty residualWonAmount omits "residualWonAmount" key from payload (server queries on-chain balance)
+const omittedRes = buildRedeemWipePayload({
+  branchId,
+  deviceId,
+  assignmentId,
+  generation: "2",
+  boardAddr,
+  returnEvmAddr,
+  residualWonAmount: "",
+  wipeNonce,
+  wipeAttestationHex: validHex,
+});
+assert.equal(omittedRes.error, undefined);
+assert.equal("residualWonAmount" in (omittedRes.payload ?? {}), false);
+
+// P05-02: empty residualWonAmount + valid 0x87 auth fields attaches 0x87 fields without requiring typed residualWonAmount
+const omittedWithAuth = buildRedeemWipePayload({
+  branchId,
+  deviceId,
+  assignmentId,
+  generation: "2",
+  boardAddr,
+  returnEvmAddr,
+  residualWonAmount: "",
+  authNonce: "0x" + "ab".repeat(32),
+  eip3009AuthSig: "0x" + "cd".repeat(65),
+  originDepositId: "0x" + "ef".repeat(32),
+  validAfter: "0",
+  validBefore: "1800000000",
+  wipeNonce,
+  wipeAttestationHex: validHex,
+});
+assert.equal(omittedWithAuth.error, undefined);
+assert.equal("residualWonAmount" in (omittedWithAuth.payload ?? {}), false);
+assert.equal(omittedWithAuth.payload?.authNonce, "0x" + "ab".repeat(32));
+assert.equal(omittedWithAuth.payload?.eip3009AuthSig, "0x" + "cd".repeat(65));
+assert.equal(omittedWithAuth.payload?.originDepositId, "0x" + "ef".repeat(32));
+assert.equal(omittedWithAuth.payload?.validAfter, 0);
+assert.equal(omittedWithAuth.payload?.validBefore, 1800000000);
+
+// P05-02: partial authNonce without eip3009AuthSig when residualWonAmount is empty returns validation error
+const partialAuth = buildRedeemWipePayload({
+  branchId,
+  deviceId,
+  assignmentId,
+  generation: "2",
+  boardAddr,
+  returnEvmAddr,
+  residualWonAmount: "",
+  authNonce: "0x" + "ab".repeat(32),
+});
+assert.ok(partialAuth.error);

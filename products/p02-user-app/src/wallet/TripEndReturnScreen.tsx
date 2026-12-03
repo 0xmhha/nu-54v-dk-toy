@@ -45,6 +45,8 @@ export type TripEndReturnScreenProps = {
   originDepositId?: string;
   /** Remaining StableNet KRWC in 0.01 won units (exact integer). */
   remainingWonHundredths: bigint;
+  /** Optional raw on-chain KRWC balance in token base units; when provided, bounds 0x87 signing against silent over-signing. */
+  remainingWonBaseUnits?: bigint;
   /** Optional remaining Sepolia balance display text (for 0x88 sweep). */
   sepoliaBalanceText?: string;
   /** Optional remaining Bitcoin Signet balance display text (for 0x89 sweep). */
@@ -58,7 +60,7 @@ export type TripEndReturnScreenProps = {
   /** StableNet KRWC token EIP-712 domain name/version for 0x87 signing. */
   wonTokenName?: string;
   wonTokenVersion?: string;
-  /** Token decimal shift from 0.01 won to on-chain asset base units (default 10^16 for 18-dec KRWC, or 1n for 2-dec tKRW). */
+  /** Token decimal shift from 0.01 won to on-chain asset base units (defaults to 1n for 2-dec 0.01 won; e.g. 10n ** 16n for 18-dec KRWC). */
   wonUnitScale?: bigint;
   /** Exchange HTTP client. */
   client: ExchangeClient;
@@ -110,6 +112,7 @@ export function TripEndReturnScreen({
   returnBeneficiaryAddress,
   originDepositId,
   remainingWonHundredths,
+  remainingWonBaseUnits,
   sepoliaBalanceText,
   btcBalanceText,
   openOrderCount,
@@ -143,8 +146,14 @@ export function TripEndReturnScreen({
   const isLocked = pinIsLocked(pinWait);
   const isRental = deviceMode === DEVICE_MODE.RENTAL;
   const blockedByOrders = openOrderCount > 0;
+  const validUnitScale = wonUnitScale >= 1n;
+  const hasConsistentBaseUnits =
+    remainingWonBaseUnits === undefined ||
+    (remainingWonBaseUnits >= 0n && validUnitScale && remainingWonHundredths * wonUnitScale <= remainingWonBaseUnits);
   const canQuote =
     !blockedByOrders &&
+    validUnitScale &&
+    hasConsistentBaseUnits &&
     remainingWonHundredths > 0n &&
     isValidEvmAddress(boardAddress) &&
     isValidEvmAddress(returnBeneficiaryAddress);
@@ -189,13 +198,31 @@ export function TripEndReturnScreen({
 
   async function signAndSubmitReverse() {
     if (!quote || busy) return;
+    if (wonUnitScale < 1n) {
+      setErrorText(ko ? '유효하지 않은 토큰 소수점 배율입니다.' : 'Invalid KRWC unit scale.');
+      return;
+    }
+    const rawWon = quote.quote.wonAmount.trim();
+    if (!/^[0-9]+$/.test(rawWon)) {
+      setErrorText(ko ? '유효하지 않은 역환전 견적 금액입니다.' : 'Invalid reverse-quote KRWC amount.');
+      return;
+    }
+    const quotedWon = BigInt(rawWon);
+    if (quotedWon <= 0n || quotedWon > remainingWonHundredths) {
+      setErrorText(ko ? '역환전 견적 금액이 보유 잔액을 초과합니다.' : 'Quoted KRWC amount exceeds available balance.');
+      return;
+    }
+    const assetAmount = quotedWon * wonUnitScale;
+    if (remainingWonBaseUnits !== undefined && (remainingWonBaseUnits < 0n || assetAmount > remainingWonBaseUnits)) {
+      setErrorText(ko ? '서명할 토큰 수량이 보유 잔액을 초과합니다.' : 'Signed token amount exceeds available balance.');
+      return;
+    }
     setBusy(true);
     setAwaitingBoard(true);
     setErrorText('');
     try {
       const nowSec = BigInt(Math.floor(Date.now() / 1000));
       const nonce = makeNonce32();
-      const assetAmount = BigInt(quote.quote.wonAmount) * wonUnitScale;
       const req: ReturnV2Request = {
         chainCode: CHAIN_CODE.STABLENET,
         accountIndex: 0,

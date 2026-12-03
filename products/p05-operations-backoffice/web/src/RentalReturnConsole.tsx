@@ -51,7 +51,7 @@ export function RentalReturnConsole({
   const [generation, setGeneration] = useState(initialGeneration || "1");
   const [boardAddr, setBoardAddr] = useState("");
   const [returnEvmAddr, setReturnEvmAddr] = useState("");
-  const [residualWonAmount, setResidualWonAmount] = useState("0");
+  const [residualWonAmount, setResidualWonAmount] = useState("");
   const [originDepositId, setOriginDepositId] = useState("");
   const [validAfter, setValidAfter] = useState("");
   const [validBefore, setValidBefore] = useState("");
@@ -259,7 +259,8 @@ export function RentalReturnConsole({
           <dl className="totals">
             <dt>배정 ID</dt><dd><code>{lastResult.assignmentId}</code></dd>
             <dt>미결 주문 수</dt><dd>{lastResult.openOrders}건</dd>
-            <dt>잔여 KRWC / 상환 USDC</dt><dd className="amount">{formatWonUnits(lastResult.remainingKrwc)} / {formatUsdcUnits(lastResult.usdcRedeemed)}</dd>
+            <dt>서버 검증 잔여 KRWC</dt><dd className="amount"><strong>{formatWonUnits(lastResult.remainingKrwc)}</strong> (<code>{lastResult.remainingKrwc}</code>)</dd>
+            <dt>상환 USDC</dt><dd className="amount">{formatUsdcUnits(lastResult.usdcRedeemed)}</dd>
             <dt>0x8d 초기화 검증</dt><dd>{lastResult.wipeVerified ? `검증 완료 (${shortHex(lastResult.wipeProofDigest)})` : "미검증"}</dd>
           </dl>
         </section>
@@ -330,20 +331,29 @@ export function RentalReturnConsole({
                 />
               </label>
               <label>
-                잔여 KRWC (0.01원 단위, 0이면 역환전 생략)
+                잔여 KRWC 예상치 검증 (선택, 비워두면 서버가 온체인 잔액 조회)
                 <input
                   inputMode="numeric"
                   pattern="[0-9]*"
+                  placeholder="비워두면 서버 온체인 조회"
                   value={residualWonAmount}
                   onChange={(e) => setResidualWonAmount(e.target.value.replace(/[^0-9]/g, ""))}
                 />
               </label>
             </div>
 
-            {/^[0-9]+$/.test(residualWonAmount) && BigInt(residualWonAmount) > 0n && (
+            {(residualWonAmount.trim() === "" || (/^[0-9]+$/.test(residualWonAmount.trim()) && BigInt(residualWonAmount.trim()) > 0n)) && (
               <fieldset>
-                <legend>0x87 EIP-3009 역환전 승인 정보 (잔여 KRWC &gt; 0)</legend>
-                <p className="hint-text">잔여액 {formatWonUnits(residualWonAmount)}을(를) Sepolia USDC로 역환전합니다.</p>
+                <legend>
+                  {residualWonAmount.trim() === ""
+                    ? "0x87 EIP-3009 역환전 승인 정보 (온체인 잔여 KRWC > 0이면 필수, 0이면 선택)"
+                    : "0x87 EIP-3009 역환전 승인 정보 (잔여 KRWC > 0)"}
+                </legend>
+                <p className="hint-text">
+                  {residualWonAmount.trim() === ""
+                    ? "비워두면 서버가 온체인 잔여 KRWC를 조회합니다. 온체인 잔액이 0보다 크면 0x87 EIP-3009 승인이 필수이며, 0이면 비워둘 수 있습니다."
+                    : `잔여액 ${formatWonUnits(residualWonAmount.trim())}을(를) Sepolia USDC로 역환전합니다.`}
+                </p>
                 <div className="grid">
                   <label>
                     원본 예치 ID (선택, 32B hex)
@@ -411,7 +421,7 @@ export function RentalReturnConsole({
             <h3>반납·잔액 역환전·초기화를 확정할까요?</h3>
             <p>
               지점 <code>{branchId}</code> · 기기 <code>{deviceId}</code> (G-{generation}) · 잔여 KRWC{" "}
-              <strong>{formatWonUnits(residualWonAmount || "0")}</strong>
+              <strong>{residualWonAmount.trim() ? formatWonUnits(residualWonAmount.trim()) : "서버 온체인 잔액 조회"}</strong>
               {wipeAttestationHex.trim() ? " · 0x8d 공장 초기화 증명 포함" : ""}
             </p>
             <button type="button" disabled={busy} onClick={() => void executeRedeemWipe()}>

@@ -1275,3 +1275,197 @@ func TestPostgresRentalRedeemStoreReplayTracking(t *testing.T) {
 		t.Fatalf("expected fresh assignment conflict=false, got conflict=%v err=%v", conflict, err)
 	}
 }
+
+type stubBalanceReader struct {
+	bal *big.Int
+	err error
+}
+
+func (s stubBalanceReader) ResidualWon(context.Context, common.Address) (*big.Int, error) {
+	if s.err != nil {
+		return nil, s.err
+	}
+	if s.bal == nil {
+		return new(big.Int), nil
+	}
+	return new(big.Int).Set(s.bal), nil
+}
+
+func TestRentalRedeemAuthoritativeBalanceCheck(t *testing.T) {
+	now := time.Date(2026, 12, 3, 13, 0, 0, 0, time.UTC)
+	clock := func() time.Time { return now }
+	devPub, devPriv, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	branch := "11111111-1111-4111-8111-111111111111"
+	device := "22222222-2222-4222-8222-222222222222"
+	boardAddr := "0x2000000000000000000000000000000000000002"
+	returnAddr := "0x1234567890abcdef1234567890abcdef12345678"
+	origin := "https://ops.nu54.test"
+
+	newOrch := func(bal *big.Int) (*RentalRedeemOrchestrator, *trackingReverseSwapper, *MemoryRentalRedeemStore, *http.ServeMux) {
+		swapper := &trackingReverseSwapper{
+			order: exchange.RedeemSwapOrder{
+				RedeemID:       "0x" + strings.Repeat("aa", 32),
+				USDCAmount:     "10000000",
+				TxHash8283:     "0x" + strings.Repeat("83", 32),
+				TxHash11155111: "0x" + strings.Repeat("11", 32),
+				State:          "usdc_redeemed_11155111",
+			},
+		}
+		store := NewMemoryRentalRedeemStore(clock)
+		orch := &RentalRedeemOrchestrator{
+			OpenOrders: &stubOpenOrders{count: 0},
+			Balances:   stubBalanceReader{bal: bal},
+			Swapper:    swapper,
+			DeviceKeys: func(_, _ string) ed25519.PublicKey { return devPub },
+			Store:      store,
+			Now:        clock,
+		}
+		mux := http.NewServeMux()
+		orch.Register(mux, func(*http.Request) (service.Principal, bool) {
+			return service.Principal{Tenant: "44444444-4444-4444-8444-444444444444", Subject: "55555555-5555-4555-8555-555555555555", Role: "operator"}, true
+		}, origin)
+		return orch, swapper, store, mux
+	}
+
+	postReq := func(mux *http.ServeMux, req RentalRedeemWipeRequest) *httptest.ResponseRecorder {
+		raw, _ := json.Marshal(req)
+		httpReq := httptest.NewRequest(http.MethodPost, "/v2/operations/rental/"+branch+"/"+device+"/redeem-wipe", bytes.NewReader(raw))
+		httpReq.Header.Set("Origin", origin)
+		httpReq.Header.Set("Content-Type", "application/json")
+		rec := httptest.NewRecorder()
+		mux.ServeHTTP(rec, httpReq)
+		return rec
+	}
+
+	// 1. On-chain balance = 1,400,000, client sends "0" -> 409 RESIDUAL_BALANCE_MISMATCH, Swapper untouched, not closed.
+	{
+		orch, swapper, store, mux := newOrch(big.NewInt(1_400_000))
+		nonce1 := sha256.Sum256([]byte("auth-bal-nonce-1"))
+		req := RentalRedeemWipeRequest{
+			AssignmentID:       "33333333-3333-4333-8333-333333333301",
+			Generation:         41,
+			BoardAddr:          boardAddr,
+			ReturnEvmAddr:      returnAddr,
+			ResidualWonAmount:  "0",
+			WipeNonce:          "0x" + hex.EncodeToString(nonce1[:]),
+			WipeAttestationHex: makeWipeAttestationV2(t, devPriv, nonce1[:], 41, 0x00, 0x01),
+		}
+		if _, err := orch.Execute(context.Background(), branch, device, req); !errors.Is(err, ErrResidualBalanceMismatch) {
+			t.Fatalf("expected ErrResidualBalanceMismatch, got %v", err)
+		}
+		rec := postReq(mux, req)
+		if rec.Code != http.StatusConflict {
+			t.Fatalf("expected 409 Conflict, got %d: %s", rec.Code, rec.Body.String())
+		}
+		var body struct {
+			Error      string             `json:"error"`
+			Settlement RentalRedeemRecord `json:"settlement"`
+		}
+		if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil {
+			t.Fatal(err)
+		}
+		if body.Error != "RESIDUAL_BALANCE_MISMATCH" || body.Settlement.RemainingKRWC != "1400000" {
+			t.Fatalf("unexpected mismatch reply: %+v", body)
+		}
+		if swapper.called != 0 {
+			t.Fatalf("Swapper must not be called on residual mismatch, called=%d", swapper.called)
+		}
+		if _, err := store.Get(context.Background(), branch, device, 41); !errors.Is(err, ErrRedeemRecordNotFound) {
+			t.Fatalf("mismatched request must not persist closed record, got err=%v", err)
+		}
+	}
+
+	// 2. On-chain balance = 1,400,000, client omits ResidualWonAmount ("") + no 0x87 auth -> 400; with 0x87 auth -> sweeps 1,400,000.
+	{
+		_, swapper, _, mux := newOrch(big.NewInt(1_400_000))
+		nonce2 := sha256.Sum256([]byte("auth-bal-nonce-2"))
+		attest2 := makeWipeAttestationV2(t, devPriv, nonce2[:], 42, 0x00, 0x01)
+		noAuthReq := RentalRedeemWipeRequest{
+			AssignmentID:       "33333333-3333-4333-8333-333333333302",
+			Generation:         42,
+			BoardAddr:          boardAddr,
+			ReturnEvmAddr:      returnAddr,
+			ResidualWonAmount:  "",
+			WipeNonce:          "0x" + hex.EncodeToString(nonce2[:]),
+			WipeAttestationHex: attest2,
+		}
+		if rec := postReq(mux, noAuthReq); rec.Code != http.StatusBadRequest {
+			t.Fatalf("omitted residual without 0x87 auth expected 400, got %d: %s", rec.Code, rec.Body.String())
+		}
+		if swapper.called != 0 {
+			t.Fatalf("Swapper must not be called without 0x87 auth, called=%d", swapper.called)
+		}
+
+		withAuthReq := noAuthReq
+		withAuthReq.AuthNonce = "0x" + strings.Repeat("55", 32)
+		withAuthReq.EIP3009AuthSig = "0x" + strings.Repeat("66", 65)
+		recOK := postReq(mux, withAuthReq)
+		if recOK.Code != http.StatusOK {
+			t.Fatalf("omitted residual with 0x87 auth expected 200, got %d: %s", recOK.Code, recOK.Body.String())
+		}
+		var reply struct {
+			Settlement RentalRedeemRecord `json:"settlement"`
+		}
+		if err := json.Unmarshal(recOK.Body.Bytes(), &reply); err != nil {
+			t.Fatal(err)
+		}
+		if reply.Settlement.RemainingKRWC != "1400000" || reply.Settlement.State != "closed" || !reply.Settlement.WipeVerified || swapper.called != 1 {
+			t.Fatalf("unexpected sweep+wipe result: %+v swapper.called=%d", reply.Settlement, swapper.called)
+		}
+	}
+
+	// 3. On-chain balance = 0, client sends "100" -> 409 RESIDUAL_BALANCE_MISMATCH; omitting "" -> 200 OK clean wipe.
+	{
+		_, swapper, _, mux := newOrch(big.NewInt(0))
+		nonce3 := sha256.Sum256([]byte("auth-bal-nonce-3"))
+		attest3 := makeWipeAttestationV2(t, devPriv, nonce3[:], 43, 0x00, 0x01)
+		mismatchReq := RentalRedeemWipeRequest{
+			AssignmentID:       "33333333-3333-4333-8333-333333333303",
+			Generation:         43,
+			BoardAddr:          boardAddr,
+			ReturnEvmAddr:      returnAddr,
+			ResidualWonAmount:  "100",
+			WipeNonce:          "0x" + hex.EncodeToString(nonce3[:]),
+			WipeAttestationHex: attest3,
+		}
+		recMismatch := postReq(mux, mismatchReq)
+		if recMismatch.Code != http.StatusConflict || !strings.Contains(recMismatch.Body.String(), "RESIDUAL_BALANCE_MISMATCH") {
+			t.Fatalf("zero on-chain with client 100 expected 409 RESIDUAL_BALANCE_MISMATCH, got %d: %s", recMismatch.Code, recMismatch.Body.String())
+		}
+
+		omittedZeroReq := mismatchReq
+		omittedZeroReq.ResidualWonAmount = ""
+		recZeroOK := postReq(mux, omittedZeroReq)
+		if recZeroOK.Code != http.StatusOK {
+			t.Fatalf("zero on-chain with omitted residual expected 200, got %d: %s", recZeroOK.Code, recZeroOK.Body.String())
+		}
+		if swapper.called != 0 {
+			t.Fatalf("zero on-chain must not invoke Swapper, called=%d", swapper.called)
+		}
+	}
+
+	// 4. On-chain balance = 1,400,000, client sends matching "1400000" + valid 0x87 auth -> 200 OK.
+	{
+		_, swapper, _, mux := newOrch(big.NewInt(1_400_000))
+		nonce4 := sha256.Sum256([]byte("auth-bal-nonce-4"))
+		matchReq := RentalRedeemWipeRequest{
+			AssignmentID:       "33333333-3333-4333-8333-333333333304",
+			Generation:         44,
+			BoardAddr:          boardAddr,
+			ReturnEvmAddr:      returnAddr,
+			ResidualWonAmount:  "1400000",
+			AuthNonce:          "0x" + strings.Repeat("77", 32),
+			EIP3009AuthSig:     "0x" + strings.Repeat("88", 65),
+			WipeNonce:          "0x" + hex.EncodeToString(nonce4[:]),
+			WipeAttestationHex: makeWipeAttestationV2(t, devPriv, nonce4[:], 44, 0x00, 0x01),
+		}
+		recOK := postReq(mux, matchReq)
+		if recOK.Code != http.StatusOK || swapper.called != 1 {
+			t.Fatalf("matching residual expected 200 and swapper=1, got %d called=%d: %s", recOK.Code, swapper.called, recOK.Body.String())
+		}
+	}
+}

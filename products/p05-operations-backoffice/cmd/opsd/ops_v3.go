@@ -214,6 +214,18 @@ func loadRentalDeviceKeyLookup() (settlement.DeviceKeyLookup, error) {
 	}, nil
 }
 
+func applyAddrEnvOverride(envKey string, dst *common.Address) error {
+	v := strings.TrimSpace(os.Getenv(envKey))
+	if v == "" {
+		return nil
+	}
+	if !common.IsHexAddress(v) {
+		return fmt.Errorf("invalid %s hex address %q", envKey, v)
+	}
+	*dst = common.HexToAddress(v)
+	return nil
+}
+
 func loadExchangeEngine(ctx context.Context, poll context.Context, fallbackDB string) (*exchange.Engine, *ethclient.Client, func(), error) {
 	if os.Getenv("P05_EXCHANGE_ENABLED") != "1" {
 		return nil, nil, func() {}, nil
@@ -232,20 +244,22 @@ func loadExchangeEngine(ctx context.Context, poll context.Context, fallbackDB st
 	}
 
 	deploy := exchange.DefaultDeploymentConfig()
-	if v := os.Getenv("P05_EXCHANGE_RETURN_VAULT"); common.IsHexAddress(v) {
-		deploy.ReturnVaultAddr = common.HexToAddress(v)
+	for _, ov := range []struct {
+		env string
+		dst *common.Address
+	}{
+		{"P05_EXCHANGE_RETURN_VAULT", &deploy.ReturnVaultAddr},
+		{"P05_EXCHANGE_WON_REDEEM", &deploy.WonRedeemAddr},
+		{"P05_EXCHANGE_CHARGE_DEPOSIT", &deploy.ChargeDepositAddr},
+		{"P05_EXCHANGE_WON_POOL", &deploy.WonPoolAddr},
+		{"P05_EXCHANGE_RATE_PROVIDER", &deploy.RateProviderAddr},
+	} {
+		if err := applyAddrEnvOverride(ov.env, ov.dst); err != nil {
+			return nil, nil, func() {}, err
+		}
 	}
-	if v := os.Getenv("P05_EXCHANGE_WON_REDEEM"); common.IsHexAddress(v) {
-		deploy.WonRedeemAddr = common.HexToAddress(v)
-	}
-	if v := os.Getenv("P05_EXCHANGE_CHARGE_DEPOSIT"); common.IsHexAddress(v) {
-		deploy.ChargeDepositAddr = common.HexToAddress(v)
-	}
-	if v := os.Getenv("P05_EXCHANGE_WON_POOL"); common.IsHexAddress(v) {
-		deploy.WonPoolAddr = common.HexToAddress(v)
-	}
-	if v := os.Getenv("P05_EXCHANGE_RATE_PROVIDER"); common.IsHexAddress(v) {
-		deploy.RateProviderAddr = common.HexToAddress(v)
+	if err := exchange.ValidateProductionDeploymentConfig(deploy); err != nil {
+		return nil, nil, func() {}, err
 	}
 
 	var closers []func()

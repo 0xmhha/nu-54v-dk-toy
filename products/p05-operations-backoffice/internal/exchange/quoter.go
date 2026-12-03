@@ -40,11 +40,12 @@ const (
 )
 
 var (
-	ErrSharedRoleKeys        = errors.New("exchange: quoter, witness, and relayer keys must be distinct")
-	ErrInvalidExchangeInput  = errors.New("exchange: invalid quote request")
-	ErrFirstPairCapExceeded  = errors.New("exchange: first-pair top-up exceeds 50,000 KRW limit")
-	ErrLimitExceeded         = errors.New("exchange: swap amount exceeds configured limit")
-	ErrInsufficientLiquidity = errors.New("exchange: insufficient pool liquidity")
+	ErrSharedRoleKeys          = errors.New("exchange: quoter, witness, and relayer keys must be distinct")
+	ErrInvalidExchangeInput    = errors.New("exchange: invalid quote request")
+	ErrInvalidDeploymentConfig = errors.New("exchange: invalid or placeholder production contract address")
+	ErrFirstPairCapExceeded    = errors.New("exchange: first-pair top-up exceeds 50,000 KRW limit")
+	ErrLimitExceeded           = errors.New("exchange: swap amount exceeds configured limit")
+	ErrInsufficientLiquidity   = errors.New("exchange: insufficient pool liquidity")
 )
 
 // LiquidityReader reports available liquidity in WonPool (in 0.01 won) and ChargeDeposit (in 1e-6 USDC).
@@ -67,7 +68,7 @@ type DeploymentConfig struct {
 	RateProviderAddr  common.Address
 }
 
-// DefaultDeploymentConfig returns the deployed Sepolia + StableNet addresses from 8283-v2.json.
+// DefaultDeploymentConfig returns the deployed Sepolia + StableNet addresses from redeem-8283-v2.json.
 func DefaultDeploymentConfig() DeploymentConfig {
 	return DeploymentConfig{
 		SourceChainID:     DefaultSourceChainID,
@@ -77,10 +78,35 @@ func DefaultDeploymentConfig() DeploymentConfig {
 		WonPoolAddr:       common.HexToAddress("0xfEe0cc1e688F06707810915FC7F946375F5bB0F9"),
 		WonAssetAddr:      common.HexToAddress("0x6cc9a40694b62D37708C498F4f767F13807765eA"),
 		WonAssetDecimals:  2,
-		ReturnVaultAddr:   common.HexToAddress("0x0000000000000000000000000000000000008283"),
-		WonRedeemAddr:     common.HexToAddress("0x0000000000000000000000000000000000011155"),
+		ReturnVaultAddr:   common.HexToAddress("0x105d94e2690E5d672Fbff63C2fc11117527885Ba"),
+		WonRedeemAddr:     common.HexToAddress("0x8270890C8F2B84785F42a41cCdD695aaC3fb1053"),
 		RateProviderAddr:  common.HexToAddress("0x6930b628b2dff1181c74b8378038627a9c44d866"),
 	}
+}
+
+// ValidateProductionDeploymentConfig rejects zero or known placeholder contract addresses
+// before production exchange startup.
+func ValidateProductionDeploymentConfig(cfg DeploymentConfig) error {
+	placeholderVault := common.BigToAddress(big.NewInt(0x8283))
+	placeholderRedeem := common.BigToAddress(big.NewInt(0x11155))
+	checks := []struct {
+		name string
+		addr common.Address
+	}{
+		{"ChargeDepositAddr", cfg.ChargeDepositAddr},
+		{"SepoliaUSDCAddr", cfg.SepoliaUSDCAddr},
+		{"WonPoolAddr", cfg.WonPoolAddr},
+		{"WonAssetAddr", cfg.WonAssetAddr},
+		{"ReturnVaultAddr", cfg.ReturnVaultAddr},
+		{"WonRedeemAddr", cfg.WonRedeemAddr},
+		{"RateProviderAddr", cfg.RateProviderAddr},
+	}
+	for _, c := range checks {
+		if c.addr == (common.Address{}) || c.addr == placeholderVault || c.addr == placeholderRedeem {
+			return fmt.Errorf("%w: %s (%s)", ErrInvalidDeploymentConfig, c.name, c.addr.Hex())
+		}
+	}
+	return nil
 }
 
 // LimitsConfig defines forward and reverse risk limits.

@@ -407,4 +407,101 @@ describe('Sepolia USDC <-> StableNet KRWC Exchange & Trip-End Return', () => {
       await Renderer.act(async () => tree.unmount());
     }
   });
+
+  test('TripEndReturnScreen prevents silent over-signing when quote exceeds balance or remainingWonBaseUnits and rejects invalid wonUnitScale', async () => {
+    const signReturnV2 = jest.fn();
+
+    // 1. Inconsistent remainingWonBaseUnits (e.g. caller forgot to divide by 10^16) blocks quoting at Step 1
+    const quoteSpy = jest.fn(async () => makeReverseQuote('1000000', '7142857'));
+    const blockedClient = {
+      quoteReverse: quoteSpy,
+      submitReverse: jest.fn(),
+      getStatus: jest.fn(),
+    } as unknown as ExchangeClient;
+
+    let tree!: Renderer.ReactTestRenderer;
+    await Renderer.act(async () => {
+      tree = Renderer.create(
+        <TripEndReturnScreen
+          boardAddress={BOARD_ADDR}
+          returnBeneficiaryAddress={PAYER_ADDR}
+          remainingWonHundredths={10_000n * 10n ** 18n}
+          remainingWonBaseUnits={10_000n * 10n ** 18n}
+          wonUnitScale={10n ** 16n}
+          openOrderCount={0}
+          deviceMode={DEVICE_MODE.PERSONAL}
+          client={blockedClient}
+          signReturnV2={signReturnV2}
+        />,
+      );
+    });
+    try {
+      const btn = findButton(tree, '잔액 전액 역환전 견적 받기');
+      expect(btn.props.disabled).toBe(true);
+      await Renderer.act(async () => {
+        btn.props.onPress();
+      });
+      expect(quoteSpy).not.toHaveBeenCalled();
+    } finally {
+      await Renderer.act(async () => tree.unmount());
+    }
+
+    // 2. Backend returns inflated quote.quote.wonAmount (> remainingWonHundredths) -> refuses 0x87 signing
+    const inflatedClient = {
+      quoteReverse: jest.fn(async () => makeReverseQuote('2000000', '14285714')),
+      submitReverse: jest.fn(),
+      getStatus: jest.fn(),
+    } as unknown as ExchangeClient;
+
+    await Renderer.act(async () => {
+      tree = Renderer.create(
+        <TripEndReturnScreen
+          boardAddress={BOARD_ADDR}
+          returnBeneficiaryAddress={PAYER_ADDR}
+          remainingWonHundredths={1_000_000n}
+          remainingWonBaseUnits={10_000n * 10n ** 18n}
+          wonUnitScale={10n ** 16n}
+          openOrderCount={0}
+          deviceMode={DEVICE_MODE.PERSONAL}
+          client={inflatedClient}
+          signReturnV2={signReturnV2}
+        />,
+      );
+    });
+    try {
+      await Renderer.act(async () => {
+        findButton(tree, '잔액 전액 역환전 견적 받기').props.onPress();
+      });
+      await Renderer.act(async () => {
+        findButton(tree, '보드 0x87 반납 서명 및 역환전 실행').props.onPress();
+      });
+      expect(signReturnV2).not.toHaveBeenCalled();
+      expect(JSON.stringify(tree.toJSON())).toContain('trip-return-error');
+    } finally {
+      await Renderer.act(async () => tree.unmount());
+    }
+
+    // 3. Invalid wonUnitScale (0n) blocks quoting cleanly
+    await Renderer.act(async () => {
+      tree = Renderer.create(
+        <TripEndReturnScreen
+          boardAddress={BOARD_ADDR}
+          returnBeneficiaryAddress={PAYER_ADDR}
+          remainingWonHundredths={1_000_000n}
+          wonUnitScale={0n}
+          openOrderCount={0}
+          deviceMode={DEVICE_MODE.PERSONAL}
+          client={blockedClient}
+          signReturnV2={signReturnV2}
+        />,
+      );
+    });
+    try {
+      const btn = findButton(tree, '잔액 전액 역환전 견적 받기');
+      expect(btn.props.disabled).toBe(true);
+      expect(quoteSpy).not.toHaveBeenCalled();
+    } finally {
+      await Renderer.act(async () => tree.unmount());
+    }
+  });
 });
