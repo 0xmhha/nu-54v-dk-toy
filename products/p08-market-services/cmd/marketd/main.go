@@ -13,13 +13,14 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"strconv"
+	"strings"
 	"syscall"
 	"time"
 
 	"github.com/0xmhha/nu-54v-dk-toy/packages/protocol/go/service"
 	"github.com/0xmhha/nu-54v-dk-toy/products/p08-market-services/internal/market"
 	"github.com/ethereum/go-ethereum/common"
-	"github.com/ethereum/go-ethereum/crypto"
 	"github.com/jackc/pgx/v5/pgxpool"
 )
 
@@ -39,10 +40,11 @@ func readProfile(path string) (market.Profile, error) {
 }
 
 func deploy(ctx context.Context) error {
-	key, err := crypto.HexToECDSA(os.Getenv("P08_ADMIN_KEY"))
+	signer, err := market.LoadRoleSigner("P08_ADMIN_KEY_FILE", "P08_ADMIN_KEY")
 	if err != nil {
-		return errors.New("valid P08_ADMIN_KEY required")
+		return err
 	}
+	defer signer.Close()
 	var roles [4]common.Address
 	for i, name := range []string{"P08_QUOTE_SIGNER", "P08_PUBLISHER_A", "P08_PUBLISHER_B", "P08_KEEPER"} {
 		value := os.Getenv(name)
@@ -57,13 +59,33 @@ func deploy(ctx context.Context) error {
 	}
 	deadline, cancel := context.WithTimeout(ctx, 60*time.Second)
 	defer cancel()
-	profile, err := market.Deploy(deadline, os.Getenv("P08_RPC"), artifact, key, roles)
+	profile, err := market.DeployWithSigner(deadline, os.Getenv("P08_RPC"), artifact, signer, roles)
 	if err != nil {
 		return err
 	}
 	decoder := json.NewEncoder(os.Stdout)
 	decoder.SetIndent("", "  ")
 	return decoder.Encode(profile)
+}
+
+func serveRateLimiterFromEnv() (*market.IPRateLimiter, error) {
+	rps := market.DefaultServeRateLimitRPS
+	if raw := strings.TrimSpace(os.Getenv("P08_SERVE_RATE_LIMIT_RPS")); raw != "" {
+		parsed, err := strconv.ParseFloat(raw, 64)
+		if err != nil || parsed <= 0 {
+			return nil, errors.New("P08_SERVE_RATE_LIMIT_RPS must be a positive number")
+		}
+		rps = parsed
+	}
+	burst := market.DefaultServeRateLimitBurst
+	if raw := strings.TrimSpace(os.Getenv("P08_SERVE_RATE_LIMIT_BURST")); raw != "" {
+		parsed, err := strconv.Atoi(raw)
+		if err != nil || parsed <= 0 {
+			return nil, errors.New("P08_SERVE_RATE_LIMIT_BURST must be a positive integer")
+		}
+		burst = parsed
+	}
+	return market.NewIPRateLimiter(rps, burst), nil
 }
 
 func run(ctx context.Context, mode string) error {
@@ -85,15 +107,29 @@ func run(ctx context.Context, mode string) error {
 	case "mobile-profile":
 		return writeMobileProfile(chain.Profile)
 	case "serve":
-		signing, err := crypto.HexToECDSA(os.Getenv("P08_QUOTE_KEY"))
+		signing, err := market.LoadRoleSigner("P08_QUOTE_KEY_FILE", "P08_QUOTE_KEY")
 		if err != nil {
-			return errors.New("valid P08_QUOTE_KEY required")
+			return err
+		}
+		defer signing.Close()
+		authToken := os.Getenv("P08_SERVE_AUTH_TOKEN")
+		if err := market.ValidateServeAuthToken(authToken); err != nil {
+			return err
+		}
+		limiter, err := serveRateLimiterFromEnv()
+		if err != nil {
+			return err
 		}
 		address := os.Getenv("P08_HTTP_ADDR")
 		if address == "" {
 			address = "127.0.0.1:8284"
 		}
-		return serveLoopback(ctx, address, (market.Handler{Chain: chain, Signer: signing}).Routes(), nil)
+		return serveLoopback(ctx, address, (market.Handler{
+			Chain:       chain,
+			QuoteSigner: signing,
+			RateLimiter: limiter,
+			AuthToken:   authToken,
+		}).Routes(), nil)
 	case "ops":
 		for _, key := range []string{"P08_INSPECT_DATABASE_URL", "P08_OPS_CA", "P08_OPS_CERT", "P08_OPS_KEY", "P08_OPS_GRANTS"} {
 			if os.Getenv(key) == "" {
@@ -151,11 +187,16 @@ func run(ctx context.Context, mode string) error {
 			}
 			return json.NewEncoder(os.Stdout).Encode(rows)
 		}
-		key, err := crypto.HexToECDSA(os.Getenv("P08_KEEPER_KEY"))
+		signer, err := market.LoadRoleSigner("P08_KEEPER_KEY_FILE", "P08_KEEPER_KEY")
 		if err != nil {
-			return errors.New("valid P08_KEEPER_KEY required")
+			return err
 		}
-		keeper := market.Keeper{Chain: chain, DB: pool, Key: key}
+		defer signer.Close()
+		maxGasPrice, err := market.KeeperMaxGasPriceFromEnv()
+		if err != nil {
+			return err
+		}
+		keeper := market.Keeper{Chain: chain, DB: pool, Signer: signer, MaxGasPrice: maxGasPrice}
 		if mode == "keeper-once" {
 			return keeper.Tick(ctx, nil)
 		}

@@ -67,6 +67,9 @@ static uint8_t s_return_vault[20];
 static uint8_t s_enrolled_token[20];
 static uint64_t s_per_payment_cap = SIM_PER_PAYMENT_CAP;
 static uint64_t s_daily_cap = SIM_DAILY_CAP;
+static uint32_t s_fw_version = SIM_FW_VERSION;
+static bool s_fw_version_overridden = false;
+static uint64_t s_btc_max_fee_sats = SIM_BTC_MAX_FEE_SATS;
 
 static bool s_has_reset_nonce = false;
 static uint8_t s_reset_nonce[32];
@@ -659,7 +662,7 @@ static int boot_sequence(bool is_reboot)
 	if (loaded == 1) {
 		s_mode_state.device_mode = NU54_DEVICE_MODE_FACTORY;
 		s_mode_state.zeroized_flag = 0u;
-		s_mode_state.fw_version = SIM_FW_VERSION;
+		s_mode_state.fw_version = s_fw_version;
 		if (s_has_init_hw_uid) {
 			memcpy(s_mode_state.hw_uid, s_init_hw_uid, 16);
 		} else {
@@ -670,6 +673,8 @@ static int boot_sequence(bool is_reboot)
 		s_boot_failed_closed = true;
 		hal_ble_set_disabled(true);
 		return -1;
+	} else if (s_fw_version_overridden) {
+		s_mode_state.fw_version = s_fw_version;
 	}
 
 	/* CRITICAL FAIL-CLOSED GATE (main.c:140):
@@ -1297,7 +1302,7 @@ static int handle_opcode(const uint8_t *req, size_t req_len, uint8_t *reply, siz
 			.fingerprint = compute_master_fingerprint(),
 			.coin = 1u,
 			.account = 0u,
-			.max_fee = SIM_BTC_MAX_FEE_SATS,
+			.max_fee = s_btc_max_fee_sats,
 		};
 		nu54_btc_intent intent;
 		if (nu54_hw_v2_validate_btc_return(&r, &accounts, btc_script, btc_len, &pol, &intent) != 0) {
@@ -2057,7 +2062,9 @@ static void dispatch_line(const char *line)
 			return;
 		}
 		bool has_hold = hal_json_get_int64(line, "holdMs", &hold_ms);
-		if (!has_hold) hold_ms = strcmp(action, "chord") == 0 ? 3100 : 150;
+		if (!has_hold) {
+			hold_ms = strcmp(action, "chord") == 0 ? (int64_t)(hal_panel_get_reset_chord_ms() + 100u) : 150;
+		}
 		if (hold_ms < 0 || hold_ms > 60000) {
 			write_error_reply(id, "INVALID_HOLD_MS");
 			return;
@@ -2423,6 +2430,20 @@ int main(int argc, char **argv)
 	signal(SIGPIPE, SIG_IGN);
 
 	memcpy(s_enrolled_token, DEFAULT_ENROLLED_TOKEN, 20);
+	const char *env_fw_ver = getenv("NU54_SIM_FW_VERSION");
+	if (env_fw_ver && env_fw_ver[0] != '\0') {
+		uint32_t parsed_fw = hal_env_parse_u32(env_fw_ver, 0u, 1u, UINT32_MAX);
+		if (parsed_fw > 0u) {
+			s_fw_version = parsed_fw;
+			s_fw_version_overridden = true;
+		}
+	}
+	s_btc_max_fee_sats = hal_env_parse_u64(getenv("NU54_SIM_BTC_MAX_FEE_SATS"), SIM_BTC_MAX_FEE_SATS, 1u, UINT64_MAX);
+	const char *env_chord_ms = getenv("NU54_SIM_RESET_CHORD_MS");
+	if (env_chord_ms && env_chord_ms[0] != '\0') {
+		hal_panel_set_reset_chord_ms(
+			hal_env_parse_u32(env_chord_ms, HAL_DEFAULT_RESET_CHORD_MS, NU54_BUTTON_LONG_MS, 60000u));
+	}
 	const char *flash_path = NULL;
 	uint64_t init_now_sec = 0;
 

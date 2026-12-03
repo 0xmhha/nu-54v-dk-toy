@@ -21,14 +21,23 @@ import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
 import android.os.ParcelUuid
+import android.security.keystore.KeyGenParameterSpec
+import android.security.keystore.KeyProperties
 import android.util.Base64
+import android.util.Log
 import androidx.core.content.ContextCompat
 import com.facebook.react.bridge.Promise
 import com.facebook.react.bridge.ReactApplicationContext
+import org.json.JSONArray
 import org.json.JSONObject
+import java.security.KeyStore
 import java.security.SecureRandom
 import java.util.ArrayDeque
 import java.util.UUID
+import javax.crypto.Cipher
+import javax.crypto.KeyGenerator
+import javax.crypto.SecretKey
+import javax.crypto.spec.GCMParameterSpec
 
 /**
  * The renter app's link to the device (P02 design 1): a scan for devices in pairing mode, LE Secure
@@ -58,20 +67,50 @@ class RenterBleModule(private val context: ReactApplicationContext) : NativeRent
   private val pairing = object : BroadcastReceiver() {
     override fun onReceive(c: Context, intent: Intent) {
       val device = deviceOf(intent) ?: return
-      val target = bonding?.first ?: return
-      if (!device.address.equals(target, ignoreCase = true)) return
       when (intent.action) {
         BluetoothDevice.ACTION_PAIRING_REQUEST -> {
+          val (target, activePasskey) = synchronized(this@RenterBleModule) {
+            bonding?.first to passkey
+          }
+          if (target == null || !device.address.equals(target, ignoreCase = true)) return
+          val variant = intent.getIntExtra(BluetoothDevice.EXTRA_PAIRING_VARIANT, BluetoothDevice.ERROR)
+          if (variant != BluetoothDevice.PAIRING_VARIANT_PIN) {
+            Log.w(TAG, "Rejected unexpected BLE pairing variant=$variant for ${redactAddress(device.address)}")
+            if (isOrderedBroadcast) {
+              try {
+                abortBroadcast()
+              } catch (err: RuntimeException) {
+                Log.w(TAG, "abortBroadcast failed for ${redactAddress(device.address)}", err)
+              }
+            }
+            rejectBond("PAIRING_VARIANT_REJECTED", "Unexpected Bluetooth pairing variant ($variant)")
+            return
+          }
           // Passkey Entry: answer with the passkey the app holds. Without one (or if the stack
           // refuses) the system dialog stays up and the renter confirms or types the code.
-          passkey?.takeIf { it.isNotEmpty() }?.let { device.setPin(it.toByteArray()) }
+          activePasskey?.takeIf { it.isNotEmpty() }?.let { device.setPin(it.toByteArray()) }
         }
         BluetoothDevice.ACTION_BOND_STATE_CHANGED -> {
           val state = intent.getIntExtra(BluetoothDevice.EXTRA_BOND_STATE, BluetoothDevice.ERROR)
           val prev = intent.getIntExtra(BluetoothDevice.EXTRA_PREVIOUS_BOND_STATE, BluetoothDevice.ERROR)
-          if (state == BluetoothDevice.BOND_BONDED) finishBond(true)
-          else if (state == BluetoothDevice.BOND_NONE && prev == BluetoothDevice.BOND_BONDING) finishBond(false)
-          else if (state == BluetoothDevice.BOND_NONE && device.address.equals(address, ignoreCase = true)) emitOnBondLost(device.address)
+          val (target, connectedAddress) = synchronized(this@RenterBleModule) {
+            bonding?.first to address
+          }
+          if (target != null && device.address.equals(target, ignoreCase = true)) {
+            if (state == BluetoothDevice.BOND_BONDED) {
+              finishBond(true)
+              return
+            } else if (state == BluetoothDevice.BOND_NONE && prev == BluetoothDevice.BOND_BONDING) {
+              finishBond(false)
+              return
+            }
+          }
+          if (state == BluetoothDevice.BOND_NONE &&
+              prev == BluetoothDevice.BOND_BONDED &&
+              connectedAddress != null &&
+              device.address.equals(connectedAddress, ignoreCase = true)) {
+            emitOnBondLost(device.address)
+          }
         }
       }
     }
@@ -95,6 +134,16 @@ class RenterBleModule(private val context: ReactApplicationContext) : NativeRent
     p?.second?.resolve(ok)
   }
 
+  private fun rejectBond(code: String, message: String) {
+    val p = synchronized(this) { bonding.also { bonding = null; passkey = null } }
+    p?.second?.reject(code, message)
+  }
+
+  private fun redactAddress(raw: String): String {
+    val clean = raw.trim()
+    return if (clean.length <= 5) "***" else "***:${clean.takeLast(5)}"
+  }
+
   override fun bond(address: String, passkey: String, promise: Promise) {
     val device = try {
       manager.adapter.getRemoteDevice(address)
@@ -116,13 +165,26 @@ class RenterBleModule(private val context: ReactApplicationContext) : NativeRent
     } catch (e: IllegalArgumentException) {
       return promise.reject("BAD_ADDRESS", e.message)
     }
-    if (device.bondState == BluetoothDevice.BOND_NONE) return promise.resolve(true)
+    if (device.bondState == BluetoothDevice.BOND_NONE) {
+      heard.remove(address)
+      return promise.resolve(true)
+    }
     // No public API removes a bond; the hidden one is what the system settings call. When it is
     // not reachable the app sends the renter to the Bluetooth settings instead.
     val ok = try {
-      device.javaClass.getMethod("removeBond").invoke(device) as Boolean
-    } catch (e: Exception) {
+      (device.javaClass.getMethod("removeBond").invoke(device) as? Boolean) ?: false
+    } catch (err: Throwable) {
+      Log.w(TAG, "removeBond reflection unavailable or failed for ${redactAddress(address)}: ${err.javaClass.simpleName}", err)
       false
+    } finally {
+      heard.remove(address)
+      synchronized(this) {
+        if (bonding?.first.equals(address, ignoreCase = true)) {
+          bonding?.second?.reject("BOND_REMOVED", "Bond removal requested")
+          bonding = null
+          passkey = null
+        }
+      }
     }
     promise.resolve(ok)
   }
@@ -207,16 +269,97 @@ class RenterBleModule(private val context: ReactApplicationContext) : NativeRent
     promise.resolve(Base64.encodeToString(b, Base64.NO_WRAP))
   }
 
-  // The registered devices: BLE address, name and wallet address. Nothing secret.
+  // Encrypted app-private storage for registered device records (AES-256-GCM + AAD in AndroidKeyStore).
+  private val storageLock = Any()
   private val prefs get() = context.getSharedPreferences("nu54-renter", Context.MODE_PRIVATE)
 
+  private fun storageKey(): SecretKey {
+    val ks = KeyStore.getInstance(ANDROID_KEYSTORE).apply { load(null) }
+    if (!ks.containsAlias(STORAGE_KEY_ALIAS)) {
+      KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, ANDROID_KEYSTORE).apply {
+        init(
+          KeyGenParameterSpec.Builder(
+            STORAGE_KEY_ALIAS,
+            KeyProperties.PURPOSE_ENCRYPT or KeyProperties.PURPOSE_DECRYPT,
+          )
+            .setKeySize(256)
+            .setBlockModes(KeyProperties.BLOCK_MODE_GCM)
+            .setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE)
+            .build(),
+        )
+      }.generateKey()
+    }
+    return ks.getKey(STORAGE_KEY_ALIAS, null) as SecretKey
+  }
+
+  private fun encryptStorageValue(key: String, plaintext: String): String {
+    val cipher = Cipher.getInstance("AES/GCM/NoPadding")
+    cipher.init(Cipher.ENCRYPT_MODE, storageKey())
+    val iv = cipher.iv
+    require(iv != null && iv.size == STORAGE_IV_BYTES) { "unexpected GCM IV length" }
+    cipher.updateAAD("nu54-renter:v1:$key".toByteArray(Charsets.UTF_8))
+    val ciphertext = cipher.doFinal(plaintext.toByteArray(Charsets.UTF_8))
+    val payload = ByteArray(1 + iv.size + ciphertext.size)
+    payload[0] = STORAGE_ENVELOPE_VERSION
+    System.arraycopy(iv, 0, payload, 1, iv.size)
+    System.arraycopy(ciphertext, 0, payload, 1 + iv.size, ciphertext.size)
+    return STORAGE_PREFIX + Base64.encodeToString(payload, Base64.NO_WRAP)
+  }
+
+  private fun decryptStorageValue(key: String, encoded: String): String {
+    val payload = Base64.decode(encoded.removePrefix(STORAGE_PREFIX), Base64.NO_WRAP)
+    require(payload.size > 1 + STORAGE_IV_BYTES + STORAGE_TAG_BYTES) { "truncated storage envelope" }
+    require(payload[0] == STORAGE_ENVELOPE_VERSION) { "unsupported storage envelope version" }
+    val iv = payload.copyOfRange(1, 1 + STORAGE_IV_BYTES)
+    val cipher = Cipher.getInstance("AES/GCM/NoPadding")
+    cipher.init(Cipher.DECRYPT_MODE, storageKey(), GCMParameterSpec(STORAGE_TAG_BYTES * 8, iv))
+    cipher.updateAAD("nu54-renter:v1:$key".toByteArray(Charsets.UTF_8))
+    val clear = cipher.doFinal(payload, 1 + STORAGE_IV_BYTES, payload.size - 1 - STORAGE_IV_BYTES)
+    return clear.toString(Charsets.UTF_8)
+  }
+
   override fun loadDevices(promise: Promise) {
-    promise.resolve(prefs.getString("devices", "") ?: "")
+    try {
+      val value = synchronized(storageLock) {
+        val raw = prefs.getString(DEVICES_KEY, "") ?: ""
+        if (raw.isEmpty()) return@synchronized ""
+        if (raw.startsWith(STORAGE_PREFIX)) {
+          decryptStorageValue(DEVICES_KEY, raw)
+        } else {
+          // Transparent one-time migration from legacy plaintext JSON to AES-256-GCM.
+          val trimmed = raw.trim()
+          if (trimmed.startsWith("[")) JSONArray(trimmed) else JSONObject(trimmed)
+          val encrypted = encryptStorageValue(DEVICES_KEY, raw)
+          val committed = prefs.edit().putString(DEVICES_KEY, encrypted).commit()
+          if (!committed) {
+            Log.w(TAG, "Legacy devices storage migration commit returned false")
+          }
+          raw
+        }
+      }
+      promise.resolve(value)
+    } catch (err: Exception) {
+      Log.w(TAG, "Failed to read encrypted devices storage", err)
+      promise.reject("STORAGE_READ_FAILED", "Could not read encrypted device storage", err)
+    }
   }
 
   override fun saveDevices(json: String, promise: Promise) {
-    prefs.edit().putString("devices", json).apply()
-    promise.resolve(null)
+    try {
+      synchronized(storageLock) {
+        if (json.isEmpty()) {
+          prefs.edit().remove(DEVICES_KEY).commit()
+        } else {
+          val encrypted = encryptStorageValue(DEVICES_KEY, json)
+          val committed = prefs.edit().putString(DEVICES_KEY, encrypted).commit()
+          if (!committed) throw IllegalStateException("SharedPreferences commit failed")
+        }
+      }
+      promise.resolve(null)
+    } catch (err: Exception) {
+      Log.w(TAG, "Failed to write encrypted devices storage", err)
+      promise.reject("STORAGE_WRITE_FAILED", "Could not persist encrypted device storage", err)
+    }
   }
 
   // ------------------------------------------------------------------ link
@@ -404,6 +547,14 @@ class RenterBleModule(private val context: ReactApplicationContext) : NativeRent
   }
 
   companion object {
+    private const val TAG = "RenterBleModule"
+    private const val ANDROID_KEYSTORE = "AndroidKeyStore"
+    private const val STORAGE_KEY_ALIAS = "nu54-renter-storage-aes256"
+    private const val STORAGE_PREFIX = "v1:"
+    private const val STORAGE_ENVELOPE_VERSION: Byte = 0x01
+    private const val STORAGE_IV_BYTES = 12
+    private const val STORAGE_TAG_BYTES = 16
+    private const val DEVICES_KEY = "devices"
     private const val FRESH_MS = 3000L
     private val CCCD: UUID = UUID.fromString("00002902-0000-1000-8000-00805f9b34fb")
   }

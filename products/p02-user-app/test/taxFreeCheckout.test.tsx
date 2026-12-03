@@ -426,10 +426,11 @@ async function pressControl(tree: Renderer.ReactTestRenderer, match: string) {
 
 describe('Instant Tax-Free Checkout & Escrow Settlement (P02)', () => {
   test('TaxFreeCheckoutCard enforces 15,000 KRW min / 1,000,000 KRW max boundaries, opt-in/out, and SHA-256 passportDigest', async () => {
-    // 1. Passport digest unit checks: <4 chars rejected, deterministic, normalized, 32B hex
-    expect(derivePassportDigest('M12')).toBeUndefined();
-    const digestA = derivePassportDigest('  m1234 5678 ');
-    const digestB = derivePassportDigest('M12345678');
+    const testSalt = 'deterministic-unit-test-salt';
+    // 1. Passport digest unit checks: <4 chars rejected, deterministic with explicit salt, normalized, 32B hex
+    expect(derivePassportDigest('M12', testSalt)).toBeUndefined();
+    const digestA = derivePassportDigest('  m1234 5678 ', testSalt);
+    const digestB = derivePassportDigest('M12345678', testSalt);
     expect(digestA).toMatch(/^0x[0-9a-f]{64}$/);
     expect(digestA).toBe(digestB);
     expect(digestA).not.toContain('M12345678');
@@ -521,6 +522,7 @@ describe('Instant Tax-Free Checkout & Escrow Settlement (P02)', () => {
             taxFreeShop={taxFreeShopCode}
             instantPolicy={instantPolicy}
             initialEnabled
+            passportSalt={testSalt}
             onChange={onChange}
           />,
         );
@@ -534,7 +536,7 @@ describe('Instant Tax-Free Checkout & Escrow Settlement (P02)', () => {
       expect(withInput?.declaration).toEqual({
         eligible: true,
         countryCode: 'JP',
-        passportDigest: derivePassportDigest('P99887766'),
+        passportDigest: derivePassportDigest('P99887766', testSalt),
         residencyConfirmed: true,
       });
       expect(withInput?.declaration?.passportDigest).not.toContain('P99887766');
@@ -571,21 +573,22 @@ describe('Instant Tax-Free Checkout & Escrow Settlement (P02)', () => {
       await Renderer.act(async () => {
         passportInput.props.onChangeText('M87654321');
       });
-      const expectedDigest = derivePassportDigest('M87654321');
-      expect(expectedDigest).toMatch(/^0x[0-9a-f]{64}$/);
 
       // First reserve attempt fails over network, but checkpoint persists touristTaxRefund
       await pressControl(tree, '주문 접수 요청');
       expect(mockCreateCalls).toHaveLength(1);
+      const emittedDigest = mockCreateCalls[0]?.touristTaxRefund?.passportDigest;
+      expect(emittedDigest).toMatch(/^0x[0-9a-f]{64}$/);
+      expect(emittedDigest).not.toContain('M87654321');
       expect(mockCreateCalls[0]?.touristTaxRefund).toEqual({
         eligible: true,
         countryCode: 'US',
-        passportDigest: expectedDigest,
+        passportDigest: emittedDigest,
         residencyConfirmed: true,
       });
 
-      // Verify checkpoint journal persisted touristTaxRefund
-      const checkpointRaw = [...mockJournals.values()].find(v => v.includes(expectedDigest!));
+      // Verify checkpoint journal persisted touristTaxRefund with the exact same per-checkout salted digest
+      const checkpointRaw = [...mockJournals.values()].find(v => v.includes(emittedDigest!));
       expect(checkpointRaw).toBeDefined();
       expect(checkpointRaw).toContain('"touristTaxRefund"');
 
@@ -595,7 +598,7 @@ describe('Instant Tax-Free Checkout & Escrow Settlement (P02)', () => {
       expect(mockCreateCalls[1]?.touristTaxRefund).toEqual({
         eligible: true,
         countryCode: 'US',
-        passportDigest: expectedDigest,
+        passportDigest: emittedDigest,
         residencyConfirmed: true,
       });
 

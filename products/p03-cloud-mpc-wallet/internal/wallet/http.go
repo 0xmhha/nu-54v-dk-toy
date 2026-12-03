@@ -24,6 +24,9 @@ type API struct {
 	RecoveryOperatorSubject string
 	OperatorParticipants    Participants
 	OperatorGrant           func(Claims) bool
+	RefusalAllowedSPKIs     []string
+	RateLimitRPS            float64
+	RateLimitBurst          int
 }
 
 func bearer(req *http.Request) string {
@@ -32,6 +35,17 @@ func bearer(req *http.Request) string {
 }
 
 func (a API) Handler() http.Handler {
+	allowedSPKIs, spkiErr := ParseSPKIPins(a.RefusalAllowedSPKIs)
+	refusalAuthorized := func(r *http.Request) bool {
+		if spkiErr != nil {
+			return false
+		}
+		if _, ok := protocol.CurrentVerifiedClient(r.TLS, time.Now()); !ok {
+			return false
+		}
+		return MatchRefusalSPKI(r.TLS, allowedSPKIs)
+	}
+
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /v1/onboarding", func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Cache-Control", "no-store")
@@ -126,7 +140,7 @@ func (a API) Handler() http.Handler {
 	})
 	mux.HandleFunc("POST /v1/sign/refusals", func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Cache-Control", "no-store")
-		if _, ok := protocol.CurrentVerifiedClient(r.TLS, time.Now()); !ok {
+		if !refusalAuthorized(r) {
 			http.NotFound(w, r)
 			return
 		}
@@ -138,7 +152,7 @@ func (a API) Handler() http.Handler {
 	})
 	mux.HandleFunc("POST /v1/recovery/refusals", func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Cache-Control", "no-store")
-		if _, ok := protocol.CurrentVerifiedClient(r.TLS, time.Now()); !ok {
+		if !refusalAuthorized(r) {
 			http.NotFound(w, r)
 			return
 		}
@@ -226,7 +240,8 @@ func (a API) Handler() http.Handler {
 		writeResponse(w, nil, a.Store.Close(r.Context(), actor, input.Wallet, input.Epoch, input.Proof, a.ApprovalKey))
 	})
 	a.recoveryHandlers(mux)
-	return mux
+	limiter := resolveWalletRateLimiter(a.RateLimitRPS, a.RateLimitBurst)
+	return limiter.wrap(mux)
 }
 
 func validID(w http.ResponseWriter, id string) bool {

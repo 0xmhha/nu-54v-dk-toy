@@ -29,6 +29,24 @@ static void erase(void *data, size_t size)
 
 static device_pin_progress progress;
 static uint8_t entry_number; /* 1: the PIN; 2: the same PIN again */
+#if defined(CONFIG_NU54_SPENDING_PROFILE)
+static nu54_pin_err_t last_pin_err;
+
+nu54_pin_err_t device_recovery_pin_last_error(void)
+{
+	return last_pin_err;
+}
+
+static void record_pin_error(nu54_pin_err_t err)
+{
+	last_pin_err = err;
+}
+#else
+static void record_pin_error(nu54_pin_err_t err)
+{
+	(void)err;
+}
+#endif
 
 void device_recovery_pin_progress(device_pin_progress observer)
 {
@@ -51,14 +69,23 @@ static int entry(char pin[NU54_PIN_LEN + 1], device_pin_guard guard, void *conte
 	status_led_pin(STATUS_PIN_START);
 	tell(0);
 	int rc = -1;
-	while ((!guard || guard(context, false, 0)) && nu54_pin_entry_poll(&local, k_uptime_get_32()) != NU54_PIN_TIMEOUT) {
+	while (!guard || guard(context, false, 0)) {
+		if (nu54_pin_entry_poll(&local, k_uptime_get_32()) == NU54_PIN_TIMEOUT) {
+			record_pin_error(NU54_PIN_ERR_TIMEOUT);
+			break;
+		}
 		board_button_event_t button;
 		if (board_button_wait(&button, 100) || button.event != NU54_BTN_CLICK || button.button > 2) continue;
 		if (guard && !guard(context, true, button.prompt)) break;
 		static const nu54_pin_event_t events[] = {NU54_PIN_TAP, NU54_PIN_CLEAR, NU54_PIN_NEXT};
-		if (nu54_pin_entry_event(&local, events[button.button], k_uptime_get_32(), pin) == NU54_PIN_DONE) {
+		nu54_pin_result_t ev = nu54_pin_entry_event(&local, events[button.button], k_uptime_get_32(), pin);
+		if (ev == NU54_PIN_DONE) {
 			tell(NU54_PIN_LEN);
 			rc = 0;
+			break;
+		}
+		if (ev == NU54_PIN_TIMEOUT) {
+			record_pin_error(NU54_PIN_ERR_TIMEOUT);
 			break;
 		}
 		/* SW3 kept a digit, SW2 started again; SW1's taps (the digit itself) are told to nobody. */
@@ -99,7 +126,10 @@ static int enroll(const char *first, struct pin_record *record, device_pin_guard
 	entry_number = 2;
 	int result = entry(confirmation, guard, context);
 	if (guard && !guard(context, false, 0)) result = -1;
-	if (!result && memcmp(first, confirmation, NU54_PIN_LEN)) result = -1;
+	if (!result && memcmp(first, confirmation, NU54_PIN_LEN)) {
+		record_pin_error(NU54_PIN_ERR_MISMATCH);
+		result = -1;
+	}
 	erase(confirmation, sizeof(confirmation));
 	if (result) return result;
 	psa_key_attributes_t attrs = PSA_KEY_ATTRIBUTES_INIT;
@@ -190,6 +220,7 @@ int device_recovery_pin_erase(void)
 {
 	psa_status_t key = psa_destroy_key(PIN_KEY), record = psa_its_remove(PIN_UID), mark = psa_its_remove(PIN_RETURNED_UID);
 	wait_from = 0;
+	record_pin_error(NU54_PIN_ERR_NONE);
 	return (key == PSA_SUCCESS || key == PSA_ERROR_DOES_NOT_EXIST || key == PSA_ERROR_INVALID_HANDLE) &&
 	       (record == PSA_SUCCESS || record == PSA_ERROR_DOES_NOT_EXIST) &&
 	       (mark == PSA_SUCCESS || mark == PSA_ERROR_DOES_NOT_EXIST) ? 0 : -1;
@@ -200,6 +231,7 @@ int device_recovery_pin_guarded(bool virgin, device_pin_guard guard, void *conte
 {
 	struct pin_record record = {0};
 	struct psa_storage_info_t info;
+	record_pin_error(NU54_PIN_ERR_NONE);
 	psa_status_t state = psa_its_get_info(PIN_UID, &info);
 	if (state == PSA_ERROR_DOES_NOT_EXIST ? !virgin : state != PSA_SUCCESS || info.size != sizeof(record))
 		return -1;
@@ -209,10 +241,12 @@ int device_recovery_pin_guarded(bool virgin, device_pin_guard guard, void *conte
 #if defined(CONFIG_NU54_SPENDING_PROFILE)
 		    false) return -1;
 		if (nu54_pin_locked(record.count, lockable())) {
+			record_pin_error(NU54_PIN_ERR_LOCKED);
 			status_led_pin_locked();
 			return -1;
 		}
 		if (wait_left(record.count)) {
+			record_pin_error(NU54_PIN_ERR_WAIT);
 			status_led_locked();
 			return -1;
 		}
@@ -228,12 +262,24 @@ int device_recovery_pin_guarded(bool virgin, device_pin_guard guard, void *conte
 #if defined(CONFIG_NU54_SPENDING_PROFILE)
 		if (state == PSA_ERROR_DOES_NOT_EXIST) {
 			/* A new PIN is not an easy one (decision 2026-12-01); a PIN set before stays valid. */
-			result = nu54_pin_is_weak(pin, NU54_PIN_LEN) ? -1 : enroll(pin, &record, guard, context);
+			if (nu54_pin_is_weak(pin, NU54_PIN_LEN)) {
+				record_pin_error(NU54_PIN_ERR_WEAK);
+				result = -1;
+			} else {
+				result = enroll(pin, &record, guard, context);
+			}
 		} else {
 			const bool can_lock = lockable();
 			result = nu54_pin_attempt_lockable(&storage, pin, NU54_PIN_LEN, can_lock) == NU54_PIN_OK ? 0 : -1;
-			if (result) wait_from = (uint32_t)((k_uptime_get() + 999) / 1000);
-			if (result && nu54_pin_locked(record.count, can_lock)) status_led_pin_locked();
+			if (result) {
+				wait_from = (uint32_t)((k_uptime_get() + 999) / 1000);
+				if (nu54_pin_locked(record.count, can_lock)) {
+					record_pin_error(NU54_PIN_ERR_LOCKED);
+					status_led_pin_locked();
+				} else {
+					record_pin_error(NU54_PIN_ERR_WRONG);
+				}
+			}
 		}
 #else
 		result = state == PSA_ERROR_DOES_NOT_EXIST ? enroll(pin, &record, guard, context) :
@@ -254,16 +300,26 @@ int device_recovery_pin_replace(device_pin_guard guard, void *context)
 {
 	struct pin_record record;
 	size_t length;
+	record_pin_error(NU54_PIN_ERR_NONE);
 	/* Right after the old PIN matched: the count is 0, so a locked or waiting board never gets here. */
-	if (psa_its_get(PIN_UID, 0, sizeof(record), &record, &length) != PSA_SUCCESS || length != sizeof(record) ||
-	    record.count) return -1;
+	if (psa_its_get(PIN_UID, 0, sizeof(record), &record, &length) != PSA_SUCCESS || length != sizeof(record))
+		return -1;
+	if (record.count) {
+		record_pin_error(nu54_pin_locked(record.count, lockable()) ? NU54_PIN_ERR_LOCKED :
+				 wait_left(record.count) > 0 ? NU54_PIN_ERR_WAIT : NU54_PIN_ERR_WRONG);
+		return -1;
+	}
 	char pin[NU54_PIN_LEN + 1];
 	int result = -1;
-	if (!entry(pin, guard, context) && (!guard || guard(context, false, 0)) && nu54_pin_is_local_format(pin, NU54_PIN_LEN) &&
-	    !nu54_pin_is_weak(pin, NU54_PIN_LEN)) {
-		/* The same key, a new value: one write replaces the record, so a power cut leaves the old
-		 * PIN or the new one, never neither. */
-		result = enroll(pin, &record, guard, context);
+	entry_number = 1;
+	if (!entry(pin, guard, context) && (!guard || guard(context, false, 0)) && nu54_pin_is_local_format(pin, NU54_PIN_LEN)) {
+		if (nu54_pin_is_weak(pin, NU54_PIN_LEN)) {
+			record_pin_error(NU54_PIN_ERR_WEAK);
+		} else {
+			/* The same key, a new value: one write replaces the record, so a power cut leaves the old
+			 * PIN or the new one, never neither. */
+			result = enroll(pin, &record, guard, context);
+		}
 	}
 	erase(pin, sizeof(pin));
 	return result;

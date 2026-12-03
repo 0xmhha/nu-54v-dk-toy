@@ -29,7 +29,7 @@ function provision(): Provision {
   const a = { merchant: MERCHANT, payout: PAYOUT, name: "Cafe Test 01", validFrom: String(T0), validUntil: String(T0 + 86400) };
   return {
     config: {
-      rpc: "http://unused", chainId: 8283, settlement: SETTLEMENT, token: TOKEN, tokenSymbol: "tUSDC", tokenDecimals: 6,
+      rpc: "https://rpc.example", chainId: 8283, settlement: SETTLEMENT, token: TOKEN, tokenSymbol: "tUSDC", tokenDecimals: 6,
       fromBlock: "1", minGasBalanceWei: (13n * 10n ** 18n).toString(),
       attestation: { ...a, operatorSignature: sign(KEY.operator, "MerchantAttestation", a) },
     },

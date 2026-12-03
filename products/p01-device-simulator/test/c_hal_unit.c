@@ -94,8 +94,42 @@ static void test_buttons_leds_and_telemetry(void)
 	assert(nu54_chord_tick(&chord, true, 1000u) == NU54_BTN_NONE);
 	assert(nu54_chord_tick(&chord, true, 1000u + NU54_CHORD_MS - 1u) == NU54_BTN_NONE);
 	assert(nu54_chord_tick(&chord, true, 1000u + NU54_CHORD_MS) == NU54_BTN_CHORD);
+
+	/* Default simulator reset chord threshold (3000ms parity with @nu54/device-sim) */
+	assert(hal_panel_get_reset_chord_ms() == HAL_DEFAULT_RESET_CHORD_MS);
+	assert(hal_panel_press_chord(2, 3, 2999u) == HAL_GESTURE_NONE);
+	assert(hal_panel_press_chord(2, 3, 3000u) == HAL_GESTURE_CHORD_RESET);
+
+	/* Strict firmware chord parity mode (NU54_CHORD_MS = 5000ms): 3000ms & 4999ms = NONE, 5000ms = CHORD_RESET */
+	hal_panel_set_reset_chord_ms(NU54_CHORD_MS);
+	assert(hal_panel_get_reset_chord_ms() == NU54_CHORD_MS);
+	assert(hal_panel_press_chord(2, 3, 3000u) == HAL_GESTURE_NONE);
+	assert(hal_panel_press_chord(2, 3, NU54_CHORD_MS - 1u) == HAL_GESTURE_NONE);
 	assert(hal_panel_press_chord(2, 3, NU54_CHORD_MS) == HAL_GESTURE_CHORD_RESET);
+
+	/* Lower-bound clamp (>= NU54_BUTTON_LONG_MS = 1000ms) & restore default */
+	hal_panel_set_reset_chord_ms(500u);
+	assert(hal_panel_get_reset_chord_ms() == NU54_BUTTON_LONG_MS);
+	assert(hal_panel_press_chord(2, 3, NU54_BUTTON_LONG_MS - 1u) == HAL_GESTURE_NONE);
+	assert(hal_panel_press_chord(2, 3, NU54_BUTTON_LONG_MS) == HAL_GESTURE_CHORD_RESET);
+	hal_panel_set_reset_chord_ms(HAL_DEFAULT_RESET_CHORD_MS);
+	assert(hal_panel_get_reset_chord_ms() == HAL_DEFAULT_RESET_CHORD_MS);
+	assert(hal_panel_press_chord(1, 2, NU54_BUTTON_LONG_MS - 1u) == HAL_GESTURE_NONE);
 	assert(hal_panel_press_chord(1, 2, NU54_BUTTON_LONG_MS) == HAL_GESTURE_CHORD_MAINT);
+
+	/* Runtime env override parser sanity (hex, decimal, bounds, invalid fallbacks) */
+	assert(hal_env_parse_u32(NULL, 0x00020000u, 1u, UINT32_MAX) == 0x00020000u);
+	assert(hal_env_parse_u32("", 0x00020000u, 1u, UINT32_MAX) == 0x00020000u);
+	assert(hal_env_parse_u32("0", 0x00020000u, 1u, UINT32_MAX) == 0x00020000u);
+	assert(hal_env_parse_u32("-1", 0x00020000u, 1u, UINT32_MAX) == 0x00020000u);
+	assert(hal_env_parse_u32("0x00030100", 0x00020000u, 1u, UINT32_MAX) == 0x00030100u);
+	assert(hal_env_parse_u32("5000", 3000u, NU54_BUTTON_LONG_MS, 60000u) == 5000u);
+	assert(hal_env_parse_u32("999", 3000u, NU54_BUTTON_LONG_MS, 60000u) == 3000u);
+	assert(hal_env_parse_u32("5000ms", 3000u, NU54_BUTTON_LONG_MS, 60000u) == 3000u);
+	assert(hal_env_parse_u64("100000", 50000u, 1u, UINT64_MAX) == 100000u);
+	assert(hal_env_parse_u64("0", 50000u, 1u, UINT64_MAX) == 50000u);
+	assert(hal_env_parse_u64("-50", 50000u, 1u, UINT64_MAX) == 50000u);
+	assert(hal_env_parse_u64("notanumber", 50000u, 1u, UINT64_MAX) == 50000u);
 
 	/* Exercise ALL 18 canonical LED patterns through real app/src/status_led.c */
 	for (uint8_t pat = NU54_LED_PAT_OFF; pat <= NU54_LED_PAT_MAX; ++pat) {

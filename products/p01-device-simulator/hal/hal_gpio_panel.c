@@ -13,6 +13,8 @@
 #include <psa/internal_trusted_storage.h>
 #include <zephyr/kernel.h>
 
+#include <errno.h>
+#include <stdlib.h>
 #include <string.h>
 
 static void secure_zero(void *p, size_t n)
@@ -26,6 +28,7 @@ static void secure_zero(void *p, size_t n)
 static nu54_button_t s_btns[BOARD_IO_COUNT];
 static nu54_chord_t s_chord_reset;
 static nu54_chord_t s_chord_maint;
+static uint32_t s_reset_chord_ms = HAL_DEFAULT_RESET_CHORD_MS;
 
 static uint8_t s_sw_raw_mask = 0;
 static uint8_t s_sw_debounced_mask = 0;
@@ -375,12 +378,20 @@ hal_gesture_t hal_panel_set_button_level(uint8_t sw1_to_4, bool pressed, uint32_
 			s_sw_chord_mask = NU54_SW_CHORD_RESET;
 			(void)nu54_chord_tick(&s_chord_reset, true, now);
 			nu54_button_event_t ce = nu54_chord_tick(&s_chord_reset, true, now + hold_ms);
-			if (ce == NU54_BTN_CHORD || hold_ms >= 3000u) gesture = HAL_GESTURE_CHORD_RESET;
+			if (hold_ms >= s_reset_chord_ms || (s_reset_chord_ms <= NU54_CHORD_MS && ce == NU54_BTN_CHORD)) {
+				gesture = HAL_GESTURE_CHORD_RESET;
+			} else {
+				gesture = HAL_GESTURE_NONE;
+			}
 		} else if ((s_sw_debounced_mask & NU54_SW_CHORD_MAINT) == NU54_SW_CHORD_MAINT) {
 			s_sw_chord_mask = NU54_SW_CHORD_MAINT;
 			(void)nu54_chord_tick(&s_chord_maint, true, now);
 			nu54_button_event_t ce = nu54_chord_tick(&s_chord_maint, true, now + hold_ms);
-			if (ce == NU54_BTN_CHORD || hold_ms >= NU54_BUTTON_LONG_MS) gesture = HAL_GESTURE_CHORD_MAINT;
+			if (ce == NU54_BTN_CHORD || hold_ms >= NU54_BUTTON_LONG_MS) {
+				gesture = HAL_GESTURE_CHORD_MAINT;
+			} else {
+				gesture = HAL_GESTURE_NONE;
+			}
 		}
 	} else {
 		bool was_debounced = (s_sw_debounced_mask & bit) != 0;
@@ -424,15 +435,45 @@ hal_gesture_t hal_panel_press_button(uint8_t sw1_to_4, uint32_t hold_ms)
 	return down != HAL_GESTURE_NONE ? down : up;
 }
 
+void hal_panel_set_reset_chord_ms(uint32_t chord_ms)
+{
+	if (chord_ms < NU54_BUTTON_LONG_MS) chord_ms = NU54_BUTTON_LONG_MS;
+	s_reset_chord_ms = chord_ms;
+}
+
+uint32_t hal_panel_get_reset_chord_ms(void)
+{
+	return s_reset_chord_ms;
+}
+
+uint64_t hal_env_parse_u64(const char *val, uint64_t fallback, uint64_t min_val, uint64_t max_val)
+{
+	if (!val || val[0] < '0' || val[0] > '9') return fallback;
+	char *end = NULL;
+	errno = 0;
+	unsigned long long parsed = strtoull(val, &end, 0);
+	if (errno != 0 || !end || *end != '\0') return fallback;
+	if ((uint64_t)parsed < min_val || (uint64_t)parsed > max_val) return fallback;
+	return (uint64_t)parsed;
+}
+
+uint32_t hal_env_parse_u32(const char *val, uint32_t fallback, uint32_t min_val, uint32_t max_val)
+{
+	return (uint32_t)hal_env_parse_u64(val, fallback, min_val, max_val);
+}
+
 hal_gesture_t hal_panel_press_chord(uint8_t sw_a, uint8_t sw_b, uint32_t hold_ms)
 {
 	if (sw_a < 1u || sw_a > BOARD_IO_COUNT || sw_b < 1u || sw_b > BOARD_IO_COUNT || sw_a == sw_b) {
 		return HAL_GESTURE_NONE;
 	}
+	uint8_t mask = (uint8_t)((1u << (sw_a - 1u)) | (1u << (sw_b - 1u)));
+	bool is_known_chord = (mask == NU54_SW_CHORD_RESET || mask == NU54_SW_CHORD_MAINT);
 	hal_gesture_t g1 = hal_panel_set_button_level(sw_a, true, hold_ms);
 	hal_gesture_t g2 = hal_panel_set_button_level(sw_b, true, hold_ms);
 	(void)hal_panel_set_button_level(sw_a, false, hold_ms);
 	(void)hal_panel_set_button_level(sw_b, false, hold_ms);
+	if (is_known_chord) return g2;
 	return g2 != HAL_GESTURE_NONE ? g2 : g1;
 }
 

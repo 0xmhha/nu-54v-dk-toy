@@ -30,9 +30,22 @@ static NSString *nu54OwnerMakerHex(id raw) {
 @interface RenterBle : NativeRenterBleSpecBase <NativeRenterBleSpec, CBCentralManagerDelegate, CBPeripheralDelegate>
 @end
 
+@interface RenterBle ()
+- (void)startIfReady;
+- (void)finishScan;
+- (void)cancelConnectRescan;
+- (void)beginPeripheralConnect:(CBPeripheral *)target timeoutSeconds:(NSTimeInterval)timeoutSeconds;
+- (void)startConnectRescanForAddress:(NSString *)address;
+- (void)finishConnectRescanWithPeripheral:(CBPeripheral *)peripheral;
+- (void)failQueuedWrites:(NSString *)code message:(NSString *)message;
+- (void)pumpWriteQueue;
+- (void)closePeer;
+@end
+
 @implementation RenterBle {
   CBCentralManager *_central;
   NSMutableDictionary<NSString *, CBPeripheral *> *_nearby;
+  NSMutableDictionary<NSString *, NSDictionary<NSString *, id> *> *_scanThrottle;
   CBPeripheral *_peer;
   CBCharacteristic *_input;
   CBUUID *_service;
@@ -44,6 +57,14 @@ static NSString *nu54OwnerMakerHex(id raw) {
   RCTPromiseRejectBlock _connectReject;
   RCTPromiseResolveBlock _writeResolve;
   RCTPromiseRejectBlock _writeReject;
+  NSMutableArray<NSDictionary<NSString *, id> *> *_writeQueue;
+  BOOL _writeInFlight;
+  BOOL _connectRescanning;
+  BOOL _connectRescanTried;
+  NSUInteger _connectToken;
+  NSString *_pendingConnectAddress;
+  CBPeripheral *_connectBestPeripheral;
+  NSInteger _connectBestRssi;
   NSUInteger _scanToken;
 #if defined(NU54_OWNER_REGISTRATION_QA)
   nw_connection_t _ownerTestConnection;
@@ -79,7 +100,9 @@ RCT_EXPORT_MODULE(RenterBle)
     }
 #endif
     [self finishScan];
+    [self cancelConnectRescan];
     self->_nearby = [NSMutableDictionary new];
+    self->_scanThrottle = [NSMutableDictionary new];
     self->_service = [CBUUID UUIDWithString:service];
     self->_scanResolve = resolve;
     self->_scanReject = reject;
@@ -87,8 +110,10 @@ RCT_EXPORT_MODULE(RenterBle)
     [self startIfReady];
     NSUInteger token = ++self->_scanToken;
     NSTimeInterval bounded = MAX(1, MIN(15, seconds));
+    __weak RenterBle *weakSelf = self;
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(bounded*NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
-      if (self->_scanToken == token) [self finishScan];
+      RenterBle *strongSelf = weakSelf;
+      if (strongSelf && strongSelf->_scanToken == token) [strongSelf finishScan];
     });
   });
 }
@@ -96,7 +121,8 @@ RCT_EXPORT_MODULE(RenterBle)
 - (void)startIfReady {
   if (!_scanResolve) return;
   if (_central.state == CBManagerStatePoweredOn) {
-    [_central scanForPeripheralsWithServices:@[_service] options:nil];
+    [_central scanForPeripheralsWithServices:@[_service]
+                                     options:@{CBCentralManagerScanOptionAllowDuplicatesKey: @YES}];
   } else if (_central.state != CBManagerStateUnknown && _central.state != CBManagerStateResetting) {
     RCTPromiseRejectBlock reject = _scanReject;
     _scanResolve = nil;
@@ -107,31 +133,59 @@ RCT_EXPORT_MODULE(RenterBle)
 
 - (void)centralManagerDidUpdateState:(CBCentralManager *)central {
   [self startIfReady];
-  if (central.state != CBManagerStatePoweredOn && _peer) [self closePeer];
+  if (central.state != CBManagerStatePoweredOn && (_peer || _connectRescanning)) [self closePeer];
 }
 
 - (void)centralManager:(CBCentralManager *)central didDiscoverPeripheral:(CBPeripheral *)peripheral
      advertisementData:(NSDictionary<NSString *,id> *)advertisementData RSSI:(NSNumber *)RSSI {
-  if (!_scanResolve) return;
   NSString *handle = peripheral.identifier.UUIDString;
-  if (!handle.length || (_nearby.count >= 32 && !_nearby[handle])) return;
+  if (!handle.length) return;
+  if (!_nearby) _nearby = [NSMutableDictionary new];
+  if (_connectRescanning) {
+    _nearby[handle] = peripheral;
+    NSInteger rssiValue = ([RSSI isKindOfClass:NSNumber.class] && std::isfinite(RSSI.doubleValue)) ? RSSI.integerValue : -127;
+    if (_pendingConnectAddress && [handle isEqualToString:_pendingConnectAddress]) {
+      [self finishConnectRescanWithPeripheral:peripheral];
+      return;
+    }
+    if (!_connectBestPeripheral || rssiValue > _connectBestRssi) {
+      _connectBestPeripheral = peripheral;
+      _connectBestRssi = rssiValue;
+    }
+    if (!_scanResolve) return;
+  }
+  if (!_scanResolve) return;
+  if (_nearby.count >= 32 && !_nearby[handle]) return;
   _nearby[handle] = peripheral;
   id localName = advertisementData[CBAdvertisementDataLocalNameKey];
   NSString *name = [localName isKindOfClass:NSString.class] ? (NSString *)localName : @"NU54";
   NSNumber *rssi = ([RSSI isKindOfClass:NSNumber.class] && std::isfinite(RSSI.doubleValue)) ? RSSI : @0;
+  NSString *maker = nu54OwnerMakerHex(advertisementData[CBAdvertisementDataManufacturerDataKey]);
+  if (!_scanThrottle) _scanThrottle = [NSMutableDictionary new];
+  double nowMs = NSProcessInfo.processInfo.systemUptime * 1000.0;
+  NSDictionary<NSString *, id> *prev = _scanThrottle[handle];
+  if (prev) {
+    double lastMs = [prev[@"ts"] doubleValue];
+    NSString *prevMaker = [prev[@"maker"] isKindOfClass:NSString.class] ? (NSString *)prev[@"maker"] : nil;
+    BOOL makerChanged = (maker != prevMaker) && !(maker && prevMaker && [maker isEqualToString:prevMaker]);
+    if (!makerChanged && (nowMs - lastMs) < 250.0) {
+      return;
+    }
+  }
+  _scanThrottle[handle] = maker ? @{@"ts": @(nowMs), @"maker": maker} : @{@"ts": @(nowMs)};
   NSMutableDictionary<NSString *, id> *payload = [NSMutableDictionary dictionaryWithDictionary:@{
     @"address": handle,
     @"name": name,
     @"rssi": rssi,
   }];
-  NSString *maker = nu54OwnerMakerHex(advertisementData[CBAdvertisementDataManufacturerDataKey]);
   if (maker) payload[@"maker"] = maker;
   NSData *data = [NSJSONSerialization dataWithJSONObject:payload options:0 error:nil];
   if (data) [self emitOnScan:[[NSString alloc] initWithData:data encoding:NSUTF8StringEncoding]];
 }
 
 - (void)finishScan {
-  [_central stopScan];
+  if (!_connectRescanning) [_central stopScan];
+  [_scanThrottle removeAllObjects];
   RCTPromiseResolveBlock resolve = _scanResolve;
   _scanResolve = nil;
   _scanReject = nil;
@@ -152,6 +206,63 @@ RCT_EXPORT_MODULE(RenterBle)
   reject(@"LEGACY_UNAVAILABLE", @"Use the supported Android installation for existing rental pairing.", nil);
 }
 
+- (void)cancelConnectRescan {
+  if (!_connectRescanning) return;
+  _connectRescanning = NO;
+  _connectToken++;
+  _pendingConnectAddress = nil;
+  _connectBestPeripheral = nil;
+  _connectBestRssi = NSIntegerMin;
+  if (!_scanResolve) [_central stopScan];
+}
+
+- (void)beginPeripheralConnect:(CBPeripheral *)target timeoutSeconds:(NSTimeInterval)timeoutSeconds {
+  _peer = target;
+  _peer.delegate = self;
+  [_central connectPeripheral:target options:nil];
+  __weak RenterBle *weakSelf = self;
+  dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(timeoutSeconds * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+    RenterBle *strongSelf = weakSelf;
+    if (strongSelf && strongSelf->_peer == target && strongSelf->_connectResolve) [strongSelf closePeer];
+  });
+}
+
+- (void)finishConnectRescanWithPeripheral:(CBPeripheral *)peripheral {
+  if (!_connectRescanning) return;
+  _connectRescanning = NO;
+  _connectToken++;
+  _pendingConnectAddress = nil;
+  _connectBestPeripheral = nil;
+  _connectBestRssi = NSIntegerMin;
+  if (!_scanResolve) [_central stopScan];
+  if (peripheral && _central.state == CBManagerStatePoweredOn) {
+    [self beginPeripheralConnect:peripheral timeoutSeconds:7.0];
+    return;
+  }
+  RCTPromiseRejectBlock reject = _connectReject;
+  _connectResolve = nil;
+  _connectReject = nil;
+  if (reject) reject(@"BOARD_UNAVAILABLE", @"Scan for the board again before connecting.", nil);
+}
+
+- (void)startConnectRescanForAddress:(NSString *)address {
+  // Rotating-RPA / stale cache fallback: bounded 3-second filtered rescan before failing cleanly.
+  _connectRescanning = YES;
+  _pendingConnectAddress = [address copy];
+  _connectBestPeripheral = nil;
+  _connectBestRssi = NSIntegerMin;
+  NSUInteger token = ++_connectToken;
+  [_central scanForPeripheralsWithServices:@[_service]
+                                   options:@{CBCentralManagerScanOptionAllowDuplicatesKey: @YES}];
+  __weak RenterBle *weakSelf = self;
+  dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(3 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+    RenterBle *strongSelf = weakSelf;
+    if (strongSelf && strongSelf->_connectRescanning && strongSelf->_connectToken == token) {
+      [strongSelf finishConnectRescanWithPeripheral:strongSelf->_connectBestPeripheral];
+    }
+  });
+}
+
 - (void)connectOwner:(NSString *)address service:(NSString *)service rx:(NSString *)rx tx:(NSString *)tx
              resolve:(RCTPromiseResolveBlock)resolve reject:(RCTPromiseRejectBlock)reject {
   dispatch_async(dispatch_get_main_queue(), ^{
@@ -162,21 +273,37 @@ RCT_EXPORT_MODULE(RenterBle)
       return;
     }
 #endif
-    CBPeripheral *target = self->_nearby[address];
-    if (!target || self->_central.state!=CBManagerStatePoweredOn) {
-      reject(@"BOARD_UNAVAILABLE", @"Scan for the board again before connecting.", nil); return;
+    if (!self->_central) self->_central = [[CBCentralManager alloc] initWithDelegate:self queue:nil];
+    if (self->_central.state != CBManagerStatePoweredOn) {
+      reject(@"BOARD_UNAVAILABLE", @"Scan for the board again before connecting.", nil);
+      return;
     }
-    self->_peer = target;
-    self->_peer.delegate = self;
     self->_service = [CBUUID UUIDWithString:service];
     self->_notifyID = [CBUUID UUIDWithString:tx];
     self->_writeID = [CBUUID UUIDWithString:rx];
     self->_connectResolve = resolve;
     self->_connectReject = reject;
-    [self->_central connectPeripheral:target options:nil];
-    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 10*NSEC_PER_SEC), dispatch_get_main_queue(), ^{
-      if (self->_peer == target && self->_connectResolve) [self closePeer];
-    });
+    self->_connectRescanTried = NO;
+    self->_pendingConnectAddress = [address copy];
+
+    CBPeripheral *target = self->_nearby[address];
+    if (!target && address.length) {
+      NSUUID *uuid = [[NSUUID alloc] initWithUUIDString:address];
+      if (uuid) {
+        NSArray<CBPeripheral *> *retrieved = [self->_central retrievePeripheralsWithIdentifiers:@[uuid]];
+        target = retrieved.firstObject;
+        if (target) {
+          if (!self->_nearby) self->_nearby = [NSMutableDictionary new];
+          self->_nearby[address] = target;
+        }
+      }
+    }
+    if (target) {
+      [self beginPeripheralConnect:target timeoutSeconds:10.0];
+      return;
+    }
+    self->_connectRescanTried = YES;
+    [self startConnectRescanForAddress:address];
   });
 }
 #if defined(NU54_OWNER_REGISTRATION_QA)
@@ -244,7 +371,15 @@ RCT_EXPORT_MODULE(RenterBle)
   if (_peer==peripheral) [peripheral discoverServices:@[_service]];
 }
 - (void)centralManager:(CBCentralManager *)central didFailToConnectPeripheral:(CBPeripheral *)p error:(NSError *)error {
-  if (_peer==p) [self closePeer];
+  if (_peer != p) return;
+  if (_connectResolve && !_connectRescanTried && _service && _central.state == CBManagerStatePoweredOn) {
+    _peer = nil;
+    _input = nil;
+    _connectRescanTried = YES;
+    [self startConnectRescanForAddress:_pendingConnectAddress];
+    return;
+  }
+  [self closePeer];
 }
 - (void)centralManager:(CBCentralManager *)central didDisconnectPeripheral:(CBPeripheral *)p error:(NSError *)error {
   if (_peer==p) { [self closePeer]; [self emitOnDisconnect:p.identifier.UUIDString]; }
@@ -281,6 +416,31 @@ RCT_EXPORT_MODULE(RenterBle)
   if (_peer==p && [c.UUID isEqual:_notifyID] && !error && c.value.length)
     [self emitOnFragment:[c.value base64EncodedStringWithOptions:0]];
 }
+- (void)failQueuedWrites:(NSString *)code message:(NSString *)message {
+  if (!_writeQueue.count) return;
+  NSArray<NSDictionary<NSString *, id> *> *pending = [_writeQueue copy];
+  [_writeQueue removeAllObjects];
+  for (NSDictionary<NSString *, id> *entry in pending) {
+    RCTPromiseRejectBlock reject = entry[@"reject"];
+    if (reject) reject(code, message, nil);
+  }
+}
+
+- (void)pumpWriteQueue {
+  if (_writeInFlight || !_writeQueue.count) return;
+  if (!_peer || !_input) {
+    [self failQueuedWrites:@"GATT_CLOSED" message:@"Board connection closed."];
+    return;
+  }
+  NSDictionary<NSString *, id> *next = _writeQueue.firstObject;
+  [_writeQueue removeObjectAtIndex:0];
+  NSData *data = next[@"data"];
+  _writeResolve = next[@"resolve"];
+  _writeReject = next[@"reject"];
+  _writeInFlight = YES;
+  [_peer writeValue:data forCharacteristic:_input type:CBCharacteristicWriteWithResponse];
+}
+
 - (void)writeFragment:(NSString *)base64 resolve:(RCTPromiseResolveBlock)resolve reject:(RCTPromiseRejectBlock)reject {
   dispatch_async(dispatch_get_main_queue(), ^{
     NSData *data = [[NSData alloc] initWithBase64EncodedString:base64 options:0];
@@ -294,20 +454,28 @@ RCT_EXPORT_MODULE(RenterBle)
       return;
     }
 #endif
-    if (!self->_peer || !self->_input || self->_writeResolve || !data.length ||
-        data.length>[self->_peer maximumWriteValueLengthForType:CBCharacteristicWriteWithResponse]) {
-      reject(@"GATT_WRITE", @"The Bluetooth write cannot be sent.", nil); return;
+    if (!self->_peer || !self->_input || !data.length ||
+        data.length > [self->_peer maximumWriteValueLengthForType:CBCharacteristicWriteWithResponse]) {
+      reject(@"GATT_WRITE", @"The Bluetooth write cannot be sent.", nil);
+      return;
     }
-    self->_writeResolve = resolve; self->_writeReject = reject;
-    [self->_peer writeValue:data forCharacteristic:self->_input type:CBCharacteristicWriteWithResponse];
+    if (!self->_writeQueue) self->_writeQueue = [NSMutableArray new];
+    [self->_writeQueue addObject:@{
+      @"data": data,
+      @"resolve": [resolve copy],
+      @"reject": [reject copy],
+    }];
+    [self pumpWriteQueue];
   });
 }
 - (void)peripheral:(CBPeripheral *)p didWriteValueForCharacteristic:(CBCharacteristic *)c error:(NSError *)error {
   if (_peer!=p || _input!=c) return;
   RCTPromiseResolveBlock resolve = _writeResolve; RCTPromiseRejectBlock reject = _writeReject;
   _writeResolve = nil; _writeReject = nil;
+  _writeInFlight = NO;
   if (error && reject) reject(@"GATT_WRITE", @"Bluetooth write failed.", nil);
   else if (resolve) resolve(nil);
+  [self pumpWriteQueue];
 }
 
 - (void)closePeer {
@@ -318,12 +486,17 @@ RCT_EXPORT_MODULE(RenterBle)
     nw_connection_cancel(connection);
   }
 #endif
+  [self cancelConnectRescan];
+  _connectRescanTried = NO;
+  _pendingConnectAddress = nil;
   CBPeripheral *old = _peer; _peer=nil; _input=nil;
   if (old) [_central cancelPeripheralConnection:old];
   RCTPromiseRejectBlock reject = _connectReject, writeReject = _writeReject;
   _connectResolve=nil; _connectReject=nil; _writeResolve=nil; _writeReject=nil;
+  _writeInFlight = NO;
   if (reject) reject(@"GATT_CLOSED", @"Board connection closed.", nil);
   if (writeReject) writeReject(@"GATT_CLOSED", @"Board connection closed.", nil);
+  [self failQueuedWrites:@"GATT_CLOSED" message:@"Board connection closed."];
 }
 - (void)disconnect:(RCTPromiseResolveBlock)resolve reject:(RCTPromiseRejectBlock)reject {
   dispatch_async(dispatch_get_main_queue(), ^{ [self closePeer]; resolve(nil); });

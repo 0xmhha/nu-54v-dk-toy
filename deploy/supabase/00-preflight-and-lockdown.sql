@@ -150,3 +150,34 @@ $login_roles$;
 --   ALTER ROLE nu54_p03_app           WITH PASSWORD 'REPLACE_WITH_STRONG_P03_PASSWORD';
 --   ALTER ROLE nu54_p08_keeper_app    WITH PASSWORD 'REPLACE_WITH_STRONG_P08_KEEPER_PASSWORD';
 --   ALTER ROLE nu54_p08_inspector_app WITH PASSWORD 'REPLACE_WITH_STRONG_P08_INSPECTOR_PASSWORD';
+
+-- ============================================================================
+-- 5. Fail-Closed Schema Boundary Lockdown for PostgREST Roles (anon, authenticated)
+-- ============================================================================
+DO $public_default_lockdown$
+BEGIN
+    IF EXISTS (SELECT 1 FROM pg_catalog.pg_roles WHERE rolname = 'anon')
+       AND EXISTS (SELECT 1 FROM pg_catalog.pg_roles WHERE rolname = 'authenticated') THEN
+        EXECUTE 'REVOKE ALL ON ALL TABLES IN SCHEMA public FROM anon, authenticated';
+        IF EXISTS (SELECT 1 FROM pg_catalog.pg_roles WHERE rolname = 'postgres') THEN
+            EXECUTE 'ALTER DEFAULT PRIVILEGES FOR ROLE postgres IN SCHEMA public REVOKE ALL ON TABLES FROM anon, authenticated';
+        END IF;
+        EXECUTE 'ALTER DEFAULT PRIVILEGES IN SCHEMA public REVOKE ALL ON TABLES FROM anon, authenticated';
+    ELSE
+        IF EXISTS (SELECT 1 FROM pg_catalog.pg_roles WHERE rolname = 'anon') THEN
+            EXECUTE 'REVOKE ALL ON ALL TABLES IN SCHEMA public FROM anon';
+            IF EXISTS (SELECT 1 FROM pg_catalog.pg_roles WHERE rolname = 'postgres') THEN
+                EXECUTE 'ALTER DEFAULT PRIVILEGES FOR ROLE postgres IN SCHEMA public REVOKE ALL ON TABLES FROM anon';
+            END IF;
+            EXECUTE 'ALTER DEFAULT PRIVILEGES IN SCHEMA public REVOKE ALL ON TABLES FROM anon';
+        END IF;
+        IF EXISTS (SELECT 1 FROM pg_catalog.pg_roles WHERE rolname = 'authenticated') THEN
+            EXECUTE 'REVOKE ALL ON ALL TABLES IN SCHEMA public FROM authenticated';
+            IF EXISTS (SELECT 1 FROM pg_catalog.pg_roles WHERE rolname = 'postgres') THEN
+                EXECUTE 'ALTER DEFAULT PRIVILEGES FOR ROLE postgres IN SCHEMA public REVOKE ALL ON TABLES FROM authenticated';
+            END IF;
+            EXECUTE 'ALTER DEFAULT PRIVILEGES IN SCHEMA public REVOKE ALL ON TABLES FROM authenticated';
+        END IF;
+    END IF;
+END
+$public_default_lockdown$;

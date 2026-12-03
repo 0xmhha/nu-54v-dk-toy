@@ -631,8 +631,20 @@ export const english: Record<string,string> = {
   '보드의 SW4를 1초 이상 누르세요 (연결 창이 닫혀 있음)':'Hold SW4 on the board for at least 1 second (the connection window is closed)',
   '시작할 때 두 번, 입력하는 동안 LED 하나씩 차례로(1→2→3→4, 0.3초씩), 누를 때마다 짧게, 다음 자리로 넘어갈 때 0.5초, SW2로 지우면 짧게 한 번 뒤 0.3초':
     'Two blinks at the start, one LED at a time while entering (1→2→3→4, 0.3 s each), a short flash per press, 0.5 s when moving to the next digit, a short flash then 0.3 s when SW2 clears',
+  '보드 라벨의 끝 6자리와 같은지 확인하세요.':
+    'Check that it matches the last 6 digits on the board label.',
+  '다르면 보드에서 SW2를 눌러 거절하세요.':
+    'If it does not, press SW2 on the board to refuse.',
   '보드 라벨의 끝 6자리와 같은지 확인하세요. 다르면 보드에서 SW2를 눌러 거절하세요.':
     'Check that it matches the last 6 digits on the board label. If it does not, press SW2 on the board to refuse.',
+  '보드가 PIN을 바꾸지 않았습니다. 지금 입력한 기존 PIN이 틀렸습니다. 틀린 횟수에 들어가니 확인한 뒤 다시 시도하세요.':
+    'The board did not change the PIN. The current PIN you entered was incorrect. Incorrect attempts count toward the limit; verify and try again.',
+  '보드가 PIN을 바꾸지 않았습니다. 새 PIN이 0000, 1234, 9876처럼 너무 단순합니다. 다른 4자리 숫자를 입력하세요.':
+    'The board did not change the PIN. The new PIN is too simple (such as 0000, 1234, or 9876). Enter a different 4-digit number.',
+  '보드가 PIN을 바꾸지 않았습니다. 두 번 입력한 새 PIN이 서로 다릅니다. 같은 4자리 숫자로 다시 시도하세요.':
+    'The board did not change the PIN. The two new PIN entries did not match. Try again with the same 4-digit number.',
+  '보드가 PIN을 바꾸지 않았습니다. 제한 시간 안에 보드에서 PIN을 모두 입력하지 못했습니다.':
+    'The board did not change the PIN. PIN entry on the board timed out before completion.',
   '기기 목록에서 보드를 선택하세요. 앱이 운영자가 발급한 보드인지 확인합니다.':'Choose your board. The app checks that the operator issued it.',
   '블루투스 권한을 확인하고 다시 검색하세요.':'Check the Bluetooth permission, then scan again.',
   '이 앱 빌드에는 운영자 공개키가 없어 보드를 확인할 수 없습니다. 보드를 등록하지 않았습니다.':

@@ -44,7 +44,7 @@ func runMultiWallet(t *testing.T, dsn, dir string, endpoints map[string]ceremony
 	recoveryGates := tlsGate(t, "recovery", subjects[:], nil, recoveries[:], browser)
 	issuerURL, operatorURL := loginGates[0].origin, operatorGates[0].origin
 	bindings := &wallet.Bindings{Directory: dir, Authority: profileAuthority, CoordinatorKey: coordinator.Public().(ed25519.PublicKey),
-		IdentityKey: issuerPublic, OperatorKey: operatorPublic}
+		IdentityKey: issuerPublic, OperatorKey: operatorPublic, AllowLabRecoveryDelay: true}
 	store := wallet.Store{Pool: pool, Bindings: bindings}
 	if browser != nil {
 		store.MarketPolicy = browser.market

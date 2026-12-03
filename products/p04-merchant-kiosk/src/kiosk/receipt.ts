@@ -1,3 +1,5 @@
+import { validateEndpointUrl } from "./urlSecurity.ts";
+
 // Receipt lookup from the P07 indexer (P07 design 4). The receipt is a convenience for the
 // screen: "paid" was already decided on the chain ([N08]), so a slow or missing indexer never
 // changes the payment result.
@@ -28,10 +30,14 @@ export interface ReceiptOptions {
 }
 
 export async function fetchReceipt(indexer: string, merchant: string, orderId: string, o: ReceiptOptions = {}): Promise<ReceiptResult> {
+  const checked = validateEndpointUrl(indexer, "indexerUrl");
+  if (!checked.ok) {
+    return { status: "unavailable", reason: "INSECURE_URL" };
+  }
   const get = o.fetch ?? fetch;
   const sleep = o.sleep ?? ((ms: number) => new Promise<void>((r) => setTimeout(r, ms)));
   const tries = o.tries ?? 6;
-  const url = `${indexer.replace(/\/+$/, "")}/receipts/${merchant.toLowerCase()}/${orderId.toLowerCase()}`;
+  const url = `${checked.url.replace(/\/+$/, "")}/receipts/${merchant.toLowerCase()}/${orderId.toLowerCase()}`;
   let last: ReceiptResult = { status: "notIndexed" };
   for (let i = 0; i < tries; i++) {
     if (i > 0) await sleep(o.intervalMs ?? 2000);

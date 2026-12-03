@@ -6,6 +6,7 @@ import {
   commerceInstantTaxBreakdown,
   commerceRefundMaximumWon,
   commerceRefundMinimumWon,
+  fromBase64,
   paymentToken,
   utf8Encode,
   validTouristTaxDeclaration,
@@ -15,19 +16,52 @@ import {
   type TaxBreakdown,
   type TouristTaxDeclaration,
 } from '@nu54/protocol';
+import Http from '../specs/NativeCommerceHttp.ts';
+import OwnerWallet from '../specs/NativeOwnerWallet.ts';
 import {Card, Chip, Row} from '../ui/kit.tsx';
 import {color, font, inputPlaceholder, radius, space, type} from '../ui/theme.ts';
 
 const COUNTRY_PRESETS = ['US', 'JP', 'SG', 'TW', 'GB', 'FR', 'AU'] as const;
 
+interface GlobalCryptoShape {
+  crypto?: {
+    getRandomValues?: (array: Uint8Array) => Uint8Array;
+  };
+}
+
+/**
+ * Generates a fresh 16-byte (32-hex) cryptographically random salt for a single checkout session.
+ * Throws if WebCrypto CSPRNG is unavailable so no weak or fixed salt is ever used silently.
+ */
+export function generateCsprngSaltHex(): string {
+  const cryptoApi = (globalThis as GlobalCryptoShape).crypto;
+  if (typeof cryptoApi?.getRandomValues === 'function') {
+    const bytes = new Uint8Array(16);
+    cryptoApi.getRandomValues(bytes);
+    return bytesToHex(bytes, false);
+  }
+  throw new Error('CSPRNG_UNAVAILABLE');
+}
+
+function trySyncCsprngSaltHex(): string | undefined {
+  try {
+    return generateCsprngSaltHex();
+  } catch {
+    return undefined;
+  }
+}
+
 /**
  * Computes a salted 32-byte SHA-256 passport digest on-device.
  * Raw passport strings are never emitted or persisted outside local input state.
+ * Callers may pass an explicit non-empty `salt` (e.g., per-checkout session salt or unit test fixture);
+ * omitting `salt` generates a fresh 16-byte CSPRNG salt per invocation.
  */
-export function derivePassportDigest(passportRef: string, salt = 'nu54-taxfree-v3'): string | undefined {
+export function derivePassportDigest(passportRef: string, salt?: string): string | undefined {
   const normalized = passportRef.trim().toUpperCase().replace(/\s+/g, '');
   if (normalized.length < 4) return undefined;
-  return '0x' + bytesToHex(sha256(utf8Encode(`${salt}:${normalized}`)), false);
+  const effectiveSalt = salt !== undefined && salt.trim().length > 0 ? salt.trim() : generateCsprngSaltHex();
+  return '0x' + bytesToHex(sha256(utf8Encode(`${effectiveSalt}:${normalized}`)), false);
 }
 
 function addCommas(digits: string): string {
@@ -65,6 +99,8 @@ export type TaxFreeCheckoutCardProps = {
   initialCountry?: string;
   /** Optional pre-hashed 32-byte digest (e.g., from verified session profile). */
   initialPassportDigest?: string;
+  /** Optional explicit per-checkout salt (defaults to a fresh 16-byte CSPRNG salt per mount). */
+  passportSalt?: string;
   onChange?: (state: TaxFreeCheckoutState) => void;
   language?: 'ko' | 'en';
 };
@@ -82,6 +118,7 @@ export function TaxFreeCheckoutCard({
   initialEnabled = false,
   initialCountry = 'US',
   initialPassportDigest,
+  passportSalt,
   onChange,
   language = 'ko',
 }: TaxFreeCheckoutCardProps) {
@@ -90,6 +127,38 @@ export function TaxFreeCheckoutCard({
   const [residencyConfirmed, setResidencyConfirmed] = useState(true);
   const [countryCode, setCountryCode] = useState(initialCountry.toUpperCase());
   const [passportInput, setPassportInput] = useState('');
+  const [revealPassport, setRevealPassport] = useState(false);
+  const [sessionSalt, setSessionSalt] = useState<string | undefined>(() => passportSalt ?? trySyncCsprngSaltHex());
+
+  // On React Native runtimes without globalThis.crypto.getRandomValues, source 16 CSPRNG bytes natively.
+  useEffect(() => {
+    if (passportSalt || sessionSalt) return;
+    let mounted = true;
+    const provider =
+      OwnerWallet && typeof OwnerWallet.randomBytes === 'function'
+        ? OwnerWallet
+        : Http && typeof Http.randomBytes === 'function'
+          ? Http
+          : undefined;
+    if (!provider) return;
+    provider
+      .randomBytes(16)
+      .then(encoded => {
+        if (!mounted) return;
+        const raw = fromBase64(encoded);
+        if (raw.length === 16) {
+          setSessionSalt(bytesToHex(raw, false));
+        }
+      })
+      .catch(() => {
+        // Fail-closed: remain without a digest rather than falling back to a fixed salt.
+      });
+    return () => {
+      mounted = false;
+    };
+  }, [passportSalt, sessionSalt]);
+
+  const effectiveSalt = passportSalt ?? sessionSalt;
 
   const token = paymentToken(profile);
   const unit = 10n ** BigInt(token.decimals);
@@ -97,9 +166,11 @@ export function TaxFreeCheckoutCard({
   const maxWon = instantPolicy.maxWon !== undefined ? parseBoundWon(instantPolicy.maxWon, commerceRefundMaximumWon) : commerceRefundMaximumWon;
 
   const passportDigest = useMemo(() => {
-    if (passportInput.trim().length > 0) return derivePassportDigest(passportInput);
+    if (passportInput.trim().length > 0) {
+      return effectiveSalt ? derivePassportDigest(passportInput, effectiveSalt) : undefined;
+    }
     return initialPassportDigest;
-  }, [passportInput, initialPassportDigest]);
+  }, [passportInput, effectiveSalt, initialPassportDigest]);
 
   const declaration: TouristTaxDeclaration | undefined = useMemo(() => {
     if (!optIn || !passportDigest) return undefined;
@@ -216,17 +287,36 @@ export function TaxFreeCheckoutCard({
           </View>
 
           <Text style={type.label}>{ko ? '여권 확인 번호 (기기 내 해시 처리)' : 'Passport Reference (Hashed On-Device)'}</Text>
-          <TextInput
-            accessibilityLabel={ko ? '여권 확인 번호' : 'Passport reference'}
-            placeholder={ko ? '예: M12345678 (원문 저장 안 됨)' : 'e.g. M12345678 (never stored raw)'}
-            placeholderTextColor={inputPlaceholder}
-            value={passportInput}
-            onChangeText={setPassportInput}
-            autoCapitalize="characters"
-            autoCorrect={false}
-            maxLength={24}
-            style={styles.input}
-          />
+          {/* Paired with MainActivity API 34+ ACCESSIBILITY_DATA_SENSITIVE_YES when screen protection is active. */}
+          <View style={styles.passportRow}>
+            <TextInput
+              accessibilityLabel={ko ? '여권 확인 번호' : 'Passport reference'}
+              placeholder={ko ? '예: M12345678 (원문 저장 안 됨)' : 'e.g. M12345678 (never stored raw)'}
+              placeholderTextColor={inputPlaceholder}
+              value={passportInput}
+              onChangeText={setPassportInput}
+              secureTextEntry={!revealPassport}
+              importantForAutofill="no"
+              autoComplete="off"
+              textContentType="none"
+              autoCapitalize="characters"
+              autoCorrect={false}
+              maxLength={24}
+              style={[styles.input, styles.passportInput]}
+            />
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel={ko ? (revealPassport ? '숨기기' : '보기') : (revealPassport ? 'Hide' : 'Show')}
+              accessibilityState={{selected: revealPassport}}
+              onPress={() => setRevealPassport(prev => !prev)}
+              style={styles.revealBtn}
+              testID="tax-free-passport-reveal-toggle"
+            >
+              <Text style={styles.revealBtnText}>
+                {ko ? (revealPassport ? '숨기기' : '보기') : (revealPassport ? 'Hide' : 'Show')}
+              </Text>
+            </Pressable>
+          </View>
           <Text style={type.small} testID="tax-free-digest-preview">
             {passportDigest
               ? `${ko ? '해시 확인값 (passportDigest)' : 'Hashed passportDigest'}: ${passportDigest.slice(0, 10)}…${passportDigest.slice(-6)}`
@@ -309,6 +399,19 @@ const styles = StyleSheet.create({
   countryPillOn: {backgroundColor: color.green, borderColor: color.green},
   countryText: {fontFamily: font, fontSize: 13, fontWeight: '700', color: color.ink},
   countryTextOn: {color: '#ffffff'},
+  passportRow: {flexDirection: 'row', alignItems: 'center', gap: 8},
+  passportInput: {flex: 1},
+  revealBtn: {
+    borderRadius: radius.m,
+    borderWidth: 1,
+    borderColor: color.line,
+    backgroundColor: color.ground,
+    paddingHorizontal: 12,
+    minHeight: 44,
+    justifyContent: 'center',
+    alignItems: 'center',
+  },
+  revealBtnText: {fontFamily: font, fontSize: 13, fontWeight: '700', color: color.ink},
   input: {
     fontFamily: font,
     fontSize: 15,

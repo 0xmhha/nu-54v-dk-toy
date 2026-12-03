@@ -160,7 +160,19 @@ int device_spending_erase(void)
 	(++confirms, (e)->proven = false, (v)->enabled = (v)->enabled && !vault_stops, confirm_fails || !(ok) ? -1 : 0)
 #define nu54_owner_status(v, c, e, out) ((void)(c), memset(out, 0, NU54_OWNER_STATUS_SIZE) == NULL)
 /* A function, not an expression: the board code calls it as a statement and ignores the result. */
-static int link_send_stub(const void *reply) { (void)reply; return send_fails ? -1 : 0; }
+static uint8_t last_reply[128];
+static size_t last_reply_length;
+static unsigned link_sends;
+static int link_send_stub(const void *raw)
+{
+	const nu54_v2_request *reply = raw;
+	++link_sends;
+	if (reply && reply->payload && reply->payload_length <= sizeof(last_reply)) {
+		memcpy(last_reply, reply->payload, reply->payload_length);
+		last_reply_length = reply->payload_length;
+	}
+	return send_fails ? -1 : 0;
+}
 #define nu54_v2_link_send(l, reply, write, context) link_send_stub(reply)
 #define send_receipt(reply, signature, length) ((void)(reply), (void)(signature), send_fails ? -1 : 0)
 #define payment_generation_current(p) ((p) != NULL)
@@ -246,14 +258,17 @@ static bool owner_pin_live(void *context, bool local_input, uint32_t input_promp
 	(void)input_prompt;
 	return true;
 }
-int32_t device_recovery_pin_wait(void) { return 0; }
+static int32_t pin_wait_report;
+static bool allow_pin_replace;
+static int pin_replace_result = -1;
+int32_t device_recovery_pin_wait(void) { return pin_wait_report; }
 int device_recovery_pin_mark_returned(void) { assert(false); return -1; }
 int device_recovery_pin_replace(device_pin_guard guard, void *context)
 {
 	(void)guard;
 	(void)context;
-	assert(false);
-	return -1;
+	assert(allow_pin_replace);
+	return pin_replace_result;
 }
 
 void device_pilot_button_reset(void);
@@ -757,6 +772,69 @@ static void test_clock_at_the_button(void)
 	reset_link();
 }
 
+/* Fallback 3-byte [0x8a, 0x01, err_code] status path (used by board_host.c without device_recovery_pin_last_error). */
+static void test_pin_change_fallback_status(void)
+{
+	uint8_t body[1] = {NU54_SPEND_PIN_CHANGE_OP};
+	nu54_v2_request request = {.command = NU54_V2_MANAGE, .expires = NOW + 60, .payload = body, .payload_length = 1};
+
+	/* Wrong old PIN -> [0x8a, 0x01, 0x01] + FAILED LED */
+	ask(SET_RETURN);
+	memset(&spend_action, 0, sizeof(spend_action));
+	assert(!nu54_spend_stage(&spend_action, &link, &request, NOW, NOW, 1, PROMPT));
+	right_pin = false;
+	pin_wait_report = 0;
+	link_sends = 0;
+	last_reply_length = 0;
+	approve();
+	failed_then_dark();
+	assert(link_sends == 1 && last_reply_length == 3 &&
+	       last_reply[0] == NU54_SPEND_PIN_CHANGE_OP && last_reply[1] == 0x01u && last_reply[2] == 0x01u);
+
+	/* Cooldown wait -> [0x8a, 0x01, 0x02] */
+	ask(SET_RETURN);
+	memset(&spend_action, 0, sizeof(spend_action));
+	assert(!nu54_spend_stage(&spend_action, &link, &request, NOW, NOW, 1, PROMPT));
+	pin_wait = 60;
+	pin_wait_report = 60;
+	link_sends = 0;
+	last_reply_length = 0;
+	approve();
+	advance(2000);
+	assert(link_sends == 1 && last_reply_length == 3 &&
+	       last_reply[0] == NU54_SPEND_PIN_CHANGE_OP && last_reply[1] == 0x01u && last_reply[2] == 0x02u);
+
+	/* Locked -> [0x8a, 0x01, 0x03] */
+	ask(SET_RETURN);
+	memset(&spend_action, 0, sizeof(spend_action));
+	assert(!nu54_spend_stage(&spend_action, &link, &request, NOW, NOW, 1, PROMPT));
+	pin_wait = 1;
+	pin_wait_report = DEVICE_PIN_LOCKED;
+	link_sends = 0;
+	last_reply_length = 0;
+	approve();
+	advance(2000);
+	assert(link_sends == 1 && last_reply_length == 3 &&
+	       last_reply[0] == NU54_SPEND_PIN_CHANGE_OP && last_reply[1] == 0x01u && last_reply[2] == 0x03u);
+
+	/* Old PIN ok, replace fails -> [0x8a, 0x01, 0x01] + FAILED LED */
+	pin_wait = 0;
+	pin_wait_report = 0;
+	right_pin = true;
+	allow_pin_replace = true;
+	pin_replace_result = -1;
+	ask(SET_RETURN);
+	memset(&spend_action, 0, sizeof(spend_action));
+	assert(!nu54_spend_stage(&spend_action, &link, &request, NOW, NOW, 1, PROMPT));
+	link_sends = 0;
+	last_reply_length = 0;
+	approve();
+	failed_then_dark();
+	assert(link_sends == 1 && last_reply_length == 3 &&
+	       last_reply[0] == NU54_SPEND_PIN_CHANGE_OP && last_reply[1] == 0x01u && last_reply[2] == 0x01u);
+	allow_pin_replace = false;
+}
+
 int main(void)
 {
 	test_answers();
@@ -771,5 +849,6 @@ int main(void)
 	test_operator_reset_at_the_button();
 	test_reset_result_is_shown();
 	test_central_in_an_exchange();
+	test_pin_change_fallback_status();
 	return 0;
 }

@@ -116,7 +116,35 @@ demo.YOUR_DOMAIN.com {
 # }
 #
 # # P03 Cloud MPC Wallet enforces 4 distinct HTTPS origins ({"api","identity","approval","recovery"}):
-# mpc-api.staging.YOUR_DOMAIN.com     { reverse_proxy https://127.0.0.1:8450 { transport http { tls_insecure_skip_verify } } }
-# mpc-id.staging.YOUR_DOMAIN.com      { reverse_proxy https://127.0.0.1:8451 { transport http { tls_insecure_skip_verify } } }
-# mpc-approve.staging.YOUR_DOMAIN.com { reverse_proxy https://127.0.0.1:8452 { transport http { tls_insecure_skip_verify } } }
-# mpc-recover.staging.YOUR_DOMAIN.com { reverse_proxy https://127.0.0.1:8453 { transport http { tls_insecure_skip_verify } } }
+# mpc-api.staging.YOUR_DOMAIN.com {
+# 	reverse_proxy https://127.0.0.1:8450 {
+# 		transport http {
+# 			tls
+# 			tls_trusted_ca_certs /etc/nu54/certs/ca.pem
+# 		}
+# 	}
+# }
+# mpc-id.staging.YOUR_DOMAIN.com {
+# 	reverse_proxy https://127.0.0.1:8451 {
+# 		transport http {
+# 			tls
+# 			tls_trusted_ca_certs /etc/nu54/certs/ca.pem
+# 		}
+# 	}
+# }
+# mpc-approve.staging.YOUR_DOMAIN.com {
+# 	reverse_proxy https://127.0.0.1:8452 {
+# 		transport http {
+# 			tls
+# 			tls_trusted_ca_certs /etc/nu54/certs/ca.pem
+# 		}
+# 	}
+# }
+# mpc-recover.staging.YOUR_DOMAIN.com {
+# 	reverse_proxy https://127.0.0.1:8453 {
+# 		transport http {
+# 			tls
+# 			tls_trusted_ca_certs /etc/nu54/certs/ca.pem
+# 		}
+# 	}
+# }

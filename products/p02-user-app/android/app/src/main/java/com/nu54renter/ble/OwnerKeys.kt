@@ -1,10 +1,12 @@
 package com.nu54renter.ble
 
 import android.content.Context
+import android.os.Build
 import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyInfo
 import android.security.keystore.KeyProperties
 import android.util.AtomicFile
+import com.nu54renter.BuildConfig
 import java.io.File
 import java.io.FileNotFoundException
 import java.security.KeyFactory
@@ -60,8 +62,22 @@ internal class OwnerKeys(context: Context) {
         val entry = store.getEntry(signing, null) as KeyStore.PrivateKeyEntry
         val info = KeyFactory.getInstance(entry.privateKey.algorithm, provider)
             .getKeySpec(entry.privateKey, KeyInfo::class.java)
-        @Suppress("DEPRECATION")
-        require(info.isInsideSecureHardware) { "hardware-backed owner identity unavailable" }
+        val hwBacked = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            info.securityLevel == KeyProperties.SECURITY_LEVEL_TRUSTED_ENVIRONMENT ||
+                info.securityLevel == KeyProperties.SECURITY_LEVEL_STRONGBOX
+        } else {
+            @Suppress("DEPRECATION")
+            info.isInsideSecureHardware
+        }
+        val emulatorAllowed = BuildConfig.DEBUG && BuildConfig.ALLOW_SOFTWARE_OWNER_KEY_FOR_EMULATOR
+        if (!hwBacked && !emulatorAllowed) {
+            try {
+                store.deleteEntry(signing)
+            } catch (_: Exception) {
+                // Best-effort cleanup of unusable software-backed alias.
+            }
+            throw IllegalArgumentException("hardware-backed owner identity unavailable")
+        }
         return entry
     }
 

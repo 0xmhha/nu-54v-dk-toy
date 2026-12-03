@@ -127,8 +127,9 @@ int device_ripemd160(const uint8_t *data, size_t len, uint8_t out[20]);
 
 /* ---- 4. GPIO 4-SW / 4-LED Panel + PIN Engine + 0x8c Telemetry (hal_gpio_panel.c) ---- */
 
-#define HAL_DEBOUNCE_MS   30u
-#define HAL_HOLD_POLL_MS  50u
+#define HAL_DEBOUNCE_MS            30u
+#define HAL_HOLD_POLL_MS           50u
+#define HAL_DEFAULT_RESET_CHORD_MS 3000u
 
 typedef enum {
 	HAL_GESTURE_NONE = 0,
@@ -171,8 +172,14 @@ uint8_t hal_panel_led_pattern(void);
 hal_gesture_t hal_panel_press_button(uint8_t sw1_to_4, uint32_t hold_ms);
 hal_gesture_t hal_panel_set_button_level(uint8_t sw1_to_4, bool pressed, uint32_t hold_ms);
 hal_gesture_t hal_panel_press_chord(uint8_t sw_a, uint8_t sw_b, uint32_t hold_ms);
+void hal_panel_set_reset_chord_ms(uint32_t chord_ms);
+uint32_t hal_panel_get_reset_chord_ms(void);
 void hal_panel_release_all(void);
 const char *hal_gesture_name(hal_gesture_t g);
+
+/* Strict runtime environment override integer parsers (hex 0x... or decimal, bounded). */
+uint32_t hal_env_parse_u32(const char *val, uint32_t fallback, uint32_t min_val, uint32_t max_val);
+uint64_t hal_env_parse_u64(const char *val, uint64_t fallback, uint64_t min_val, uint64_t max_val);
 
 /* PIN entry & attempt logic backed by real nu54_pin_entry.c & nu54_pin_attempt.c + ITS 0x5472/0x5473 */
 int hal_panel_pin_set(const char *pin4);

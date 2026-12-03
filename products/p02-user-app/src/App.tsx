@@ -658,7 +658,7 @@ function Shell() {
     return ()=>listener.remove();
   },[exploreService, marketTravel, shopping, renting, closeTravel,closeMarket]);
   const closeOverlays = () => { setShopping(false); setTravel(false); setMarketLab(false); setMarketTravel(false); setExploring(false); setFinding(undefined); };
-  const settingsScreens = ['settings', 'networks', 'legal', 'board', 'setup', 'return-address', 'reset', 'operator-reset', 'pin', 'hw-mirror', 'charge-swap', 'trip-return', 'settings-access', 'settings-diagnostics', 'settings-device', 'policy-picker', 'lock-picker',
+  const settingsScreens = ['settings', 'networks', 'legal', 'board', 'setup', 'accounts', 'return-address', 'reset', 'operator-reset', 'pin', 'hw-mirror', 'charge-swap', 'trip-return', 'settings-access', 'settings-diagnostics', 'settings-device', 'policy-picker', 'lock-picker',
     'credentials', 'travel-privacy', 'policy', 'policy-applied', 'policy-device'];
   const currentTab = shopping ? 'pay' : finding || travel || marketLab || exploring || ['dapp', 'walletconnect', 'allowance'].includes(walletScreen) ? 'explore'
     : settingsScreens.includes(walletScreen) ? 'settings'

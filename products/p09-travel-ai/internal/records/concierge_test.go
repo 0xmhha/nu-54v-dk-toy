@@ -8,6 +8,7 @@ import (
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
 	"os"
@@ -939,3 +940,153 @@ func TestOperatorReplySyncIdempotency(t *testing.T) {
 		t.Fatalf("expected 0 replies synced after consent withdrawal, got n=%d err=%v", n4, err)
 	}
 }
+
+func TestScrubPIIHardenedPatternsAndNegatives(t *testing.T) {
+	cases := []struct {
+		name     string
+		input    string
+		want     string
+		noLeaks  []string
+		preserve []string
+	}{
+		{
+			name:     "unhyphenated_intl_and_kr_phones",
+			input:    "Call +821012345678 or +14155551234 or 021234567 or 0212345678 or 07012345678 or 01012345678 or (415) 555-1234",
+			want:     "[REDACTED_PHONE]",
+			noLeaks:  []string{"+821012345678", "+14155551234", "021234567", "0212345678", "07012345678", "01012345678", "555-1234"},
+			preserve: nil,
+		},
+		{
+			name:    "nextgen_and_lowercase_passports",
+			input:   "Passports: M123A4567, m12345678, AB123456, K1234567A, s123b4567",
+			want:    "[REDACTED_PASSPORT]",
+			noLeaks: []string{"M123A4567", "m12345678", "AB123456", "K1234567A", "s123b4567"},
+		},
+		{
+			name:    "korean_rrn_variants",
+			input:   "RRNs 900101-1234567 and 9001011234567 and 950505/2234567 and 020304.3123456",
+			want:    "[REDACTED_RRN]",
+			noLeaks: []string{"900101-1234567", "9001011234567", "950505/2234567", "020304.3123456"},
+		},
+		{
+			name:    "bare_64_hex_secret_distinct_from_0x_hex",
+			input:   "secret deadbeef0123456789abcdef0123456789abcdef0123456789abcdef01234567 and hex 0xdeadbeef0123456789abcdef0123456789abcdef0123456789abcdef01234567",
+			want:    "[REDACTED_SECRET]",
+			noLeaks: []string{"deadbeef0123456789abcdef"},
+		},
+		{
+			name:    "space_and_label_separated_coordinates",
+			input:   "Spot A 37.5665 126.9780; Spot B lat: 37.5665 lng: 126.9780; Spot C latitude=35.1796, longitude=129.0756",
+			want:    "[REDACTED_COORDS]",
+			noLeaks: []string{"37.5665", "126.9780", "35.1796", "129.0756"},
+		},
+		{
+			name:     "preserve_non_pii_places_prices_uuids_timestamps_emergency",
+			input:    "Visit Myeongdong & Gyeongbokgung Palace, Seoul Station Exit 4, flight KE123, order ORD-2026-001, uuid 550e8400-e29b-41d4-a716-446655440000, uuid2 12345678-1234-4123-8123-a12345678901, price 15000 or 15,000 KRW or 3.50 USD, ts 1700000000 and 1800009000, call 112/119/1330, my passport stolen.",
+			preserve: []string{"Myeongdong", "Gyeongbokgung Palace", "Seoul Station Exit 4", "KE123", "ORD-2026-001", "550e8400-e29b-41d4-a716-446655440000", "12345678-1234-4123-8123-a12345678901", "15000", "15,000 KRW", "3.50 USD", "1700000000", "1800009000", "112", "119", "1330", "passport stolen"},
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			got := ScrubPII(tc.input)
+			if tc.want != "" && !strings.Contains(got, tc.want) {
+				t.Fatalf("expected %q in ScrubPII output, got %q", tc.want, got)
+			}
+			for _, bad := range tc.noLeaks {
+				if strings.Contains(got, bad) {
+					t.Fatalf("PII %q leaked in %q", bad, got)
+				}
+			}
+			for _, keep := range tc.preserve {
+				if !strings.Contains(got, keep) {
+					t.Fatalf("non-PII %q was corrupted/redacted in %q", keep, got)
+				}
+			}
+		})
+	}
+}
+
+func TestConciergeScrubsPIIBeforeOutboundLLMAndSanitizesDispatchError(t *testing.T) {
+	now := time.Now().UTC().Truncate(time.Second)
+	svc, mux, ids := newTestServiceHarness(t, now)
+	store := newMemConciergeStore(func() time.Time { return now })
+	store.SetConsent(ids[0].subject, 1)
+	svc.SetConciergeStore(store)
+
+	var lastOpenAIBody string
+	openAIClient, err := NewOpenAIClient(OpenAIConfig{
+		APIKey:  "test-key",
+		Model:   "gpt-4o-mini",
+		BaseURL: "https://api.openai.com/v1",
+		Client: &http.Client{
+			Transport: handlerRoundTripper{handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				raw, _ := io.ReadAll(r.Body)
+				lastOpenAIBody = string(raw)
+				reply(w, http.StatusOK, map[string]any{
+					"choices": []map[string]any{
+						{"message": map[string]string{"content": `{"reply":"Checked your order safely.","actions":[],"shouldEscalate":false}`}},
+					},
+				})
+			})},
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	svc.EnableOpenAI(openAIClient)
+
+	// Simulate P05 transport failing with internal URL/IP/port in error.
+	if err := svc.EnableSupportEscalation("https://p05-ops.internal:8443/v2/internal/support/escalate", []byte("super-secret-32-byte-p09-p05-key"), &http.Client{
+		Transport: roundTripErr{err: errors.New(`Post "https://p05-ops.internal:8443/v2/internal/support/escalate": dial tcp 10.42.0.9:8443: connect: connection refused`)},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	defer svc.Close()
+
+	sessionID := "55555555-5555-4555-8555-555555555555"
+	if rec := doAuthRequest(t, mux, &ids[0], http.MethodPost, "/v1/private/concierge/sessions", map[string]any{
+		"id": sessionID, "consentRevision": 1, "title": "Payment help", "category": "payment",
+	}); rec.Code != 200 {
+		t.Fatalf("create session failed: %d", rec.Code)
+	}
+
+	piiBody := "My phone +821012345678, RRN 900101-1234567, passport M123A4567, at lat: 37.5665 lng: 126.9780, digest deadbeef0123456789abcdef0123456789abcdef0123456789abcdef01234567"
+	msgRec := doAuthRequest(t, mux, &ids[0], http.MethodPost, "/v1/private/concierge/messages", map[string]any{
+		"sessionId": sessionID, "consentRevision": 1, "body": piiBody,
+	})
+	if msgRec.Code != 200 {
+		t.Fatalf("send message failed: %d %s", msgRec.Code, msgRec.Body.String())
+	}
+	for _, secret := range []string{"+821012345678", "900101-1234567", "M123A4567", "37.5665", "126.9780", "deadbeef0123456789abcdef"} {
+		if strings.Contains(lastOpenAIBody, secret) {
+			t.Fatalf("PII %q leaked into outbound OpenAI request: %s", secret, lastOpenAIBody)
+		}
+	}
+
+	escRec := doAuthRequest(t, mux, &ids[0], http.MethodPost, "/v1/private/concierge/escalate", map[string]any{
+		"sessionId": sessionID, "consentRevision": 1, "reason": "Dial check",
+	})
+	if escRec.Code != 200 {
+		t.Fatalf("escalate failed: %d %s", escRec.Code, escRec.Body.String())
+	}
+	var escOut struct {
+		DispatchState string `json:"dispatchState"`
+		DispatchError string `json:"dispatchError"`
+	}
+	if err := json.Unmarshal(escRec.Body.Bytes(), &escOut); err != nil {
+		t.Fatal(err)
+	}
+	if escOut.DispatchState != "failed" || escOut.DispatchError != "concierge dispatch unavailable" {
+		t.Fatalf("expected sanitized dispatchError, got %+v", escOut)
+	}
+	for _, leak := range []string{"p05-ops.internal", "8443", "10.42.0.9", "/v2/internal/support"} {
+		if strings.Contains(escRec.Body.String(), leak) {
+			t.Fatalf("internal P05 endpoint %q leaked in client response: %s", leak, escRec.Body.String())
+		}
+	}
+}
+
+type roundTripErr struct{ err error }
+
+func (r roundTripErr) RoundTrip(*http.Request) (*http.Response, error) { return nil, r.err }

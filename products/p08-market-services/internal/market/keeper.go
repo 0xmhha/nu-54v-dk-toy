@@ -7,23 +7,58 @@ import (
 	"errors"
 	"fmt"
 	"math/big"
+	"os"
+	"strconv"
+	"strings"
 
 	"github.com/0xmhha/nu-54v-dk-toy/packages/protocol/go/headerhash"
 	"github.com/0xmhha/nu-54v-dk-toy/products/p07-indexer/pkg/finality"
 	"github.com/ethereum/go-ethereum"
 	"github.com/ethereum/go-ethereum/common"
 	"github.com/ethereum/go-ethereum/core/types"
-	"github.com/ethereum/go-ethereum/crypto"
 	"github.com/ethereum/go-ethereum/rpc"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 )
 
+const (
+	// DefaultKeeperMaxGasPriceGwei matches authorizeRelay's 100 gwei gas ceiling.
+	DefaultKeeperMaxGasPriceGwei uint64 = 100
+	keeperScanPageSize           uint64 = 32
+	keeperMaxScanPerTick         uint64 = 4096
+)
+
+// ErrGasPriceTooHigh indicates suggested or transaction gas price exceeds Keeper.MaxGasPrice.
+var ErrGasPriceTooHigh = errors.New("keeper gas price exceeds maximum ceiling")
+
+var gweiWei = big.NewInt(1_000_000_000)
+
+// ParseMaxGasPriceGwei parses a positive integer gwei ceiling (defaulting to 100 gwei when empty).
+func ParseMaxGasPriceGwei(raw string) (*big.Int, error) {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return new(big.Int).Mul(new(big.Int).SetUint64(DefaultKeeperMaxGasPriceGwei), gweiWei), nil
+	}
+	gwei, err := strconv.ParseUint(trimmed, 10, 64)
+	if err != nil || gwei == 0 {
+		return nil, errors.New("P08_KEEPER_MAX_GAS_PRICE_GWEI must be a positive integer")
+	}
+	return new(big.Int).Mul(new(big.Int).SetUint64(gwei), gweiWei), nil
+}
+
+// KeeperMaxGasPriceFromEnv reads P08_KEEPER_MAX_GAS_PRICE_GWEI with a 100 gwei default.
+func KeeperMaxGasPriceFromEnv() (*big.Int, error) {
+	return ParseMaxGasPriceGwei(os.Getenv("P08_KEEPER_MAX_GAS_PRICE_GWEI"))
+}
+
 type Keeper struct {
-	Chain *Chain
-	DB    *pgxpool.Pool
-	Key   *ecdsa.PrivateKey
-	next  uint64
+	Chain       *Chain
+	DB          *pgxpool.Pool
+	Key         *ecdsa.PrivateKey
+	Signer      DigestSigner
+	MaxGasPrice *big.Int
+	store       keeperStore
+	next        uint64
 }
 
 type job struct {
@@ -43,9 +78,132 @@ type attempt struct {
 	BlockHash []byte
 }
 
+type keeperStore interface {
+	ensureVenue(ctx context.Context, profile Profile) error
+	lookupUnresolved(ctx context.Context) (attempt, bool, error)
+	listUnresolvedPositions(ctx context.Context) (map[string]struct{}, error)
+	listRecentWithHeight(ctx context.Context, limit int) ([]attempt, error)
+	insertPrepared(ctx context.Context, item attempt) (bool, error)
+	updateState(ctx context.Context, item attempt, state string, height *int64, blockHash []byte) error
+}
+
+type pgKeeperStore struct {
+	conn  *pgxpool.Conn
+	venue []any
+}
+
+func (s pgKeeperStore) ensureVenue(ctx context.Context, profile Profile) error {
+	_, err := s.conn.Exec(ctx, `INSERT INTO market.venue (genesis,contract_address,deployment_hash,code_hash,chain_id,profile)
+		VALUES ($1,$2,$3,$4,$5,$6) ON CONFLICT DO NOTHING`,
+		append(append([]any(nil), s.venue...), profile.Venue.CodeHash.Bytes(), ChainID, profile.Environment)...)
+	return err
+}
+
+func (s pgKeeperStore) lookupUnresolved(ctx context.Context) (attempt, bool, error) {
+	item := attempt{}
+	err := s.conn.QueryRow(ctx, "SELECT "+attemptFields+" FROM market.keeper_attempt WHERE "+venueFilter+
+		" AND state IN ('prepared','submitted','unknown','reorged') LIMIT 1", s.venue...).
+		Scan(&item.Position, &item.Kind, &item.Period, &item.Revision, &item.PriceVersion, &item.Hash, &item.Raw, &item.State, &item.Height, &item.BlockHash)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return attempt{}, false, nil
+	}
+	return item, err == nil, err
+}
+
+func (s pgKeeperStore) listUnresolvedPositions(ctx context.Context) (map[string]struct{}, error) {
+	rows, err := s.conn.Query(ctx, "SELECT DISTINCT position::text FROM market.keeper_attempt WHERE "+venueFilter+
+		" AND state IN ('prepared','submitted','unknown','reorged')", s.venue...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	blocked := make(map[string]struct{})
+	for rows.Next() {
+		var pos string
+		if err := rows.Scan(&pos); err != nil {
+			return nil, err
+		}
+		blocked[pos] = struct{}{}
+	}
+	return blocked, rows.Err()
+}
+
+func (s pgKeeperStore) listRecentWithHeight(ctx context.Context, limit int) ([]attempt, error) {
+	args := append(append([]any(nil), s.venue...), limit)
+	rows, err := s.conn.Query(ctx, "SELECT "+attemptFields+" FROM market.keeper_attempt WHERE "+venueFilter+
+		" AND block_height IS NOT NULL ORDER BY block_height DESC LIMIT $4", args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []attempt
+	for rows.Next() {
+		var item attempt
+		if err := rows.Scan(&item.Position, &item.Kind, &item.Period, &item.Revision, &item.PriceVersion,
+			&item.Hash, &item.Raw, &item.State, &item.Height, &item.BlockHash); err != nil {
+			return nil, err
+		}
+		items = append(items, item)
+	}
+	return items, rows.Err()
+}
+
+func (s pgKeeperStore) insertPrepared(ctx context.Context, item attempt) (bool, error) {
+	key := append(append([]any(nil), s.venue...), item.Position, item.Kind, item.Period)
+	tx, err := s.conn.Begin(ctx)
+	if err != nil {
+		return false, err
+	}
+	defer tx.Rollback(ctx)
+	if _, err = tx.Exec(ctx, `INSERT INTO market.keeper_job (genesis,contract_address,deployment_hash,position,kind,period)
+		VALUES ($1,$2,$3,$4::text::numeric,$5,$6::text::numeric) ON CONFLICT DO NOTHING`, key...); err != nil {
+		return false, err
+	}
+	command, err := tx.Exec(ctx, `INSERT INTO market.keeper_attempt (genesis,contract_address,deployment_hash,position,kind,period,revision,price_version,tx_hash,raw_tx)
+		VALUES ($1,$2,$3,$4::text::numeric,$5,$6::text::numeric,$7::text::numeric,$8::text::numeric,$9,$10)
+		ON CONFLICT (genesis,contract_address,deployment_hash,position,kind,period,revision,price_version) DO NOTHING`,
+		append(key, item.Revision, item.PriceVersion, item.Hash, item.Raw)...)
+	if err != nil || command.RowsAffected() == 0 {
+		return false, err
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return false, err
+	}
+	return true, nil
+}
+
+func (s pgKeeperStore) updateState(ctx context.Context, item attempt, state string, height *int64, blockHash []byte) error {
+	var h any
+	if height != nil {
+		h = *height
+	}
+	var bh any
+	if len(blockHash) > 0 {
+		bh = blockHash
+	}
+	args := append(append([]any(nil), s.venue...), state, h, bh, item.Hash)
+	_, err := s.conn.Exec(ctx, `UPDATE market.keeper_attempt SET state=$4,block_height=$5,block_hash=$6,reviewed_at=now()
+		WHERE `+venueFilter+" AND tx_hash=$7", args...)
+	return err
+}
+
 func (k *Keeper) venueKey() []any {
 	p := k.Chain.Profile
 	return []any{p.Genesis.Bytes(), p.Venue.Address.Bytes(), p.BlockHash.Bytes()}
+}
+
+func (k *Keeper) effectiveSigner() DigestSigner {
+	if k.Signer != nil {
+		return k.Signer
+	}
+	return newBorrowECDSASigner(k.Key)
+}
+
+func (k *Keeper) maxGasPrice() *big.Int {
+	if k.MaxGasPrice != nil && k.MaxGasPrice.Sign() > 0 {
+		return new(big.Int).Set(k.MaxGasPrice)
+	}
+	return new(big.Int).Mul(new(big.Int).SetUint64(DefaultKeeperMaxGasPriceGwei), gweiWei)
 }
 
 const venueFilter = "genesis=$1 AND contract_address=$2 AND deployment_hash=$3"
@@ -53,14 +211,21 @@ const attemptFields = "position::text, kind, period::text, revision::text, price
 
 // Tick processes one durable chain action. afterCommit is used by the process-loss integration test.
 func (k *Keeper) Tick(ctx context.Context, afterCommit func() error) error {
+	signer := k.effectiveSigner()
+	if signer == nil {
+		return errors.New("valid keeper signer required")
+	}
 	head, err := k.Chain.Head(ctx)
 	if err != nil {
 		return err
 	}
-	from := crypto.PubkeyToAddress(k.Key.PublicKey)
+	from := signer.Address()
 	roles, err := k.Chain.Venue(ctx, headerhash.Hash(head), "keeper")
 	if err != nil || roles[0].(common.Address) != from {
 		return errors.New("signing key does not match isolated keeper role")
+	}
+	if k.store != nil {
+		return k.step(ctx, k.store, signer, head, afterCommit)
 	}
 	conn, err := k.DB.Acquire(ctx)
 	if err != nil {
@@ -78,37 +243,48 @@ func (k *Keeper) Tick(ctx context.Context, afterCommit func() error) error {
 			conn.Hijack().Close(context.Background())
 		}
 	}()
-	if _, err := conn.Exec(ctx, `INSERT INTO market.venue (genesis,contract_address,deployment_hash,code_hash,chain_id,profile)
-		VALUES ($1,$2,$3,$4,$5,$6) ON CONFLICT DO NOTHING`,
-		append(k.venueKey(), k.Chain.Profile.Venue.CodeHash.Bytes(), ChainID, k.Chain.Profile.Environment)...); err != nil {
+	store := pgKeeperStore{conn: conn, venue: k.venueKey()}
+	return k.step(ctx, store, signer, head, afterCommit)
+}
+
+func (k *Keeper) step(ctx context.Context, store keeperStore, signer DigestSigner, head *types.Header, afterCommit func() error) error {
+	if err := store.ensureVenue(ctx, k.Chain.Profile); err != nil {
 		return err
 	}
-	pending, found, err := k.lookup(ctx, conn, " AND state IN ('prepared','submitted','unknown','reorged') LIMIT 1")
+	from := signer.Address()
+	pending, found, err := store.lookupUnresolved(ctx)
 	if err != nil {
 		return err
 	}
 	if found {
-		return k.reconcile(ctx, conn, pending, from, k.Chain.headClock(head.Time) == "current")
+		return k.reconcile(ctx, store, pending, from, k.Chain.headClock(head.Time) == "current")
 	}
-	last, found, err := k.lookup(ctx, conn, " AND block_height IS NOT NULL ORDER BY block_height DESC LIMIT 1")
+
+	// Recheck historical rows per position without letting confirmed-but-unfinalized
+	// attempts or transient lookup issues stall independent positions.
+	recent, err := store.listRecentWithHeight(ctx, 16)
 	if err != nil {
 		return err
 	}
-	if found {
-		if canonical, ok := k.isCanonical(ctx, last); !ok {
-			return errors.New("could not recheck keeper finality")
-		} else if !canonical {
-			return k.update(ctx, conn, last, "reorged", nil, nil)
+	for _, last := range recent {
+		canonical, known := k.isCanonical(ctx, last)
+		if !canonical && known {
+			return store.updateState(ctx, last, "reorged", nil, nil)
 		}
 	}
+
 	if k.Chain.headClock(head.Time) != "current" {
 		return nil
 	}
-	next, err := k.candidate(ctx, head)
+	blocked, err := store.listUnresolvedPositions(ctx)
+	if err != nil {
+		return err
+	}
+	next, err := k.candidateWithBlocked(ctx, head, blocked)
 	if err != nil || next == (job{}) {
 		return err
 	}
-	prepared, err := k.prepare(ctx, conn, from, next)
+	prepared, err := k.prepare(ctx, store, signer, head, next)
 	if err != nil || prepared.State == "" {
 		return err
 	}
@@ -117,20 +293,13 @@ func (k *Keeper) Tick(ctx context.Context, afterCommit func() error) error {
 			return err
 		}
 	}
-	return k.reconcile(ctx, conn, prepared, from, true)
-}
-
-func (k *Keeper) lookup(ctx context.Context, conn *pgxpool.Conn, clause string) (attempt, bool, error) {
-	item := attempt{}
-	err := conn.QueryRow(ctx, "SELECT "+attemptFields+" FROM market.keeper_attempt WHERE "+venueFilter+clause, k.venueKey()...).
-		Scan(&item.Position, &item.Kind, &item.Period, &item.Revision, &item.PriceVersion, &item.Hash, &item.Raw, &item.State, &item.Height, &item.BlockHash)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return attempt{}, false, nil
-	}
-	return item, err == nil, err
+	return k.reconcile(ctx, store, prepared, from, true)
 }
 
 func (k *Keeper) isCanonical(ctx context.Context, last attempt) (canonical, known bool) {
+	if last.Height == nil {
+		return false, false
+	}
 	header, err := k.Chain.RPC.HeaderByNumber(ctx, big.NewInt(*last.Height))
 	if errors.Is(err, ethereum.NotFound) {
 		return false, true
@@ -146,6 +315,10 @@ func (k *Keeper) isCanonical(ctx context.Context, last attempt) (canonical, know
 }
 
 func (k *Keeper) candidate(ctx context.Context, head *types.Header) (job, error) {
+	return k.candidateWithBlocked(ctx, head, nil)
+}
+
+func (k *Keeper) candidateWithBlocked(ctx context.Context, head *types.Header, blocked map[string]struct{}) (job, error) {
 	at := headerhash.Hash(head)
 	paused, err := k.Chain.Venue(ctx, at, "paused")
 	if err != nil || paused[0].(bool) {
@@ -164,33 +337,48 @@ func (k *Keeper) candidate(ctx context.Context, head *types.Header) (job, error)
 		return job{}, errors.New("position id exceeds keeper scan range")
 	}
 	count := end.Uint64()
-	// Rotate across positions to bound work per polling tick.
-	for visits := uint64(0); visits < min(count-1, 32); visits++ {
-		if k.next == 0 || k.next >= count {
-			k.next = 1
-		}
-		id := new(big.Int).SetUint64(k.next)
-		k.next++
-		pos, err := k.Chain.Position(ctx, at, id)
-		if err != nil {
-			return job{}, err
-		}
-		if pos.Closed || pos.Owner == (common.Address{}) {
-			continue
-		}
-		item := job{Position: id.String(), Revision: pos.Revision, PriceVersion: valid[0].(*big.Int).String()}
-		equity, err := k.Chain.Venue(ctx, at, "equity", id)
-		if err != nil {
-			return job{}, err
-		}
-		if equity[0].(*big.Int).Cmp(equity[1].(*big.Int)) <= 0 {
-			item.Kind, item.Period = "liquidation", "0"
-			return item, nil
-		}
-		period := new(big.Int).SetUint64(head.Time / FundingInterval).String()
-		if pos.NextPeriod == period && head.Time%FundingInterval < 120 {
-			item.Kind, item.Period = "funding", period
-			return item, nil
+	if count <= 1 {
+		return job{}, nil
+	}
+	total := count - 1
+	scanLimit := min(total, keeperMaxScanPerTick)
+	// Paginate in bounded batches across all positions (1..count-1) via k.next cursor.
+	for scanned := uint64(0); scanned < scanLimit; {
+		page := min(keeperScanPageSize, scanLimit-scanned)
+		for p := uint64(0); p < page; p++ {
+			if err := ctx.Err(); err != nil {
+				return job{}, err
+			}
+			if k.next == 0 || k.next >= count {
+				k.next = 1
+			}
+			id := new(big.Int).SetUint64(k.next)
+			k.next++
+			scanned++
+			if _, isBlocked := blocked[id.String()]; isBlocked {
+				continue
+			}
+			pos, err := k.Chain.Position(ctx, at, id)
+			if err != nil {
+				return job{}, err
+			}
+			if pos.Closed || pos.Owner == (common.Address{}) {
+				continue
+			}
+			item := job{Position: id.String(), Revision: pos.Revision, PriceVersion: valid[0].(*big.Int).String()}
+			equity, err := k.Chain.Venue(ctx, at, "equity", id)
+			if err != nil {
+				return job{}, err
+			}
+			if equity[0].(*big.Int).Cmp(equity[1].(*big.Int)) <= 0 {
+				item.Kind, item.Period = "liquidation", "0"
+				return item, nil
+			}
+			period := new(big.Int).SetUint64(head.Time / FundingInterval).String()
+			if pos.NextPeriod == period && head.Time%FundingInterval < 120 {
+				item.Kind, item.Period = "funding", period
+				return item, nil
+			}
 		}
 	}
 	return job{}, nil
@@ -222,8 +410,8 @@ func jobCalldata(item job) ([]byte, error) {
 	return venueABI.Pack("fund", position, revision, period, version)
 }
 
-func (k *Keeper) prepare(ctx context.Context, conn *pgxpool.Conn, from common.Address, item job) (attempt, error) {
-	key := append(k.venueKey(), item.Position, item.Kind, item.Period)
+func (k *Keeper) prepare(ctx context.Context, store keeperStore, signer DigestSigner, head *types.Header, item job) (attempt, error) {
+	from := signer.Address()
 	input, err := jobCalldata(item)
 	if err != nil {
 		return attempt{}, err
@@ -237,12 +425,24 @@ func (k *Keeper) prepare(ctx context.Context, conn *pgxpool.Conn, from common.Ad
 	if err != nil {
 		return attempt{}, err
 	}
+	capPrice := k.maxGasPrice()
+	if price.Sign() <= 0 || price.Cmp(capPrice) > 0 {
+		return attempt{}, fmt.Errorf("%w: suggested %s exceeds max %s", ErrGasPriceTooHigh, price, capPrice)
+	}
+	if head != nil && head.BaseFee != nil && head.BaseFee.Cmp(capPrice) > 0 {
+		return attempt{}, fmt.Errorf("%w: baseFee %s exceeds max %s", ErrGasPriceTooHigh, head.BaseFee, capPrice)
+	}
 	nonce, err := k.Chain.RPC.PendingNonceAt(ctx, from)
 	if err != nil {
 		return attempt{}, err
 	}
+	chainSigner := types.LatestSignerForChainID(big.NewInt(ChainID))
 	transaction := types.NewTx(&types.LegacyTx{Nonce: nonce, GasPrice: price, Gas: gas + gas/5, To: &to, Data: input})
-	signed, err := types.SignTx(transaction, types.LatestSignerForChainID(big.NewInt(ChainID)), k.Key)
+	sig, err := signer.SignHash(chainSigner.Hash(transaction).Bytes())
+	if err != nil {
+		return attempt{}, err
+	}
+	signed, err := transaction.WithSignature(chainSigner, sig)
 	if err != nil {
 		return attempt{}, err
 	}
@@ -251,29 +451,15 @@ func (k *Keeper) prepare(ctx context.Context, conn *pgxpool.Conn, from common.Ad
 		return attempt{}, err
 	}
 	hash := signed.Hash().Bytes()
-	tx, err := conn.Begin(ctx)
-	if err != nil {
+	prepared := attempt{job: item, Hash: hash, Raw: raw, State: "prepared"}
+	inserted, err := store.insertPrepared(ctx, prepared)
+	if err != nil || !inserted {
 		return attempt{}, err
 	}
-	defer tx.Rollback(ctx)
-	if _, err = tx.Exec(ctx, `INSERT INTO market.keeper_job (genesis,contract_address,deployment_hash,position,kind,period)
-		VALUES ($1,$2,$3,$4::text::numeric,$5,$6::text::numeric) ON CONFLICT DO NOTHING`, key...); err != nil {
-		return attempt{}, err
-	}
-	command, err := tx.Exec(ctx, `INSERT INTO market.keeper_attempt (genesis,contract_address,deployment_hash,position,kind,period,revision,price_version,tx_hash,raw_tx)
-		VALUES ($1,$2,$3,$4::text::numeric,$5,$6::text::numeric,$7::text::numeric,$8::text::numeric,$9,$10)
-		ON CONFLICT (genesis,contract_address,deployment_hash,position,kind,period,revision,price_version) DO NOTHING`,
-		append(key, item.Revision, item.PriceVersion, hash, raw)...)
-	if err != nil || command.RowsAffected() == 0 {
-		return attempt{}, err
-	}
-	if err := tx.Commit(ctx); err != nil {
-		return attempt{}, err
-	}
-	return attempt{job: item, Hash: hash, Raw: raw, State: "prepared"}, nil
+	return prepared, nil
 }
 
-func (k *Keeper) reconcile(ctx context.Context, conn *pgxpool.Conn, item attempt, from common.Address, canDispatch bool) error {
+func (k *Keeper) reconcile(ctx context.Context, store keeperStore, item attempt, from common.Address, canDispatch bool) error {
 	hash := common.BytesToHash(item.Hash)
 	var transaction types.Transaction
 	if err := transaction.UnmarshalBinary(item.Raw); err != nil {
@@ -295,11 +481,15 @@ func (k *Keeper) reconcile(ctx context.Context, conn *pgxpool.Conn, item attempt
 		if !canDispatch {
 			return nil
 		}
+		capPrice := k.maxGasPrice()
+		if transaction.GasPrice().Cmp(capPrice) > 0 {
+			return fmt.Errorf("%w: transaction gas price %s exceeds max %s", ErrGasPriceTooHigh, transaction.GasPrice(), capPrice)
+		}
 		sendErr := k.Chain.RPC.SendTransaction(ctx, &transaction)
 		if sendErr != nil {
-			return k.update(ctx, conn, item, "unknown", nil, nil)
+			return store.updateState(ctx, item, "unknown", nil, nil)
 		}
-		return k.update(ctx, conn, item, "submitted", nil, nil)
+		return store.updateState(ctx, item, "submitted", nil, nil)
 	case err != nil:
 		return err
 	}
@@ -314,7 +504,8 @@ func (k *Keeper) reconcile(ctx context.Context, conn *pgxpool.Conn, item attempt
 		}
 		state = "confirmed"
 	}
-	return k.update(ctx, conn, item, state, receipt.BlockNumber.Int64(), receipt.BlockHash.Bytes())
+	height := receipt.BlockNumber.Int64()
+	return store.updateState(ctx, item, state, &height, receipt.BlockHash.Bytes())
 }
 
 func (k *Keeper) checkEffect(ctx context.Context, proof finality.Evidence, item attempt) error {
@@ -360,10 +551,4 @@ func (k *Keeper) checkEffect(ctx context.Context, proof finality.Evidence, item 
 		return fmt.Errorf("expected one finalized keeper effect, got %d", count)
 	}
 	return nil
-}
-
-func (k *Keeper) update(ctx context.Context, conn *pgxpool.Conn, item attempt, state string, height, blockHash any) error {
-	_, err := conn.Exec(ctx, `UPDATE market.keeper_attempt SET state=$4,block_height=$5,block_hash=$6,reviewed_at=now()
-		WHERE `+venueFilter+" AND tx_hash=$7", append(k.venueKey(), state, height, blockHash, item.Hash)...)
-	return err
 }

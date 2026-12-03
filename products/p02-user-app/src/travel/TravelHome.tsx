@@ -1,6 +1,6 @@
 import {inputPlaceholder} from '../ui/theme.ts';
 import {sha256} from '@noble/hashes/sha256';
-import {useCallback, useEffect, useMemo, useRef, useState} from 'react';
+import {useCallback, useEffect, useMemo, useRef, useState, type ComponentRef} from 'react';
 import {AppState, Keyboard, Pressable, ScrollView, StyleSheet, Text, TextInput, View} from 'react-native';
 import {commerceProfile, commerceRequestId, fromBase64, formatPickupTime, paymentProfile, readPickupCustomer, toBase64, utf8Encode, type CommercePaymentProfile, type PickupCustomerOrder} from '@nu54/protocol';
 
@@ -261,6 +261,11 @@ export function TravelHome({
   const [checkout, setCheckout] = useState<{branch: string; sale?: string; bookingPayment?: TravelBookingPayment;
     pickup?: true | {window: string; startsAt: string; label: string}}>();
   const [message, setMessage] = useState('');
+  const scrollRef = useRef<ComponentRef<typeof ScrollView>>(null);
+  const sectionY = useRef<{catalog: number; place: number}>({catalog: 0, place: 0});
+  const pendingScrollTarget = useRef<'catalog' | 'place' | undefined>(undefined);
+  const mountedRef = useRef(true);
+  const pendingScrollFrame = useRef<number | undefined>(undefined);
   const [commerceBusy, setBusy] = useState(false);
   const [searching, setSearching] = useState(false);
   const busy = commerceBusy || searching;
@@ -660,6 +665,42 @@ export function TravelHome({
     };
   }, [pickupHistory]);
 
+  const scrollToSection = useCallback((section: 'top' | 'catalog' | 'place') => {
+    const runScroll = (): void => {
+      if (!mountedRef.current) return;
+      const targetY = section === 'top' ? 0 : sectionY.current[section];
+      scrollRef.current?.scrollTo({y: Math.max(0, targetY), animated: true});
+    };
+    if (typeof requestAnimationFrame === 'function') {
+      if (pendingScrollFrame.current !== undefined && typeof cancelAnimationFrame === 'function') {
+        cancelAnimationFrame(pendingScrollFrame.current);
+      }
+      pendingScrollFrame.current = requestAnimationFrame(() => {
+        pendingScrollFrame.current = undefined;
+        runScroll();
+      });
+    } else {
+      runScroll();
+    }
+  }, []);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      if (pendingScrollFrame.current !== undefined && typeof cancelAnimationFrame === 'function') {
+        cancelAnimationFrame(pendingScrollFrame.current);
+        pendingScrollFrame.current = undefined;
+      }
+    };
+  }, []);
+
+  useEffect(() => {
+    if (message) {
+      scrollToSection('top');
+    }
+  }, [message, scrollToSection]);
+
   useEffect(() => () => {
     searchRequest.current?.abort();
     mapRequest.current?.abort();
@@ -705,6 +746,8 @@ export function TravelHome({
       setLegs({});
       setCatalog(found);
       setRetryRegion(undefined);
+      pendingScrollTarget.current = 'catalog';
+      scrollToSection('catalog');
     } catch {
       if (!request.signal.aborted) setMessage(catalog
         ? '공개 정보를 갱신하지 못했습니다. 마지막으로 확인한 결과를 표시합니다.'
@@ -727,6 +770,8 @@ export function TravelHome({
     setBookings(undefined);
     setLegs({});
     setMessage('');
+    pendingScrollTarget.current = 'place';
+    scrollToSection('place');
   }
 
   async function openMap(originOverride?: string) {
@@ -1029,7 +1074,7 @@ export function TravelHome({
   if (paymentReview) return <ScrollView keyboardShouldPersistTaps="handled">
     <Action label="원예약으로" onPress={() => setPaymentReview(undefined)} disabled={busy} />
     <BookingPaymentTerms payment={paymentReview} policy={policy} />
-    {!!message && <Text accessibilityRole="alert">{message}</Text>}
+    {!!message && <Text accessibilityRole="alert" accessibilityLiveRegion="assertive">{message}</Text>}
     <Action label="이 조건으로 지급 주문 열기" disabled={busy}
       onPress={() => {run(() => startLeg(paymentReview), '응답을 확인하지 못했습니다. 같은 예약의 지급 주문을 다시 여세요.');}} />
   </ScrollView>;
@@ -1104,12 +1149,18 @@ export function TravelHome({
     <Action label={backLabel ?? "내 결제로"} onPress={back} />
     <Text style={styles.title}>내 여행 예약</Text>
     {bookingLoading && <Text>예약 상태 확인 중</Text>}
-    {!!message && <Text accessibilityRole="alert">{message}</Text>}
+    {!!message && <Text accessibilityRole="alert" accessibilityLiveRegion="assertive">{message}</Text>}
     <Action label="예약 다시 조회" onPress={loadPaymentBookings} disabled={bookingLoading || commerceBusy} />
     {bookingDetails}
   </ScrollView>;
 
-  return <ScrollView keyboardShouldPersistTaps="handled">
+  return <View style={styles.container}>
+    {!!message && (
+      <View style={styles.alertBanner} testID="travel-error-banner">
+        <Text accessibilityRole="alert" accessibilityLiveRegion="assertive" style={styles.alertText}>{message}</Text>
+      </View>
+    )}
+    <ScrollView ref={scrollRef} keyboardShouldPersistTaps="handled" style={styles.scroll}>
     <Action label={backLabel ?? "지갑으로 돌아가기"} disabled={commerceBusy} onPress={back} />
     <Text style={styles.title}>여행지 찾기</Text>
     <Action label="내 여행" disabled={busy} onPress={() => {setMyTripBookingError(false); setMyTrip(true);}} />
@@ -1130,7 +1181,16 @@ export function TravelHome({
       </>}
     {retryRegion && !busy && <Action label={`${retryRegion.name} 검색 다시 시도`} disabled={!!pending}
       onPress={() => {search(retryRegion, true);}} />}
-    {catalog && <>
+    {catalog && <View
+      testID="travel-catalog-section"
+      onLayout={event => {
+        sectionY.current.catalog = event.nativeEvent.layout.y;
+        if (pendingScrollTarget.current === 'catalog') {
+          pendingScrollTarget.current = undefined;
+          scrollToSection('catalog');
+        }
+      }}
+    >
       {catalog.environment === 'synthetic' && <Text>시험용 장소 데이터</Text>}
       <Text style={styles.heading}>{region?.name}</Text>
       <TextInput placeholderTextColor={inputPlaceholder} accessibilityLabel="장소 이름" placeholder="장소 이름 또는 공개 주소" value={placeText}
@@ -1220,8 +1280,18 @@ export function TravelHome({
         <Action label="다음 결과" disabled={visiblePage + 1 === pageCount} onPress={() => setPage(visiblePage + 1)} />
       </View>}
       {!matchingPlaces.length && <Text>조건에 맞는 공개 장소가 없습니다.</Text>}
-    </>}
-    {place && <View style={styles.item}>
+    </View>}
+    {place && <View
+      style={styles.item}
+      testID="travel-place-section"
+      onLayout={event => {
+        sectionY.current.place = event.nativeEvent.layout.y;
+        if (pendingScrollTarget.current === 'place') {
+          pendingScrollTarget.current = undefined;
+          scrollToSection('place');
+        }
+      }}
+    >
       <Text style={styles.heading}>{place.name}</Text>
       <Text>{place.address}</Text>
       <Text>{place.source} · {place.updatedAt}</Text>
@@ -1332,11 +1402,15 @@ export function TravelHome({
         {bookingDetails}
       </>}
     </View>}
-    {!!message && <Text accessibilityRole="alert">{message}</Text>}
-  </ScrollView>;
+    </ScrollView>
+  </View>;
 }
 
 const styles = StyleSheet.create({
+  container: {flex: 1},
+  scroll: {flex: 1},
+  alertBanner: {backgroundColor: '#fef2f2', borderBottomWidth: 1, borderBottomColor: '#fecaca', paddingHorizontal: 12, paddingVertical: 10},
+  alertText: {color: '#991b1b', fontSize: 13, fontWeight: '600'},
   title: {fontSize: 26, fontWeight: '600', marginVertical: 12},
   heading: {fontSize: 19, fontWeight: '600'},
   input: {borderColor: '#9daab0', borderBottomWidth: 1, padding: 12, marginVertical: 8},

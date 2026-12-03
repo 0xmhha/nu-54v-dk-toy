@@ -11,6 +11,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"net/http"
 	"net/url"
 	"os"
@@ -44,33 +45,58 @@ var (
 	}
 
 	// PII scrubber patterns (applied before LLM prompts and P05 escalation payloads).
-	piiHexSecretRe  = regexp.MustCompile(`(?i)\b0x[0-9a-f]{64,}\b`)
-	piiEVMAddrRe    = regexp.MustCompile(`(?i)\b0x[0-9a-f]{40}\b`)
-	piiBTCAddrRe    = regexp.MustCompile(`\b(?:bc1|tb1|bcrt1)[a-z0-9]{20,62}\b`)
-	piiEmailRe      = regexp.MustCompile(`(?i)\b[a-z0-9._%+\-]+@[a-z0-9.\-]+\.[a-z]{2,}\b`)
-	piiPassportKvRe = regexp.MustCompile(`(?i)\b(?:passport|여권(?:번호)?)\s*(?:no\.?|number|#|:|=)?\s*[:#=\-]?\s*[A-Z0-9]{6,12}\b`)
-	piiPassportRe   = regexp.MustCompile(`\b[A-Z]{1,2}[0-9]{7,9}\b`)
-	piiCardRe       = regexp.MustCompile(`\b(?:\d[ \-]?){13,19}\b`)
-	piiPhoneRe      = regexp.MustCompile(`(?:\+\d{1,3}[\s\-]?)?(?:\(?\d{2,4}\)?[\s\-])\d{3,4}[\s\-]\d{4}\b|\b01[016789]\d{7,8}\b`)
-	piiCoordsRe     = regexp.MustCompile(`-?\d{1,2}\.\d{3,}\s*,\s*-?\d{1,3}\.\d{3,}`)
-	piiMnemonicRe   = regexp.MustCompile(`(?i)\b(?:seed\s*phrase|mnemonic|recovery\s*phrase|니모닉|시드\s*구문)\s*[:=\-]?\s*([a-z]+\s+){5,23}[a-z]+\b`)
+	piiHexSecretRe     = regexp.MustCompile(`(?i)\b0x[0-9a-f]{64,}\b`)
+	piiBareHexSecretRe = regexp.MustCompile(`\b[0-9a-fA-F]{64}\b`)
+	piiEVMAddrRe       = regexp.MustCompile(`(?i)\b0x[0-9a-f]{40}\b`)
+	piiBTCAddrRe       = regexp.MustCompile(`\b(?:bc1|tb1|bcrt1)[a-z0-9]{20,62}\b`)
+	piiEmailRe         = regexp.MustCompile(`(?i)\b[a-z0-9._%+\-]+@[a-z0-9.\-]+\.[a-z]{2,}\b`)
+	piiRRNRe           = regexp.MustCompile(`\b\d{6}[-/.]?[1-4]\d{6}\b`)
+	piiPassportKvRe    = regexp.MustCompile(`(?i)\b(?:passport|여권(?:번호)?)\s*(?:no\.?|number|#|:|=)?\s*[:#=\-]?\s*(?:\d[A-Z0-9]{5,11}|[A-Z]{1,4}\d[A-Z0-9]{4,10})\b`)
+	piiPassportRe      = regexp.MustCompile(`(?i)\b(?:[msrgod]\d{8}|[ms]\d{3}[a-z]\d{4}|[a-z]{2}\d{6,7}|[a-z]\d{7}[a-z])\b`)
+	piiCardRe          = regexp.MustCompile(`\b(?:\d[ \-]?){13,19}\b`)
+	piiPhoneRe         = regexp.MustCompile(`(?:\+\d{1,3}[-.\s]?\(?\d{1,4}\)?[-.\s]?\d{3,4}[-.\s]?\d{4}\b)|(?:\(\d{2,4}\)[-.\s]*\d{3,4}[-.\s]+\d{4}\b)|(?:\b(?:0(?:1[016789]|2|70|[3-6]\d)|[2-9]\d{2})[-.\s]+\d{3,4}[-.\s]+\d{4}\b)|(?:\b0(?:1[016789]\d{7,8}|2\d{7,8}|70\d{7,8}|[3-6][1-5]\d{6,8})\b)`)
+	piiCoordsRe        = regexp.MustCompile(`(?i)(?:(?:lat(?:itude)?|lng|lon(?:gitude)?)\s*[:=]\s*[-+]?\d{1,2}\.\d{3,8}[\s,;]+(?:lat(?:itude)?|lng|lon(?:gitude)?)\s*[:=]\s*[-+]?\d{1,3}\.\d{3,8}|[-+]?(?:[1-8]?\d\.\d{3,})\s*,\s*[-+]?(?:1[0-7]\d|[1-9]?\d)\.\d{3,}|[-+]?(?:[1-8]?\d\.\d{4,8})\s+[-+]?(?:1[0-7]\d|[1-9]?\d)\.\d{4,8})`)
+	piiMnemonicRe      = regexp.MustCompile(`(?i)\b(?:seed\s*phrase|mnemonic|recovery\s*phrase|니모닉|시드\s*구문)\s*[:=\-]?\s*([a-z]+\s+){5,23}[a-z]+\b`)
+	piiUUIDPreserveRe  = regexp.MustCompile(`\b[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}\b`)
 )
 
-// ScrubPII redacts secrets, wallet addresses, passport numbers, emails, phone numbers,
-// card numbers, seed phrases, and precise GPS coordinates while preserving Korea emergency numbers (112, 119, 1330).
-func ScrubPII(input string) string {
-	s := input
+func scrubNonUUIDSegment(s string) string {
 	s = piiMnemonicRe.ReplaceAllString(s, "[REDACTED_SEED]")
 	s = piiHexSecretRe.ReplaceAllString(s, "[REDACTED_HEX]")
+	s = piiBareHexSecretRe.ReplaceAllString(s, "[REDACTED_SECRET]")
 	s = piiEVMAddrRe.ReplaceAllString(s, "[REDACTED_ADDR]")
 	s = piiBTCAddrRe.ReplaceAllString(s, "[REDACTED_BTC]")
 	s = piiEmailRe.ReplaceAllString(s, "[REDACTED_EMAIL]")
+	s = piiRRNRe.ReplaceAllString(s, "[REDACTED_RRN]")
 	s = piiPassportKvRe.ReplaceAllString(s, "[REDACTED_PASSPORT]")
 	s = piiPassportRe.ReplaceAllString(s, "[REDACTED_PASSPORT]")
 	s = piiCardRe.ReplaceAllString(s, "[REDACTED_CARD]")
 	s = piiPhoneRe.ReplaceAllString(s, "[REDACTED_PHONE]")
 	s = piiCoordsRe.ReplaceAllString(s, "[REDACTED_COORDS]")
 	return s
+}
+
+// ScrubPII redacts secrets, wallet addresses, passport numbers, RRNs, emails, phone numbers,
+// card numbers, seed phrases, and precise GPS coordinates while preserving UUIDs and Korea emergency numbers (112, 119, 1330).
+func ScrubPII(input string) string {
+	spans := piiUUIDPreserveRe.FindAllStringIndex(input, -1)
+	if len(spans) == 0 {
+		return scrubNonUUIDSegment(input)
+	}
+	var out strings.Builder
+	out.Grow(len(input))
+	cursor := 0
+	for _, span := range spans {
+		if span[0] > cursor {
+			out.WriteString(scrubNonUUIDSegment(input[cursor:span[0]]))
+		}
+		out.WriteString(input[span[0]:span[1]])
+		cursor = span[1]
+	}
+	if cursor < len(input) {
+		out.WriteString(scrubNonUUIDSegment(input[cursor:]))
+	}
+	return out.String()
 }
 
 // OpaqueSubjectAlias derives a non-reversible support alias so raw P09 subject UUIDs never cross to P05.
@@ -1286,7 +1312,8 @@ func (s *Service) DispatchPendingEscalations(ctx context.Context, limit int) (in
 		if sendErr != nil {
 			backoff := escalationBackoff(item.Attempts + 1)
 			retryAt := s.now().UTC().Add(backoff)
-			_ = s.MarkEscalationResult(ctx, item.ID, "", "failed", &retryAt, sendErr.Error())
+			slog.Warn("concierge escalation retry failed", "escalationId", item.ID, "attempt", item.Attempts+1, "err", sendErr)
+			_ = s.MarkEscalationResult(ctx, item.ID, "", "failed", &retryAt, "concierge dispatch unavailable")
 			continue
 		}
 		if markErr := s.MarkEscalationResult(ctx, item.ID, ticketID, "acked", nil, ""); markErr == nil {
@@ -1889,7 +1916,8 @@ func (s *Service) escalateConciergeHandler(w http.ResponseWriter, r *http.Reques
 		tid, sendErr := s.escalation.Send(ctx, persistedID, snapshotBytes)
 		if sendErr != nil {
 			dispatchState = "failed"
-			dispatchErr = sendErr.Error()
+			slog.Warn("concierge escalation dispatch failed", "escalationId", persistedID, "sessionId", sess.ID, "err", sendErr)
+			dispatchErr = "concierge dispatch unavailable"
 			retryAt := s.now().UTC().Add(escalationBackoff(1))
 			_ = s.markOwnEscalation(r, actor, persistedID, "", dispatchState, &retryAt, dispatchErr)
 		} else {

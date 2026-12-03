@@ -33,7 +33,7 @@ MANIFEST = "products/p02-user-app/android/app/src/main/AndroidManifest.xml"
 REMEDY = "rebuild and install it with --build, or pass --allow-stale-app to run against the old build on purpose"
 STALE_MARK = " (STALE APP ALLOWED: not a result for the current sources)"  # on every result line of a run let through
 STALE_EXIT = 3  # how such a run ends when nothing failed, so that a script cannot take it for a pass; a failure ends with 1
-HOST, BUNDLER = 8790, 8785  # not 8081, where the apps of other projects look for a bundler
+HOST, BUNDLER, CONTROL = 8790, 8785, 8791  # not 8081, where the apps of other projects look for a bundler
 MINUTES = 45
 
 
@@ -128,6 +128,8 @@ def world(args, adb):
                              "NU54_ORDER_FLOW_BOARD": str(built["board"]), "NU54_ORDER_FLOW_BOARD_WON": str(built["board_won"]), "NU54_ORDER_FLOW_BOARD_KRWC": str(built["board_krwc"]),
                              "NU54_ORDER_FLOW_TOKEN": args.token, "NU54_ORDER_FLOW_JEST": str(SIMULATOR / "jest.config.cjs"),
                              "NU54_ORDER_FLOW_MINUTES": str(MINUTES),
+                             "NU54_ORDER_FLOW_HOST_PORT": str(HOST),
+                             "NU54_ORDER_FLOW_CONTROL_PORT": str(CONTROL),
                              # The customer entrance, on any free port of this machine: only the host process calls it.
                              **({"P05_CUSTOMER_ADDR": "127.0.0.1:0", **bound} if bound else {})})
             # The host first: the bundler of an entrance run reads what the host wrote when it starts.
@@ -156,7 +158,15 @@ def main(arguments=None):
     parser.add_argument("--build", action="store_true", help="build the debug app from the current sources, record what it was built from and install it")
     parser.add_argument("--allow-stale-app", action="store_true", help="run although the installed app is not known to be built from the current sources; "
                         f"every result line then says STALE APP ALLOWED and a run without a failure ends with {STALE_EXIT} instead of 0")
+    parser.add_argument("--host-port", type=int, default=8790, help="local simulation host HTTP port (default: 8790)")
+    parser.add_argument("--bundler-port", type=int, default=8785, help="React Native Metro bundler port (default: 8785)")
+    parser.add_argument("--control-port", type=int, default=8791, help="mock board / simulator control port (default: 8791)")
     args = parser.parse_args(arguments)
+    for flag_name, port_val in (("--host-port", args.host_port), ("--bundler-port", args.bundler_port), ("--control-port", args.control_port)):
+        if not (1 <= port_val <= 65535):
+            parser.error(f"{flag_name} must be between 1 and 65535")
+    global HOST, BUNDLER, CONTROL
+    HOST, BUNDLER, CONTROL = args.host_port, args.bundler_port, args.control_port
     if args.step:
         print(json.dumps(step(args.step[0], **json.loads(args.step[1])), ensure_ascii=False, indent=1))
         return

@@ -365,7 +365,7 @@ function SetupPage(props: BoardLifeProps) {
   const step = steps.find(item => item.state === 'now' && !item.optional)?.label;
   return <>
     <SetupList steps={steps} />
-    {step === '보드 연결과 PIN' && <KitButton label="보드 연결하기" run={() => props.go('owner')} disabled={props.busy} />}
+    {step === '보드 연결과 PIN' && !props.hasEnrollment && <KitButton label="보드 연결하기" run={() => props.go('owner')} disabled={props.busy} />}
     {(step === '서명 시험' || (props.hasEnrollment && !board && step === '보드 연결과 PIN')) && <>
       <Text style={type.body}>보드 계정이 정말 이 보드의 것인지 확인합니다. 통과하기 전에는 입금 주소를 보여 주지 않습니다.</Text>
       <Chooser props={props} label="서명 시험 하기" run={test} />

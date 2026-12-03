@@ -8,6 +8,7 @@ import (
 	"os"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -18,6 +19,9 @@ type PublicStore struct {
 	db              *pgxpool.Pool
 	LegacyLedgerURL string
 	CORSOrigin      string
+
+	limiterOnce sync.Once
+	rateLimiter *ipRateLimiter
 }
 
 func OpenPublic(ctx context.Context, url string) (*PublicStore, error) {
@@ -40,7 +44,20 @@ func OpenPublic(ctx context.Context, url string) (*PublicStore, error) {
 		db.Close()
 		return nil, errors.New("public endpoint requires a migrated database and projection-only login")
 	}
-	return &PublicStore{db: db, CORSOrigin: strings.TrimSpace(os.Getenv("P07_CORS_ORIGIN"))}, nil
+	return &PublicStore{
+		db:          db,
+		CORSOrigin:  strings.TrimSpace(os.Getenv("P07_CORS_ORIGIN")),
+		rateLimiter: newPublicRateLimiterFromEnv(),
+	}, nil
+}
+
+func (s *PublicStore) getRateLimiter() *ipRateLimiter {
+	s.limiterOnce.Do(func() {
+		if s.rateLimiter == nil {
+			s.rateLimiter = newPublicRateLimiterFromEnv()
+		}
+	})
+	return s.rateLimiter
 }
 
 func (s *PublicStore) Close() { s.db.Close() }
@@ -69,15 +86,18 @@ type orderTotals struct {
 }
 
 func (s *PublicStore) PublicHandler() http.Handler {
+	corsCfg := NewPublicCORSConfig(s.CORSOrigin)
+	exchangeFn := exchangeHandlerWithConfig(s, corsCfg)
+
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /v2/receipts", s.receipts)
 	mux.HandleFunc("GET /v2/explorer/deployments", s.deployments)
-	mux.HandleFunc("GET /v2/explorer/exchange", s.exchange)
-	mux.HandleFunc("OPTIONS /v2/explorer/exchange", s.exchange)
+	mux.HandleFunc("GET /v2/explorer/exchange", exchangeFn)
+	mux.HandleFunc("OPTIONS /v2/explorer/exchange", exchangeFn)
 	mux.HandleFunc("GET /{$}", explorerPage(false))
 	mux.HandleFunc("GET /web/explorer.js", explorerStatic)
 	mux.HandleFunc("GET /web/explorer.css", explorerStatic)
-	return mux
+	return s.getRateLimiter().wrap(mux)
 }
 
 func (s *PublicStore) receipts(w http.ResponseWriter, req *http.Request) {

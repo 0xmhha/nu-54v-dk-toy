@@ -302,3 +302,27 @@ describe('HW-04 iOS BLE ATT MTU cap in RenterBle.mm', () => {
     expect(notifyBody).toMatch(/MIN\([\s\S]*maxPayload\s*\+\s*3[\s\S]*247\)/);
   });
 });
+
+describe('M-03 iOS BLE hardening in RenterBle.mm', () => {
+  it('enables CBCentralManagerScanOptionAllowDuplicatesKey with 250ms throttle unless maker changes', () => {
+    expect(iosBleSource).toContain('CBCentralManagerScanOptionAllowDuplicatesKey');
+    expect(iosBleSource).toMatch(/CBCentralManagerScanOptionAllowDuplicatesKey\s*:\s*@YES/);
+    expect(iosBleSource).toContain('_scanThrottle');
+    expect(iosBleSource).toContain('250.0');
+    expect(iosBleSource).toContain('makerChanged');
+  });
+
+  it('queues GATT writes serially with NSMutableArray and drains on didWriteValueForCharacteristic', () => {
+    expect(iosBleSource).toContain('NSMutableArray');
+    expect(iosBleSource).toContain('_writeQueue');
+    expect(iosBleSource).toContain('_writeInFlight');
+    expect(iosBleSource).toContain('pumpWriteQueue');
+    expect(iosBleSource).toContain('failQueuedWrites');
+  });
+
+  it('supports retrievePeripheralsWithIdentifiers and bounded rotating-RPA rescan fallback in connectOwner', () => {
+    expect(iosBleSource).toContain('retrievePeripheralsWithIdentifiers');
+    expect(iosBleSource).toContain('_connectRescanning');
+    expect(iosBleSource).toContain('finishConnectRescanWithPeripheral');
+  });
+});

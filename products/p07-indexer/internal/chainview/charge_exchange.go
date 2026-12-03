@@ -954,7 +954,7 @@ func (p *ExchangeProjector) depositFinalized(d *ExchangeDepositFact) (ExchangeDe
 		return ExchangeDepositFact{}, false
 	}
 	if d.BlockHeight11155111 != nil {
-		if wSep, ok := p.watermarks[ChainIDSepolia]; ok && *d.BlockHeight11155111 > wSep {
+		if wSep, ok := p.watermarks[ChainIDSepolia]; !ok || *d.BlockHeight11155111 > wSep {
 			return ExchangeDepositFact{}, false
 		}
 	}

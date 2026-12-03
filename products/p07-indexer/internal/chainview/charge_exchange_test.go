@@ -312,6 +312,7 @@ func TestExchangeCORSHeadersAndOptionsPreflight(t *testing.T) {
 
 	// 2. Configured multi-origin P07_CORS_ORIGIN allows matching origins on OPTIONS preflight and GET.
 	t.Setenv("P07_CORS_ORIGIN", "http://127.0.0.1:5173, http://localhost:5173")
+	h = ExchangeHandler(proj)
 	optOK := httptest.NewRecorder()
 	optReqOK := httptest.NewRequest(http.MethodOptions, "/v2/explorer/exchange", nil)
 	optReqOK.Header.Set("Origin", "http://127.0.0.1:5173")
@@ -880,9 +881,27 @@ func TestPostgresChargeExchangeDualChainWatermarksAndBootstrap(t *testing.T) {
 		t.Fatalf("expected hidden records prior to chain_watermark advance, got %+v (%v)", beforeResp, err)
 	}
 
-	// 4. Advance Sepolia watermark to 10 (StableNet stays at 49999): deposit visible (wonPaid=false), redeem hidden.
+	// Verify 025 hardened SECURITY DEFINER search_path strictly to pg_catalog (no temp schema).
+	var badSearchPathCount int
+	if err := db.QueryRow(ctx, `SELECT count(*) FROM pg_proc p
+		JOIN pg_namespace n ON n.oid = p.pronamespace
+		WHERE n.nspname = 'chainview'
+		  AND p.proname IN ('upsert_chain_watermark', 'bootstrap_exchange_stream')
+		  AND p.proconfig IS DISTINCT FROM ARRAY['search_path=pg_catalog']`).Scan(&badSearchPathCount); err != nil {
+		t.Fatal(err)
+	}
+	if badSearchPathCount != 0 {
+		t.Fatalf("expected upsert_chain_watermark and bootstrap_exchange_stream search_path=pg_catalog, got %d mismatches", badSearchPathCount)
+	}
+
+	// 4. Advance Sepolia watermark to 10 (with StableNet watermark missing first, then at 49999):
+	//    deposit visible with wonPaid=false (fail-closed without StableNet watermark), redeem hidden.
 	if err := repo.UpsertChainWatermark(ctx, ChainIDSepolia, "sepolia-11155111", 10, sepHash); err != nil {
 		t.Fatal(err)
+	}
+	noStbResp, err := pub.QueryExchange(ctx, ExchangeFilter{Board: board})
+	if err != nil || len(noStbResp.Deposits) != 1 || noStbResp.Deposits[0].WonPaid || noStbResp.Deposits[0].WonPaidTxHash != nil || len(noStbResp.Redeems) != 0 {
+		t.Fatalf("expected fail-closed wonPaid=false and 0 redeems without StableNet watermark, got %+v (%v)", noStbResp, err)
 	}
 	if err := repo.UpsertChainWatermark(ctx, ChainIDStableNet, "stablenet-8283", 49999, anchorHash); err != nil {
 		t.Fatal(err)
