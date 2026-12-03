@@ -169,8 +169,12 @@ DEMO_GATEWAY_HOST="${DEMO_GATEWAY_HOST:-127.0.0.1}"
 DEMO_GATEWAY_PORT="${DEMO_GATEWAY_PORT:-8080}"
 
 P09_MAP_CACHE_DIR="${P09_MAP_CACHE_DIR:-${REPO_ROOT}/.tmp-demo-map-cache}"
-P09_MAP_PROXY_UPSTREAM="${P09_MAP_PROXY_UPSTREAM:-https://tile.openstreetmap.org/{z}/{x}/{y}.png}"
-P09_MAP_FALLBACK_UPSTREAM="${P09_MAP_FALLBACK_UPSTREAM:-https://tile.openstreetmap.fr/hot/{z}/{x}/{y}.png}"
+if [[ -z "${P09_MAP_PROXY_UPSTREAM:-}" ]]; then
+  P09_MAP_PROXY_UPSTREAM='https://tile.openstreetmap.org/{z}/{x}/{y}.png'
+fi
+if [[ -z "${P09_MAP_FALLBACK_UPSTREAM:-}" ]]; then
+  P09_MAP_FALLBACK_UPSTREAM='https://tile.openstreetmap.fr/hot/{z}/{x}/{y}.png'
+fi
 
 OPENAI_MODEL="${OPENAI_MODEL:-gpt-4o-mini}"
 OPENAI_BASE_URL="${OPENAI_BASE_URL:-https://api.openai.com/v1}"
@@ -202,11 +206,15 @@ wait_http() {
       return 0
     fi
     sleep 0.5
-    ((i++))
+    i=$((i + 1))
   done
   echo "ERROR: ${name} failed healthcheck at ${url}" >&2
   return 1
 }
+
+SIM_STARTED=0
+PLACES_STARTED=0
+INDEXER_STARTED=0
 
 # 1. P01 Device Simulator (:8092)
 if [[ "$START_SIM" -eq 1 ]]; then
@@ -223,6 +231,7 @@ if [[ "$START_SIM" -eq 1 ]]; then
     PIDS+=("$!")
     PID_NAMES+=("p01-device-simulator")
     wait_http "p01-device-simulator" "http://127.0.0.1:${P01_SIM_PORT}/healthz" 30
+    SIM_STARTED=1
   elif [[ -f "${REPO_ROOT}/packages/device-sim/scripts/serve-v2.ts" ]]; then
     echo "WARN: products/p01-device-simulator not found; falling back to packages/device-sim/scripts/serve-v2.ts"
     env -u OPENAI_API_KEY \
@@ -231,6 +240,7 @@ if [[ "$START_SIM" -eq 1 ]]; then
     PIDS+=("$!")
     PID_NAMES+=("device-sim-v2")
     wait_http "device-sim-v2" "http://127.0.0.1:${P01_SIM_PORT}/healthz" 30
+    SIM_STARTED=1
   else
     echo "WARN: no device simulator entrypoint found; continuing without simulator."
   fi
@@ -319,6 +329,7 @@ if [[ "$START_PLACES" -eq 1 ]]; then
   PIDS+=("$!")
   PID_NAMES+=("placesd")
   wait_http "placesd" "http://${P09_PLACES_ADDR}/healthz" 30
+  PLACES_STARTED=1
 
   if [[ "$PREWARM_MAPS" -eq 1 ]]; then
     echo "==> Pre-warming Korea map tiles via placesd..."
@@ -336,6 +347,7 @@ if [[ -n "${P07_CHAINVIEW_DATABASE_URL:-}" ]]; then
   PIDS+=("$!")
   PID_NAMES+=("p07-indexer")
   wait_http "p07-indexer" "http://${P07_PUBLIC_HTTP_ADDR}/v2/explorer/exchange" 40
+  INDEXER_STARTED=1
 else
   echo "WARN: P07_CHAINVIEW_DATABASE_URL is not set; skipping p07-indexer charge-exchange."
   echo "      Copy deploy/demo/demo.env.example -> deploy/demo/demo.env to enable live Supabase + RPC indexing."
@@ -343,19 +355,56 @@ fi
 
 # 6. Unified Single-Origin Demo Gateway (:8080)
 if [[ "$START_GATEWAY" -eq 1 ]]; then
-  echo "==> Starting demo-gateway.mjs on ${DEMO_GATEWAY_HOST}:${DEMO_GATEWAY_PORT}..."
+  REQUIRED_SERVICES=("opsd" "recordsd")
+  if [[ "$SIM_STARTED" -eq 1 ]]; then
+    REQUIRED_SERVICES+=("p01-sim")
+  fi
+  if [[ "$PLACES_STARTED" -eq 1 ]]; then
+    REQUIRED_SERVICES+=("placesd")
+  fi
+  if [[ "$INDEXER_STARTED" -eq 1 ]]; then
+    REQUIRED_SERVICES+=("indexer")
+  fi
+  COMPUTED_REQUIRED_SERVICES="$(IFS=,; echo "${REQUIRED_SERVICES[*]}")"
+  GATEWAY_REQUIRED_SERVICES="${DEMO_REQUIRED_SERVICES:-$COMPUTED_REQUIRED_SERVICES}"
+
+  if [[ "$INDEXER_STARTED" -eq 1 ]]; then
+    GATEWAY_EXPLORER_URL="http://${P07_PUBLIC_HTTP_ADDR}"
+  else
+    GATEWAY_EXPLORER_URL="${DEMO_EXPLORER_URL:-}"
+  fi
+
+  if [[ "$PLACES_STARTED" -eq 1 ]]; then
+    GATEWAY_PLACES_URL="http://${P09_PLACES_ADDR}"
+  else
+    GATEWAY_PLACES_URL="${PLACESD_URL:-${DEMO_PLACES_URL:-}}"
+  fi
+
+  if [[ "$SIM_STARTED" -eq 1 ]]; then
+    GATEWAY_SIM_URL="http://127.0.0.1:${P01_SIM_PORT}"
+  else
+    GATEWAY_SIM_URL="${DEMO_SIM_URL:-}"
+  fi
+
+  GATEWAY_PROBE_HOST="127.0.0.1"
+  if [[ "${DEMO_GATEWAY_HOST}" != "0.0.0.0" && "${DEMO_GATEWAY_HOST}" != "::" && "${DEMO_GATEWAY_HOST}" != "127.0.0.1" ]]; then
+    GATEWAY_PROBE_HOST="${DEMO_GATEWAY_HOST}"
+  fi
+
+  echo "==> Starting demo-gateway.mjs on ${DEMO_GATEWAY_HOST}:${DEMO_GATEWAY_PORT} (required: ${GATEWAY_REQUIRED_SERVICES})..."
   env -u OPENAI_API_KEY \
     DEMO_GATEWAY_HOST="${DEMO_GATEWAY_HOST}" \
     DEMO_GATEWAY_PORT="${DEMO_GATEWAY_PORT}" \
     DEMO_OPS_URL="http://${P05_HTTP_ADDR}" \
     DEMO_TRAVEL_URL="http://${P09_LISTEN_ADDR}" \
-    PLACESD_URL="http://${P09_PLACES_ADDR}" \
-    DEMO_EXPLORER_URL="http://${P07_PUBLIC_HTTP_ADDR}" \
-    DEMO_SIM_URL="http://127.0.0.1:${P01_SIM_PORT}" \
+    PLACESD_URL="${GATEWAY_PLACES_URL}" \
+    DEMO_EXPLORER_URL="${GATEWAY_EXPLORER_URL}" \
+    DEMO_SIM_URL="${GATEWAY_SIM_URL}" \
+    DEMO_REQUIRED_SERVICES="${GATEWAY_REQUIRED_SERVICES}" \
     node "${SCRIPT_DIR}/demo-gateway.mjs" >"${LOG_DIR}/gateway.log" 2>&1 &
   PIDS+=("$!")
   PID_NAMES+=("demo-gateway")
-  wait_http "demo-gateway" "http://${DEMO_GATEWAY_HOST}:${DEMO_GATEWAY_PORT}/demo/healthz" 30
+  wait_http "demo-gateway" "http://${GATEWAY_PROBE_HOST}:${DEMO_GATEWAY_PORT}/demo/healthz" 30
 fi
 
 # 7. Optional Cloudflare Tunnel
@@ -400,7 +449,9 @@ echo " - P09 recordsd     : http://${P09_LISTEN_ADDR}/healthz"
 if [[ "$START_PLACES" -eq 1 ]]; then
   echo " - P09 placesd      : http://${P09_PLACES_ADDR}/healthz"
 fi
-echo " - P07 explorer     : http://${P07_PUBLIC_HTTP_ADDR}/"
+if [[ "$INDEXER_STARTED" -eq 1 ]]; then
+  echo " - P07 explorer     : http://${P07_PUBLIC_HTTP_ADDR}/"
+fi
 if [[ "$START_GATEWAY" -eq 1 ]]; then
   echo " - Demo Gateway     : http://${DEMO_GATEWAY_HOST}:${DEMO_GATEWAY_PORT}/demo/healthz"
 fi

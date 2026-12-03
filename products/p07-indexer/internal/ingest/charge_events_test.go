@@ -61,6 +61,8 @@ func TestChargeExchangeTopicSignaturesMatchCompiledSolidityABIs(t *testing.T) {
 		{"ChargeDeposit.Deposited", TopicChargeDeposited, cdABI.Events["Deposited"].ID},
 		{"ChargeDeposit.Completed", TopicChargeCompleted, cdABI.Events["Completed"].ID},
 		{"ChargeDeposit.Contested", TopicChargeContested, cdABI.Events["Contested"].ID},
+		{"ChargeDeposit.ContestAnswered", TopicChargeContestAnswered, cdABI.Events["ContestAnswered"].ID},
+		{"ChargeDeposit.CompletionRejected", TopicChargeCompletionRejected, cdABI.Events["CompletionRejected"].ID},
 		{"ChargeDeposit.Refunded", TopicChargeRefunded, cdABI.Events["Refunded"].ID},
 		{"ChargeDeposit.Spent", TopicChargeSpent, cdABI.Events["Spent"].ID},
 		{"WonPool.Paid", TopicWonPaid, wpABI.Events["Paid"].ID},
@@ -234,5 +236,63 @@ func TestChargeEventDecoderDecodesAllTenEventsAndRejectsMalformed(t *testing.T) 
 	unknownTopic.Topics = []common.Hash{common.HexToHash("0x9999")}
 	if _, err := sepDec.Decode(unknownTopic); err == nil {
 		t.Fatal("accepted unknown event topic")
+	}
+}
+
+func TestChargeEventDecoderContestResolutionEvents(t *testing.T) {
+	cdABI, err := chargedeposit.ChargedepositMetaData.GetAbi()
+	if err != nil {
+		t.Fatal(err)
+	}
+	contracts := ChargeContracts{
+		ChargeDeposit: common.HexToAddress("0x5987011531B99084b1ff099Be55fC53833bF704b"),
+	}
+	sepDec, err := NewChargeEventDecoder(11155111, contracts)
+	if err != nil {
+		t.Fatal(err)
+	}
+	depositID := common.HexToHash("0xaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa")
+
+	// 1. ContestAnswered
+	ansLog := packEventLog(t, cdABI, contracts.ChargeDeposit, "ContestAnswered", []common.Hash{depositID})
+	ev, err := sepDec.Decode(ansLog)
+	if err != nil || ev.Kind != KindChargeContestAnswered || ev.DepositID != strings.ToLower(depositID.Hex()) ||
+		ev.SubjectID() != strings.ToLower(depositID.Hex()) || !ev.BySigners {
+		t.Fatalf("unexpected ContestAnswered event: %+v err=%v", ev, err)
+	}
+
+	// 2. CompletionRejected
+	rejLog := packEventLog(t, cdABI, contracts.ChargeDeposit, "CompletionRejected", []common.Hash{depositID})
+	ev, err = sepDec.Decode(rejLog)
+	if err != nil || ev.Kind != KindChargeCompletionRejected || ev.DepositID != strings.ToLower(depositID.Hex()) ||
+		ev.SubjectID() != strings.ToLower(depositID.Hex()) || !ev.BySigners {
+		t.Fatalf("unexpected CompletionRejected event: %+v err=%v", ev, err)
+	}
+
+	// Negative checks for both events: trailing data, zero depositId, wrong contract, wrong topic count.
+	for _, base := range []types.Log{ansLog, rejLog} {
+		withData := base
+		withData.Data = []byte{0x00}
+		if _, err := sepDec.Decode(withData); err == nil {
+			t.Fatalf("accepted non-empty data for %s", base.Topics[0].Hex())
+		}
+
+		zeroID := base
+		zeroID.Topics = []common.Hash{base.Topics[0], {}}
+		if _, err := sepDec.Decode(zeroID); err == nil {
+			t.Fatalf("accepted zero depositId for %s", base.Topics[0].Hex())
+		}
+
+		wrongContract := base
+		wrongContract.Address = common.HexToAddress("0xdeadbeef")
+		if _, err := sepDec.Decode(wrongContract); err == nil {
+			t.Fatalf("accepted wrong contract for %s", base.Topics[0].Hex())
+		}
+
+		extraTopic := base
+		extraTopic.Topics = append(append([]common.Hash(nil), base.Topics...), depositID)
+		if _, err := sepDec.Decode(extraTopic); err == nil {
+			t.Fatalf("accepted extra topic for %s", base.Topics[0].Hex())
+		}
 	}
 }

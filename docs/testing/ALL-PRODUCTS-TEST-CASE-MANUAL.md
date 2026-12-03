@@ -6,11 +6,12 @@
   - [SIMULATOR-AND-DEMO-ARCHITECTURE.md](../design-v3/SIMULATOR-AND-DEMO-ARCHITECTURE.md)
   - [TRAVEL-MAP-GPT-DEMO-ARCHITECTURE.md](../design-v3/TRAVEL-MAP-GPT-DEMO-ARCHITECTURE.md)
   - [VERIFICATION-RESULTS-REPORT.md](./VERIFICATION-RESULTS-REPORT.md)
+  - [CROSS-PRODUCT-INTEGRATION-TEST-REPORT.md](./CROSS-PRODUCT-INTEGRATION-TEST-REPORT.md)
   - [VERIFICATION-REPORT-V3.1.md](../design-v3/VERIFICATION-REPORT-V3.1.md)
   - [SYSTEM-ARCHITECTURE-AND-PROTOCOL-DESIGN.md](../design-v3/SYSTEM-ARCHITECTURE-AND-PROTOCOL-DESIGN.md)
   - [DESIGN-V3.1-GAP-CLOSURE-AND-VERIFICATION.md](../design-v3/DESIGN-V3.1-GAP-CLOSURE-AND-VERIFICATION.md)
-- **대상 범위**: `P01-Sim` (`products/p01-device-simulator`), `P01-FW` (`products/p01-device-firmware`), `P02` (`products/p02-user-app`), `P03` (`products/p03-cloud-mpc-wallet`), `P04` (`products/p04-merchant-kiosk`), `P05` (`products/p05-operations-backoffice`), `P06` (`products/p06-stablenet-contracts`), `P07` (`products/p07-indexer`), `P08` (`products/p08-market-services`), `P09` (`products/p09-travel-ai`), `P10` (`products/p10-platform`), 및 `E2E-01`~`E2E-08`
-- **총 테스트 케이스**: **제품별 64건 + E2E 통합 8건 = 총 72건**
+- **대상 범위**: `P01-Sim` (`products/p01-device-simulator`), `P01-FW` (`products/p01-device-firmware`), `P02` (`products/p02-user-app`), `P03` (`products/p03-cloud-mpc-wallet`), `P04` (`products/p04-merchant-kiosk`), `P05` (`products/p05-operations-backoffice`), `P06` (`products/p06-stablenet-contracts`), `P07` (`products/p07-indexer`), `P08` (`products/p08-market-services`), `P09` (`products/p09-travel-ai`), `P10` (`products/p10-platform`), `deploy/demo`, `E2E-01`~`E2E-08`, 및 제품 간 유기적 통합 `TC-INT-01`~`TC-INT-10`
+- **총 테스트 케이스**: **제품별 64건 + E2E 여정 8건 + 제품 간 유기적 통합 10건 = 총 82건**
 
 ---
 
@@ -31,6 +32,7 @@
 | `TC-P09-*` | **P09**: Travel AI (`recordsd`, `placesd`, 컨시어지, PII, 메모리, 리캡, 삭제권) | [p09-travel-ai](../../products/p09-travel-ai/Makefile) | 6 |
 | `TC-P10-*` | **P10**: 플랫폼 적합성, ABI 패리티, PG/Supabase 마이그레이션, 문서·스모크 | [p10-platform](../../products/p10-platform/Makefile) | 8 |
 | `TC-E2E-*` | **E2E**: 관광객/가맹점/운영자/MPC·마켓/리허설 전 구간 통합 여정 | 전 제품 통합 | 8 |
+| `TC-INT-*` | **Cross-Product Integration**: 10+1 제품 경계 간 유기적 상호작용·프로토콜·런타임 통합 | `P01-Sim`/`P01-FW`~`P10` + `deploy/demo` | 10 |
 
 ### 1.2 테스트 케이스 필수 기재 7항목 규격
 
@@ -999,7 +1001,9 @@
 
 ---
 
-## 3. End-to-End 통합 시나리오 (`TC-E2E-01` ~ `TC-E2E-08`)
+## 3. End-to-End 및 제품 간 유기적 통합 테스트 (`TC-E2E-01` ~ `TC-E2E-08`, `TC-INT-01` ~ `TC-INT-10`)
+
+### 3.1 End-to-End 통합 시나리오 (`TC-E2E-01` ~ `TC-E2E-08`)
 
 > [!IMPORTANT]
 > 아래 `TC-E2E-01` ~ `TC-E2E-08`은 **내일(2026-12-04) 09:00 KST 라이브 데모**의 전체 사용자·가맹점·운영자 여정을 시뮬레이터 모드(22:00 이전) 및 실물 NU-54V-DK 스왑-인 모드(22:00 이후) 양쪽에서 완주 검증하기 위한 표준 절차다.
@@ -1118,10 +1122,574 @@
 
 ---
 
+### 3.2 제품 간 유기적 통합 테스트 케이스 (`TC-INT-01` ~ `TC-INT-10`)
+
+> [!IMPORTANT]
+> **목적**: 개별 제품 단위 테스트(`Section 2`, 64건)와 시연 여정 체크리스트(`Section 3.1`, 8건) 사이의 공백을 메우기 위해, 10+1 제품(`P01-Sim`/`P01-FW` ~ `P10` + `deploy/demo`)이 **실제 네트워크·IPC·mTLS·HMAC·WebSocket·Chrome CDP·Android 에뮬레이터·Dual-Anvil·PostgreSQL 15** 경계를 넘나들며 유기적으로 상호작용하는 10대 핵심 통합 시나리오를 복사-실행 가능한 절차로 표준화한다.
+
+#### 제품 간 통합 커버리지 매트릭스 (`TC-INT-01` ~ `TC-INT-10`)
+
+| TC-ID | 핵심 유기적 경계 | `P01` | `P02` | `P03` | `P04` | `P05` | `P06` | `P07` | `P08` | `P09` | `P10` | `deploy` |
+| :--- | :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
+| **`TC-INT-01`** | 통합 데모 스택 + 단일 오리진 게이트웨이 수명주기 & 공유 HMAC | ● | — | — | — | ● | — | ○ | — | ● | — | ● |
+| **`TC-INT-02`** | `P01-Sim` C-HAL `0x8d` 120B Ed25519 ↔ `P05 opsd` ↔ `P05 Web` CDP & 리플레이 차단 | ● | — | — | — | ● | — | — | — | — | — | — |
+| **`TC-INT-03`** | `P02` (`emulator-5580`) ↔ `demo-gateway` ↔ `P09 placesd` (OSM) ↔ `P05` 공개 메뉴·즉시면세 | — | ● | — | — | ● | — | — | — | ● | — | ● |
+| **`TC-INT-04`** | `P02` ↔ `P09 recordsd` (AI/응급`119`) ↔ `P05` HMAC ↔ `P05 Web` CDP ↔ `P09` 폴러 왕복 | — | ● | — | — | ● | — | — | — | ● | — | ● |
+| **`TC-INT-05`** | `P09 placesd` ↔ `P05 opsd` mTLS 예약 홀드 & 잔여 좌석(Last-Seats) 정원 강제 | — | — | — | — | ● | — | — | — | ● | ● | — |
+| **`TC-INT-06`** | `P06` Dual-Anvil ↔ `P05` mTLS PG15 ↔ `P04`/`P02` 3토큰 주문 ↔ `P07` 듀얼체인 인덱서/CORS | ● | ● | — | ● | ● | ● | ● | — | — | ● | — |
+| **`TC-INT-07`** | `P03` 실 3-자 Cloud MPC 클러스터 (`mpc-participant`×3 + `coordinator`) ↔ PG15 전 수명주기 | — | — | ● | — | — | — | — | — | — | ● | — |
+| **`TC-INT-08`** | `P08 marketd` ↔ Anvil `8283` ↔ PG15 ↔ `P01` 호스트 서명기(`test_device_evm`) + Keeper 재시작 | ● | — | — | — | — | — | — | ● | — | ● | — |
+| **`TC-INT-09`** | `P10` 크로스-언어 적합성 + 6제품 통합 PG15(`p09/022`) + Supabase `anon` RLS 격리 드라이런 | ● | — | ● | — | ● | ● | ● | ● | ● | ● | ● |
+| **`TC-INT-10`** | 듀얼 모바일(`P04` 키오스크 + `P02` `won-wallet`) `emulator-5580` + `P01-Sim` 패리티·6장애 | ● | ● | — | ● | ● | ● | ● | — | — | — | ● |
+
+*(범례: `●` 필수 검증 대상, `○` 환경변수 설정 시 선택 연동, `—` 해당 경계 외)*
+
+---
+
+#### `TC-INT-01` 통합 멀티제품 데모 스택 (`start-demo-stack.sh --with-gateway`) 수명주기, 단일 오리진 라우팅 & 클린 종료
+- **Product/Scope**: `deploy/demo` ([start-demo-stack.sh](../../deploy/demo/start-demo-stack.sh), [demo-gateway.mjs](../../deploy/demo/demo-gateway.mjs)) ↔ `P01-Sim` (`:8092`) ↔ `P05 opsd --dev` (`:8090`) ↔ `P09 recordsd --dev` (`:8091`) ↔ `P09 placesd --dev` (`:8098`) (+ 선택 `P07 indexer` `:8081` & `P05 Web` `:5173/ops/`)
+- **검증 대상 제품 매트릭스**:
+
+| 송신 / 오케스트레이터 | 수신 대상 | 검증 인터페이스 / 계약 |
+| :--- | :--- | :--- |
+| `start-demo-stack.sh --with-gateway` | `P01-Sim`, `opsd`, `recordsd`, `placesd`, `demo-gateway` | 5개 데몬 동시 기동, 공유 `P05_SUPPORT_HMAC_SECRET` 주입, `OPENAI_API_KEY` 격리(`recordsd` 단독) |
+| `demo-gateway.mjs` (`127.0.0.1:8080`) | `P01-Sim` (`:8092`) | `/sim/*`, `/v2/sim*`, `/v1/nus*` (HTTP + WS 업그레이드) |
+| `demo-gateway.mjs` (`127.0.0.1:8080`) | `P05 opsd` (`:8090`) | `/ops-api/*`, `/v2/customer/stores`, `/v2/customer/stores/{branch}/menu/0` (스키마 정규화) |
+| `demo-gateway.mjs` (`127.0.0.1:8080`) | `P09 recordsd` (`:8091`) / `placesd` (`:8098`) | `/travel/*`, `/v1/private/*` ↔ `/places/*`, `/v1/map*`, `/v1/places` |
+| `P09 recordsd` (`:8091`) | `P05 opsd` (`:8090`) | 공유 `P05_SUPPORT_HMAC_SECRET` 기반 `POST /v2/internal/support/escalate` |
+
+- **Preconditions (`사전 조건`)**:
+  - Go 1.26+, Node.js ≥ 22, `curl`, `jq`, `lsof`, `P01-Sim` C 바이너리 빌드 가능(`cmake`/`OpenSSL 3`).
+  - 기본 포트 `8080`, `8090`, `8091`, `8092`, `8098` 유휴 상태(`lsof -iTCP:8080,8090,8091,8092,8098 -sTCP:LISTEN` 비어 있음). 포트 충돌 또는 병렬 격리 실행 시 `P05_HTTP_ADDR`, `P09_LISTEN_ADDR`, `P01_SIM_PORT`, `P09_PLACES_ADDR`, `DEMO_GATEWAY_PORT`, `DEMO_REQUIRED_SERVICES` 환경변수로 재지정한다.
+- **Exact Steps / Commands (`실행 절차`)**:
+  ```bash
+  # 1) 런처 문법 및 게이트웨이·검증기 단위 테스트 선행 확인
+  bash -n deploy/demo/start-demo-stack.sh
+  node --test deploy/demo/demo-gateway.test.mjs deploy/demo/verify-travel-gpt.test.mjs
+
+  # 2) 커스텀 공유 HMAC 시크릿으로 통합 데모 스택 백그라운드 기동 (임시 env 미존재 경로로 기본 dev 동작 검증)
+  #    - 지원 포트/주소 오버라이드: P05_HTTP_ADDR, P09_LISTEN_ADDR, P01_SIM_PORT, P09_PLACES_ADDR, DEMO_GATEWAY_PORT
+  #    - start-demo-stack.sh는 실제 기동된 데몬 목록에 맞춰 DEMO_REQUIRED_SERVICES를 자동 계산하므로
+  #      선택 서비스 p07-indexer(P07_CHAINVIEW_DATABASE_URL 미설정)를 건너뛰어도 /demo/healthz가 200 OK(ok: true)를 반환한다.
+  P05_SUPPORT_HMAC_SECRET="int01-shared-hmac-secret-32bytes!" \
+    bash deploy/demo/start-demo-stack.sh --env-file /tmp/nu54-no-env.absent --with-gateway \
+    >/tmp/nu54-int01-stack.log 2>&1 &
+  STACK_PID=$!
+
+  # 3) 단일 오리진 게이트웨이(:8080) 기동 대기 및 통합 헬스 확인
+  for i in $(seq 1 60); do
+    curl -fsS http://127.0.0.1:8080/demo/healthz >/dev/null 2>&1 && break
+    sleep 1
+  done
+  curl -fsS http://127.0.0.1:8080/demo/healthz | jq '{ok, gateway, services: (.services | with_entries(.value = {ok: .value.ok, required: .value.required, status: .value.status}))}'
+
+  # 4) 단일 오리진 프리픽스 + 루트 경로 전수 라우팅 확인
+  #    (참고: P05 백오피스 SPA는 Vite :5173/ops/ 또는 Vercel /ops/에서 서빙되며, 게이트웨이의 P05 API 프리픽스는 /ops-api/*)
+  curl -fsS http://127.0.0.1:8080/sim/healthz | jq '{ok, engine, firmwareCoreModules}'
+  curl -fsS -o /dev/null -w "ops-api=%{http_code}\n" http://127.0.0.1:8080/ops-api/healthz
+  curl -fsS http://127.0.0.1:8080/travel/healthz | jq '{ok, mode, service}'
+  curl -fsS http://127.0.0.1:8080/v1/map | jq '{attribution, minZoom, maxZoom}'
+  curl -fsS "http://127.0.0.1:8080/v1/places?region=seoul" | jq '{count: (.places | length), flagship: (.places[] | select(.id=="nu54-flagship-cafe") | .branchRef)}'
+  curl -fsS http://127.0.0.1:8080/v2/customer/stores | jq '{stores: [.stores[] | {branchRef, orderable: .status.orderable}]}'
+  curl -fsS http://127.0.0.1:8080/v2/customer/stores/00000000-0000-4000-8000-000000000001/menu/0 \
+    | jq '{shop: .shop.branchLabel, items: [.catalog[] | {sku, unitPrice, expiresAt}], minWon: .orderState.instantTaxRefund.minWon}'
+  curl -fsS http://127.0.0.1:8080/v1/private/consents | jq .
+
+  # 5) 크로스-데몬 공유 HMAC 시크릿 동기화 검증 (recordsd -> opsd 에스컬레이션)
+  curl -fsS -X POST http://127.0.0.1:8080/v1/private/consents \
+    -H 'Content-Type: application/json' -d '{"purposes":["concierge","profile","recommendation","location"],"granted":true}' >/dev/null
+  SID=$(curl -fsS -X POST http://127.0.0.1:8080/v1/private/concierge/sessions \
+    -H 'Content-Type: application/json' -d '{"region":"seoul","language":"ko"}' | jq -r '.session.id // .id')
+  curl -fsS -X POST http://127.0.0.1:8080/v1/private/concierge/escalate \
+    -H 'Content-Type: application/json' \
+    -d "{\"sessionId\":\"${SID}\",\"category\":\"tax_refund\",\"severity\":\"medium\",\"title\":\"INT-01 shared HMAC check\"}" | jq .
+  sleep 2
+  curl -fsS http://127.0.0.1:8080/ops-api/v2/operations/support/tickets | jq '.tickets | length'
+
+  # 6) 클린 SIGINT 종료 및 고아 리스너 0건 확인
+  kill -INT "$STACK_PID"
+  wait "$STACK_PID" || true
+  lsof -nP -iTCP:8080,8090,8091,8092,8098 -sTCP:LISTEN || echo "CLEAN_ZERO_LISTENERS"
+  ```
+- **Expected Observable Output (`기대 관측 결과`)**:
+  - `demo-gateway.test.mjs` **15/15 PASS**, `verify-travel-gpt.test.mjs` 전원 PASS.
+  - `/demo/healthz` HTTP `200 OK` (`ok: true`) — `opsd`, `recordsd`, `p01-sim`, `placesd` 4개 서비스 모두 `ok: true, status: 200`이며, `start-demo-stack.sh`가 `DEMO_REQUIRED_SERVICES`를 자동 계산하므로 `P07_CHAINVIEW_DATABASE_URL` 미설정 시 선택 `indexer`가 건너뛰어져도 `indexer.required: false`로 `200 OK` 반환 (`P07_CHAINVIEW_DATABASE_URL` 설정 시 `indexer` 포함 5/5 `ok: true`).
+  - `/sim/healthz` `engine: "c-hal", firmwareCoreModules: 53`; `/ops-api/healthz` `200`; `/travel/healthz` `ok: true`; `/v1/map` `"© OpenStreetMap contributors"`; `/v2/customer/stores` `branchRef` UUIDv4 & `status.orderable: true`; `/v2/customer/stores/.../menu/0` `shop.branchLabel`, `expiresAt`, `unitPrice: "2200000"`/`"500000"` 정규화 완료; `/v1/private/consents` `200`.
+  - 공유 HMAC 시크릿을 통해 `recordsd` → `opsd` 에스컬레이션 티켓이 정상 전달되어 티켓 건수가 1건 이상 증가(`>= 2`).
+  - `SIGINT` 전송 후 5개 프로세스가 역순으로 정상 종료되고 `lsof` 결과 **0건**(`CLEAN_ZERO_LISTENERS`).
+- **Pass/Fail Criteria (`합격/불합격 판정 기준`)**: 단일 오리진 8종 경로 HTTP `200`, HMAC 에스컬레이션 전달 성공, 종료 후 고아 리스너 `0`건.
+- **Security / Failure-Mode Check (`보안·장애 네거티브 검증`)**:
+  - `node deploy/demo/demo-gateway.mjs --host 0.0.0.0` 실행 시 `--allow-non-loopback` 없이는 즉시 거부(`exit 1`)됨을 확인.
+  - `.tmp-demo-logs/*.log` 전체에 `sk-` API 키 패턴 및 `P05_SUPPORT_HMAC_SECRET` 원문 노출 **0건** 확인 (`grep -RE "sk-[A-Za-z0-9_-]{8,}|int01-shared-hmac" .tmp-demo-logs/ || echo "ZERO_SECRET_LEAKS"`).
+  - `start-demo-stack.sh`가 `p01-sim`/`opsd`/`placesd`/`gateway` 기동 시 `env -u OPENAI_API_KEY`로 키를 제거하는지 확인.
+- **Execution Mode (`Sim vs Physical`)**: 22:00 이전은 기본(`--with-gateway`) 5개 데몬 기동; 22:00 이후 실물 보드 스왑-인 시 `--no-sim --with-gateway` 플래그로 `p01-device-simulator`만 제외하고 동일 단일 오리진 라우팅 유지.
+
+---
+
+#### `TC-INT-02` `P01-Sim` (C-HAL Native) ↔ `P05 opsd` ↔ `P05 Web` (`Chrome CDP :9222`) 대여 반납 `0x8d` 120B Ed25519 증명, 리플레이 차단 & PCB UI 텔레메트리
+- **Product/Scope**: `P01-Sim` ([Makefile](../../products/p01-device-simulator/Makefile), `build/nu54_fw_sim`, `bridge/server.ts`) ↔ `P05 opsd --dev` (`:8090`, `internal/settlement/rental_redeem.go`) ↔ `P05 Web` (`:5173/ops/`, `RentalReturnConsole.tsx`) ↔ Google Chrome CDP (`:9222`)
+- **검증 대상 제품 매트릭스**:
+
+| 송신 | 수신 | 검증 인터페이스 / 계약 |
+| :--- | :--- | :--- |
+| `P05 Web` (`RentalReturnConsole`) | `P05 opsd --dev` (`:8090`) | `GET /v2/operations/dev/info`, `POST /v2/operations/rental/{branch}/{device}/redeem-wipe` |
+| `P05 Web` (`새 Wipe Nonce 생성`) | `P01-Sim` (`nu54_fw_sim` C-HAL) | 32B `wipeNonce` 전달 → `0x8d subOp=4` 120B v2 프리이미지(`domain[24]\|\|wipeNonce[32]\|\|body[64]`) 실 C Ed25519 서명 → 128B 증명 출력 |
+| `P01-Sim` (`:8092` HTTP/WS) | Chrome CDP 브라우저 PCB UI | `GET /`, `WS /v2/sim` 실시간 `0x8c` 24B 텔레메트리(`WS: LIVE`), 4-SW/4-LED 상호작용 |
+
+- **Preconditions (`사전 조건`)**:
+  - `make -C products/p01-device-simulator build` 및 `make -C products/p05-operations-backoffice build` 완료.
+  - Google Chrome 설치 및 임시 프로필(`--user-data-dir=/tmp/nu54-cdp-int02 --remote-debugging-port=9222`) 사용 가능.
+  - 포트 `8090`, `8092`, `5173`, `9222` 유휴 상태.
+- **Exact Steps / Commands / UI (`실행 절차`)**:
+  ```bash
+  # 1) opsd --dev (:8090) 및 P05 Web Vite (:5173/ops/) 기동
+  env -u DATABASE_URL -u PGHOST -u PGDSN -u P05_DATABASE_URL -u P05_COMMERCE_DATABASE_URL \
+    P05_DEV_MODE=1 P05_HTTP_ADDR=127.0.0.1:8090 \
+    ./products/p05-operations-backoffice/bin/opsd --dev >/tmp/nu54-int02-opsd.log 2>&1 &
+  OPSD_PID=$!
+  pnpm --filter @nu54/p05-backoffice-web dev --host 127.0.0.1 --port 5173 >/tmp/nu54-int02-web.log 2>&1 &
+  WEB_PID=$!
+
+  # 2) opsd --dev 결정적 기기 공개키 조회 및 C-HAL 시뮬레이터(:8092) 기동
+  sleep 2
+  curl -fsS http://127.0.0.1:8090/v2/operations/dev/info | jq '{branchId, deviceId, boardAddr, devicePubKeyHex}'
+  make -C products/p01-device-simulator run PORT=8092 FLASH_FILE=/tmp/nu54-int02-flash.bin >/tmp/nu54-int02-sim.log 2>&1 &
+  SIM_PID=$!
+  sleep 2
+
+  # 3) opsd --dev의 devDeviceID(00000000-0000-4000-8000-000000000010)와 동일한 0x54b3 Ed25519 시드로
+  #    실 C 바이너리(nu54_fw_sim --identity-seed-hex)에서 RENTAL 진입(0x8d subOp=3) 후
+  #    RentalReturnConsole이 발급한 wipeNonce(32B hex)에 대해 0x8d subOp=4 128B 증명 생성:
+  DEV_ID_SEED=$(printf '%s' 'nu54-dev-device-ed25519-v3:00000000-0000-4000-8000-000000000010' | shasum -a 256 | awk '{print $1}')
+  echo "DEV_ID_SEED_SHA256_LEN=${#DEV_ID_SEED}"
+  # (검증 스크립트 또는 createSimBridgeServer({ identitySeedHex: DEV_ID_SEED })로
+  #  identityPubHex == opsd dev/info.devicePubKeyHex 일치 확인 -> 0x8d subOp=3(gen=1) -> 0x8d subOp=4(wipeNonce) 128B hex 획득)
+  ```
+  - **Chrome CDP (`:9222`) 실행 절차**:
+    1. 임시 프로필 Chrome으로 `http://127.0.0.1:5173/ops/` 접속 → **`대여 반납·초기화`** 탭 클릭 (`RentalReturnConsole`).
+    2. `지점 참조`(`00000000-0000-4000-8000-000000000001`), `기기 ID`(`00000000-0000-4000-8000-000000000010`), `대여 세대`(`1`), `하드월렛 보드 주소`(`dev/info.boardAddr`), `잔여 KRWC`(`0`) 입력 후 **`새 Wipe Nonce 생성`** 클릭하여 32B `wipeNonce` 발급.
+    3. 발급된 `wipeNonce`를 실 C-HAL `nu54_fw_sim`(`--identity-seed-hex "$DEV_ID_SEED"`)의 `0x8d subOp=4` 명령으로 서명하여 128B(256 hex chars) `wipeAttestationHex` 획득 → `RentalReturnConsole` 입력란에 붙여넣기 → 형식 검증 메시지(`0x8d 초기화 증명 형식 확인됨 · 모드 FACTORY(0x00) · zeroized=1`) 확인 → **`반납·잔액 역환전·초기화 확정 검토`** → **`반납·역환전·초기화 확정`** 클릭.
+    4. **중복 리플레이 차단 확인**: 동일한 128B `wipeAttestationHex`를 (a) 새로운 `wipeNonceB`로 재제출 (`400 Bad Request`), (b) 동일한 `assignmentId`로 재제출 (`409 Conflict`), (c) `wipeNonce = 0x00..00`으로 제출 (`400 Bad Request`)하여 모두 거부 확인.
+    5. **P01-Sim 브라우저 PCB UI 동시 검증**: 동일 Chrome CDP에서 새 탭으로 `http://127.0.0.1:8092/` 오픈 → `WS: LIVE` 상태 및 실시간 `0x8c` 24B 텔레메트리 확인 → `SW1` 버튼 클릭 후 4-LED/로그 갱신 확인.
+    6. 종료 후 `kill $OPSD_PID $WEB_PID $SIM_PID` 및 Chrome 정리, `lsof -nP -iTCP:8090,8092,5173,9222 -sTCP:LISTEN` 0건 확인.
+- **Expected Observable Output (`기대 관측 결과`)**:
+  - `POST /v2/operations/rental/00000000-0000-4000-8000-000000000001/00000000-0000-4000-8000-000000000010/redeem-wipe` 응답 **`200 OK`**, `settlement.wipeVerified === true`, UI 표 및 결과 카드에 **`0x8d 증명 검증됨`** (`검증 완료`) 배지 표시.
+  - 실 C-HAL 보드 상태 `deviceMode === 0 (FACTORY)`, `zeroized === 1`, `hasWallet === false`.
+  - P05 Web + P01-Sim PCB UI 양 탭 모두 Chrome CDP 기준 **`consoleErrors=0`, `uncaughtExceptions=0`, `httpErrors=0`, `favicon404=0`**, PCB UI `WS: LIVE` 텔레메트리 지연 `< 50ms`.
+- **Pass/Fail Criteria (`합격/불합격 판정 기준`)**: 실 C Ed25519 증명 `200 OK` + UI 검증 배지 확인, 리플레이 3종 100% 거부(`400`/`409`), 양쪽 브라우저 탭 콘솔/HTTP 오류 `0`건.
+- **Security / Failure-Mode Check (`보안·장애 네거티브 검증`)**:
+  - `0x8d` 128B 증명 중 서명 1바이트 변조 또는 다른 `wipeNonce` 재사용 시 서버가 `400 Bad Request`로 거부하고 `settlement` 상태를 변경하지 않음을 확인.
+  - `GET http://127.0.0.1:8092/v2/sim/flash` 조회 시 `0x54b3` 슬롯의 개인키 원문이 `secret: true, hex: null`로 마스킹되어 있음을 확인.
+- **Execution Mode (`Sim vs Physical`)**: 22:00 이전은 `nu54_fw_sim` C-HAL + `:8092` 브라우저 PCB UI; 22:00 이후 실물 보드에서는 실물 `0x54b3` 공개키가 등록된 `opsd`와 실물 BLE `0x8d subOp=4` 128B 증명으로 동일 `RentalReturnConsole` 경로 실행.
+
+---
+
+#### `TC-INT-03` `P02` (`emulator-5580`) ↔ `demo-gateway` ↔ `P09 placesd` (OSM 프록시·캐시·워터마크 차단) ↔ `P05 opsd` (정규화 공개 매장·메뉴 + 즉시 Tax-Free)
+- **Product/Scope**: `P02` (`com.nu54renter`, `ConsentGate`, `TravelMap`, `StoreFinder`, `TaxFreeCheckoutCard`) ↔ `deploy/demo` (`demo-gateway.mjs` `:8080`) ↔ `P09 placesd --dev` (`:8098`) ↔ `P05 opsd --dev` (`:8090`)
+- **검증 대상 제품 매트릭스**:
+
+| 송신 | 수신 | 검증 인터페이스 / 계약 |
+| :--- | :--- | :--- |
+| `P02` (`emulator-5580`, `NU54_P09_DEV_ORIGIN=http://127.0.0.1:8080`) | `demo-gateway` (`:8080`) → `P09 placesd` (`:8098`) | `GET /v1/regions`, `/v1/places?region=seoul`, `/v1/map`, `/v1/map/14/13972/6343.png` (OSM Standard + Humanitarian 폴백 + `wm-*` 워터마크 거부 + 원자적 PNG 디스크 캐시) |
+| `P02` (`TravelMap` 핀 → `매장 열기`) | `demo-gateway` (`:8080`) → `P05 opsd` (`:8090`) | `GET /v2/customer/stores/{branch}` (UUIDv4 `branchRef` + KST `status` 정규화) |
+| `P02` (`StorePage` → `메뉴 보고 주문`) | `demo-gateway` (`:8080`) → `P05 opsd` (`:8090`) | `GET /v2/customer/stores/{branch}/menu/0` (`expiresAt`·`shop`·`instantTaxRefund` 정규화, 레거시 등록 없이 실메뉴 로드) |
+
+- **Preconditions (`사전 조건`)**:
+  - `emulator-5580` (API 34 arm64) 부팅 완료(`adb devices -l`에서 `emulator-5580 device` 확인; 실물 기기 절대 미접촉).
+  - `bash deploy/demo/start-demo-stack.sh --with-gateway` 실행 중(`:8080`, `:8090`, `:8091`, `:8098` healthy).
+- **Exact Steps / Commands / UI (`실행 절차`)**:
+  ```bash
+  # 1) placesd OSM 프록시·디스크 캐시·Carto wm-* 워터마크 거부 단위 검증
+  (cd products/p09-travel-ai && go test -v -race ./internal/places -run 'TestMapProxy|TestRegionMatchesAndSeedDevCatalogEndpoints')
+
+  # 2) 게이트웨이 경유 실 서울 OSM 타일(upstream -> cache), 저작권 및 워터마크 부재 검증
+  rm -rf .tmp-demo-map-cache/14/13972/6343.png 2>/dev/null || true
+  curl -sSI http://127.0.0.1:8080/v1/map/14/13972/6343.png | grep -iE 'HTTP/|content-type|x-nu54-tile-source|etag'
+  curl -sSI http://127.0.0.1:8080/v1/map/14/13972/6343.png | grep -iE 'HTTP/|content-type|x-nu54-tile-source|etag'
+  curl -fsS http://127.0.0.1:8080/v1/map | jq .
+
+  # 3) P02 디버그 APK를 단일 오리진 게이트웨이로 바인딩하여 emulator-5580 전용 설치 + 역포트
+  NU54_P09_DEV_ORIGIN="http://127.0.0.1:8080" \
+    bash deploy/mobile/install-android-device.sh --app p02 --serial emulator-5580 --build
+  adb -s emulator-5580 reverse tcp:8080 tcp:8080
+  adb -s emulator-5580 reverse tcp:8081 tcp:8081
+  adb -s emulator-5580 reverse tcp:8090 tcp:8090
+  adb -s emulator-5580 reverse tcp:8091 tcp:8091
+  adb -s emulator-5580 reverse tcp:8092 tcp:8092
+  adb -s emulator-5580 reverse tcp:8098 tcp:8098
+
+  # 4) 앱 데이터 초기화(신규 ConsentGate 검증) 및 로그 버퍼 리셋 후 기동
+  adb -s emulator-5580 shell pm clear com.nu54renter
+  adb -s emulator-5580 logcat -c
+  adb -s emulator-5580 shell am start -n com.nu54renter/.MainActivity
+  ```
+  - **`emulator-5580` UI 워크스루 (모든 조작은 `adb -s emulator-5580` 명시)**:
+    1. **신규 `ConsentGate` 통과**: `시작하기 전에` 화면에서 필수 약관 동의 → `시작하기` 탭 → 즉시 홈 화면 렌더링 확인 (RN 0.87 Fabric `MissingViewState=0`, 백지 화면 0건).
+    2. **서울 OSM 지도 & 핀 시트**: Travel 지도 진입 → 워터마크 없는 서울 OpenStreetMap 거리 타일 및 `NU54 Seoul Flagship Cafe`(`면세`) 핀 확인 → 핀 탭 → 시트 내 1탭 외부 내비게이션 버튼(`네이버지도`, `카카오맵`, `Google Maps`) 및 `매장 열기` 노출 확인.
+    3. **공개 매장 페이지 → 실메뉴 → 즉시 Tax-Free 장바구니**: `매장 열기` 탭 → `NU54 Seoul Flagship Cafe` 공개 Store Page 렌더링 확인 → **`메뉴 보고 주문`** 탭 → 레거시 기기 등록 요구 없이 실메뉴(`Single Origin Coffee Beans 250g` **`22,000원`**, `Iced Americano` **`5,000원`**) 로드 확인 → `22,000원` 원두 장바구니 추가 → `tax-free-checkout-card` (`15,000원` 즉시 면세 기준 충족 및 세금 차감 안내) 노출 확인.
+    4. **런타임 크래시 스캔**:
+       ```bash
+       adb -s emulator-5580 logcat -d | grep -E "FATAL EXCEPTION|AndroidRuntime.*FATAL|MissingViewState|RedBox" || echo "ZERO_ANDROID_FATALS"
+       ```
+- **Expected Observable Output (`기대 관측 결과`)**:
+  - `placesd` 1차 타일 응답 `200 OK`, `Content-Type: image/png`, `X-NU54-Tile-Source: upstream` (실 OSM 256×256 PNG, `ETag`가 `wm-` / `W/"wm-` 접두가 아님), 2차 응답 `X-NU54-Tile-Source: cache`, `/v1/map` `attribution`에 `"© OpenStreetMap contributors"` 포함.
+  - `emulator-5580` UI에서 `ConsentGate` → OSM 서울 지도 → 핀 시트(`매장 열기`) → 공개 매장 → 실메뉴(`22,000원`, `5,000원`) → `tax-free-checkout-card` 전 단계 오류 없이 렌더링, `ZERO_ANDROID_FATALS`.
+- **Pass/Fail Criteria (`합격/불합격 판정 기준`)**: 워터마크 타일 수용 `0`건, HTTP `404`/`5xx` `0`건, `MissingViewState=0`, `FATAL EXCEPTION=0`.
+- **Security / Failure-Mode Check (`보안·장애 네거티브 검증`)**:
+  - `TestMapProxy`에서 Carto `ETag: "wm-..."` 및 약한 `W/"wm-..."` 워터마크 타일 응답을 즉시 거부하고 Humanitarian 폴백 또는 오프라인 스타일 PNG로 전환하는지 확인.
+  - `NU54_P09_DEV_ORIGIN`에 비루프백 평문 HTTP(`http://evil.example:8080`) 또는 경로 포함 URL 지정 시 빌드 도구(`build-tools/dev-travel-origin.js`)가 Fail-Closed 거부하는지 확인 (`test/travelDeployment.test.js`).
+- **Execution Mode (`Sim vs Physical`)**: 22:00 이전은 `emulator-5580` + 로컬 `demo-gateway(:8080)`; 22:00 이후 실물 폰 테스트 시 `adb -s <PHONE_SERIAL>` + `cloudflared` HTTPS 단일 오리진(`https://...`)으로 동일 경로 검증.
+
+---
+
+#### `TC-INT-04` `P02` (`emulator-5580`) ↔ `P09 recordsd` (AI 컨시어지·응급`119`) ↔ `P05 opsd` (HMAC 에스컬레이션) ↔ `P05 Web` (`Chrome CDP`) ↔ `P09` 폴러 ↔ `P02` 실시간 답변 왕복 루프
+- **Product/Scope**: `P02` (`TravelConciergeScreen`, `TravelMap`, `CustomerOrders`) ↔ `demo-gateway` (`:8080`) ↔ `P09 recordsd --dev` (`:8091`) ↔ `P05 opsd --dev` (`:8090`) ↔ `P05 Web` (`SupportQueue.tsx`, `:5173/ops/`) ↔ Chrome CDP (`:9222`) (+ 선택 라이브 OpenAI API)
+- **검증 대상 제품 매트릭스**:
+
+| 단계 | 송신 | 수신 | 검증 인터페이스 / 계약 |
+| :---: | :--- | :--- | :--- |
+| 1 | `P02` (`emulator-5580`) | `P09 recordsd` (`:8091`) | 콜드 `TravelMap`/`CustomerOrders` 액션 칩 이동, 응급 `119` 0-LLM 단락(`playbook_fallback`), PII 스크러빙(`ScrubPII`) |
+| 2 | `P09 recordsd` 아웃박스 워커 | `P05 opsd` (`:8090`) | `POST /v2/internal/support/escalate` (공유 HMAC-SHA256 + 타임스탬프 서명, 원문 PII 0건) |
+| 3 | 운영자 (`P05 Web` Chrome CDP) | `P05 opsd` (`:8090`) | `GET /v2/operations/support/tickets` → `POST /v2/operations/support/tickets/{id}/action` (`action: "reply"`) |
+| 4 | `P09 recordsd` 답변 폴러 (`1s`) | `P05 opsd` → `P02` | `GET /v2/internal/support/tickets/{id}/messages` → `AppendOperatorMessage` → `P02` 컨시어지 화면 실시간 렌더링 |
+
+- **Preconditions (`사전 조건`)**:
+  - `TC-INT-01` 스택(`start-demo-stack.sh --with-gateway`, 동일 `P05_SUPPORT_HMAC_SECRET`) + `P05 Web` (`127.0.0.1:5173/ops/`) + `emulator-5580`(`TC-INT-03` APK 설치 및 역포트 완료) + Chrome CDP (`:9222`).
+  - 라이브 OpenAI 검증 시 셸에 `OPENAI_API_KEY` export (미설정 시 `--allow-fallback` 모드로 결정론 폴백 검증).
+- **Exact Steps / Commands / UI (`실행 절차`)**:
+  ```bash
+  # 1) 백엔드 Travel-GPT + PII 스크러빙 + 응급 119 0-LLM + 리캡 자동화 스모크 (11/11)
+  #    - OPENAI_API_KEY 설정 시: --require-openai
+  #    - 미설정 시:              --allow-fallback
+  if [[ -n "${OPENAI_API_KEY:-}" ]]; then
+    node deploy/demo/verify-travel-gpt.mjs --gateway http://127.0.0.1:8080 --require-openai
+  else
+    node deploy/demo/verify-travel-gpt.mjs --gateway http://127.0.0.1:8080 --allow-fallback
+  fi
+
+  # 2) P09 recordsd <-> P05 opsd 아웃박스/폴러 Go -race 회귀
+  (cd products/p09-travel-ai && go test -v -race ./cmd/recordsd -run 'Test.*Escalat|Test.*Reply|Test.*Dev')
+  ```
+  - **라이브 왕복 루프 (`emulator-5580` ↔ `Chrome CDP :9222`)**:
+    1. **`P02` 콜드 액션 칩 & 응급 `119` 0-LLM 단락**: `emulator-5580`의 `P02`에서 AI 컨시어지 진입(`concierge` 동의 부여) → (a) 초기(콜드) 상태에서 `TravelMap` 이동 칩 탭(데드락 없이 지도 이동 확인 후 복귀), (b) `CustomerOrders` 매장 디렉터리 칩 탭(HTTP `404=0` 확인 후 복귀), (c) `"불이 났어요 119 도와주세요"` 전송 → 즉시 적색 응급 배너(`112`/`119`/`1330` 안내, OpenAI 호출 `0회`, `< 50ms`) 확인.
+    2. **`P02` PII 포함 상담 및 상담원 연결 (`escalate`)**: `"전화 010-1234-5678 여권 M12345678 면세 영수증 확인 부탁드립니다"` 전송 후 **상담원 연결** 버튼 탭 → `P09 recordsd` 아웃박스가 PII 스크러빙 후 `opsd`로 HMAC 에스컬레이션 전송.
+    3. **`P05 Web` Chrome CDP 운영자 답변**: Chrome CDP(`:9222`)에서 `http://127.0.0.1:5173/ops/` → **`실시간 상담`** (`SupportQueue`) 탭 선택 → `새로고침` 클릭 → 신규 `P09` 티켓 선택 → 원문 전화/여권번호가 마스킹(`[REDACTED_PHONE]`/`[REDACTED_PASSPORT]`/`***`)된 것을 확인 → `관광객 답변 / 해결 메모`에 `"확인했습니다. 명동 플래그십 데스크에서 즉시 영수증을 재발급해 드리겠습니다."` 입력 → **`답변 전송 (Reply)`** 클릭 (`consoleErrors=0`, `httpErrors=0`).
+    4. **`P09` 폴러 → `P02` 실시간 수신 확인**: 3초 이내(`ReplySyncInterval = 1s`) `emulator-5580`의 `P02` 컨시어지 대화 스레드에 운영자 답변 문구가 그대로 표시됨을 확인.
+- **Expected Observable Output (`기대 관측 결과`)**:
+  - `verify-travel-gpt.mjs` **`11/11 PASS (exit 0)`** (`--require-openai` 시 추천/컨시어지/리캡 `provider: "openai"`, 응급 `119`는 `provider: "playbook_fallback"`, `piiLeakDetected: false`).
+  - `P05 Web` `SupportQueue`에 티켓 노출 + `POST /v2/operations/support/tickets/{id}/action` `200 OK` + 3초 내 `P02` UI에 운영자 답변 실시간 표시.
+  - Chrome CDP `consoleErrors=0, httpErrors=0` 및 `emulator-5580` `FATAL=0`.
+- **Pass/Fail Criteria (`합격/불합격 판정 기준`)**: 왕복 메시지 유실 `0`건, 응답 동기화 `≤ 3초`, 원문 전화/여권 PII 유출 `0`건, 응급 `119` OpenAI 외부 호출 `0`회.
+- **Security / Failure-Mode Check (`보안·장애 네거티브 검증`)**:
+  - 잘못된 HMAC 서명으로 `POST http://127.0.0.1:8090/v2/internal/support/escalate` 호출 시 `401 Unauthorized` 거부 확인:
+    ```bash
+    curl -sS -o /dev/null -w "%{http_code}\n" -X POST http://127.0.0.1:8090/v2/internal/support/escalate \
+      -H 'Content-Type: application/json' -H 'X-NU54-Timestamp: 1700000000' -H 'X-NU54-Signature: deadbeef' \
+      -d '{"escalationRef":"00000000-0000-4000-8000-000000000999","sourceProduct":"p09","message":"forged"}'
+    ```
+  - `.tmp-demo-logs/*.log` 및 `adb -s emulator-5580 logcat -d` 내 `OPENAI_API_KEY`(`sk-`) 및 원문 `010-1234-5678`/`M12345678` 유출 **0건** 확인.
+- **Execution Mode (`Sim vs Physical`)**: 22:00 이전은 `emulator-5580` + 로컬 `P05 Web(:5173)`; 22:00 이후는 실물 폰 + Vercel `/ops/` 또는 로컬 Vite로 동일 양방향 루프 실행.
+
+---
+
+#### `TC-INT-05` `P09 placesd` ↔ `P05 opsd` mTLS 예약 홀드 & 잔여 좌석(Last-Seats) 정원 강제 통합 검증
+- **Product/Scope**: `P09 placesd` (Ed25519 서명 카탈로그, `nu54_p09_public`/`nu54_p09_publisher`) ↔ `P05 opsd` (`internal/commerce` mTLS 예약 홀드) ↔ `P10` (`migrate.py p05`/`p09`) ↔ PostgreSQL 15 ([test_travel_booking_integration.py](../../scripts/test_travel_booking_integration.py))
+- **검증 대상 제품 매트릭스**:
+
+| 송신 | 수신 | 검증 인터페이스 / 계약 |
+| :--- | :--- | :--- |
+| `P10 migrate.py` | PostgreSQL 15 (`nu54_commerce_travel`, `nu54_p09_travel`) | `p05` + `p09` 스키마 격리 적용 및 `nu54_p09_public`/`nu54_p09_publisher` 최소 권한 역할 분리 |
+| `placesd` (서명 설치 및 기동) | `P05 internal/commerce` (`TestTravelPublicLookupAndLastSeatsTLS`) | `GET /v1/regions`, `/v1/region-options`, `/v1/map`, `/v1/places` 공개 카탈로그 조회 → `branchRef` 연계 |
+| `P05` 예약 클라이언트 (mTLS) | `P05 opsd` 예약 홀드 엔진 | 지점 예약 홀드 생성, 정수 원화(`whole_won`) 금액 검증, 잔여 좌석(Last-Seats) 동시성/정원 초과 차단 |
+
+- **Preconditions (`사전 조건`)**:
+  - PostgreSQL 15+ 로컬 바이너리(`initdb`, `pg_ctl`, `psql`, `createdb`; 필요 시 `POSTGRES_BIN=/opt/homebrew/opt/postgresql@15/bin`), Go 1.26+, `openssl`, Python 3.
+- **Exact Steps / Commands (`실행 절차`)**:
+  ```bash
+  # 일회용 PG15 생성 -> p05/p09 마이그레이션 -> Ed25519 서명 카탈로그 placesd 기동 ->
+  # P05 mTLS 예약 홀드/Last-Seats 검증 -> P09 places 발행 테스트 -> 자동 정리
+  POSTGRES_BIN="${POSTGRES_BIN:-$(brew --prefix postgresql@15 2>/dev/null)/bin}" \
+    python3 -B scripts/test_travel_booking_integration.py
+  ```
+- **Expected Observable Output (`기대 관측 결과`)**:
+  - `placesd`가 Ed25519 서명 검증 후 카탈로그를 설치하고 `/v1/regions` (`["seoul"]`), `/v1/region-options` (`[{"code":"seoul","name":"서울"}]`), `/v1/map`, `/v1/map/0/0/0.png` PNG 바이트 일치 확인.
+  - `go test -count=1 -v ./products/p05-operations-backoffice/internal/commerce -run '^TestTravel'` 전원 PASS (`TestTravelPublicLookupAndLastSeatsTLS` 9/9, `TestTravelHoldAmountsAreWholeWon`, `TestTravelRejectsWrongModeAndMixedCommerceEnvelope`, `TestTravelLegRequestsBindExistingBookingOnly`).
+  - `go test -count=1 -v ./products/p09-travel-ai/internal/places` 전원 PASS, 스크립트 종료 코드 **`0`**.
+- **Pass/Fail Criteria (`합격/불합격 판정 기준`)**: 하위 테스트 실패/스킵 `0`건, 종료 후 임시 PG15/placesd 프로세스 잔존 `0`건.
+- **Security / Failure-Mode Check (`보안·장애 네거티브 검증`)**:
+  - 잔여 좌석(Last-Seats) 한도를 초과하는 추가/동시 예약 홀드 요청이 Fail-Closed 거부(초과 예약 0건)됨을 확인.
+  - 잘못된 커머스 모드 또는 혼합 엔벨로프 요청, 기존 예약과 무관한 레그 바인딩 시도가 즉시 거부됨을 확인.
+  - 읽기 전용 `travelread` (`nu54_p09_public`) 역할로는 카탈로그 설치(`INSERT`) 불가 확인.
+- **Execution Mode (`Sim vs Physical`)**: 하드웨어 비의존(로컬 일회용 PG15 + 실제 Go `placesd`/`commerce` 바이너리).
+
+---
+
+#### `TC-INT-06` `P06` Dual-Anvil (`11155111` + `8283`) ↔ `P05 opsd` (mTLS PG15) ↔ `P04` 키오스크 ↔ `P02` 결제·에스크로·반환 ↔ `P07` 라이브 듀얼체인 인덱서 & Explorer CORS
+- **Product/Scope**: `P01-FW` C 코어 (`order-board` ×3) ↔ `P02` ↔ `P04` ↔ `P05` (mTLS PG15) ↔ `P06` (Dual-Anvil `11155111` + `8283`) ↔ `P07` (`indexer` & `indexer charge-exchange`) ([test_order_flow.py](../../scripts/test_order_flow.py))
+- **검증 대상 제품 매트릭스**:
+
+| 계층 | 상호작용 제품 | 검증 인터페이스 / 계약 |
+| :--- | :--- | :--- |
+| 상용 3-토큰 주문 흐름 | `P01-FW` C ↔ `P02` ↔ `P04` ↔ `P05` (mTLS PG15) ↔ `P06` Anvil ↔ `P07` | `usd`/`won`/`krwc` 3종 토큰 합계 **28/28** 통합 플로우(등록·충전·키오스크 결제·보드 거절·중복 락·분쟁·수도꼭지·송금·반납 차단·거부 지점) |
+| 듀얼체인 환전·역환전 인덱싱 | `P06` Dual-Anvil (`11155111` + `8283`) ↔ `P07 indexer charge-exchange` (`:8081`) | Sepolia `ChargeDeposit`/`WonRedeem` + StableNet `WonPool`/`WonReturnVault` 이벤트 동기화 → `GET/OPTIONS /v2/explorer/exchange` CORS & 온체인 잔액 1:1 대사 |
+
+- **Preconditions (`사전 조건`)**:
+  - PostgreSQL 15+ (`POSTGRES_BIN`), Foundry (`forge`, `anvil`, `cast`), Go 1.26+, CMake, OpenSSL 3, Node.js ≥ 22.
+  - 포트 `8081`, `18545`, `18546` 유휴 상태.
+- **Exact Steps / Commands (`실행 절차`)**:
+  ```bash
+  # 1) 3-토큰(usd/won/krwc) 전 제품 상용 주문·에스크로·반납 28/28 통합 흐름
+  POSTGRES_BIN="${POSTGRES_BIN:-$(brew --prefix postgresql@15 2>/dev/null)/bin}" \
+    python3 -B scripts/test_order_flow.py --token all
+
+  # 2) P06 Dual-Chain Swap & Escrow Foundry 정합성 + P07 Dual-Chain Indexer & CORS 단위/HTTP 검증
+  python3 -B scripts/contract_test_workspace.py p06 -- --match-contract 'DualChainSwapFlowTest|ChargeFlowTest|WonReturnVaultTest|WonRedeemTest'
+  (cd products/p07-indexer && go test -v -race -count=1 ./internal/chainview -run '^TestExchange|^TestContractsAndTopics|^TestMigration02[234]|^TestPostgresChargeExchange')
+
+  # 3) 라이브 Dual-Anvil(11155111 :18545 + 8283 :18546) + PG15 + p07-indexer charge-exchange(:8081) 실동기화 검증:
+  #    - anvil --host 127.0.0.1 --port 18545 --chain-id 11155111 --silent &
+  #    - anvil --host 127.0.0.1 --port 18546 --chain-id 8283     --silent &
+  #    - 일회용 PG15 생성 및 migrate.py p07 (001..024) 적용 후, TestUSDC3009/ChargeDeposit/WonRedeem(:18545) 및
+  #      TestKRW3009/WonPool/OrderEscrow/WonReturnVault(:18546) 배포 + 정방향/에스크로/역환전 채굴
+  #    - 아래 환경변수로 indexer charge-exchange 기동:
+  #      P07_CHAINVIEW_DATABASE_URL="<PG_INGEST_DSN>" \
+  #      P07_PUBLIC_DATABASE_URL="<PG_PUBLIC_DSN>" \
+  #      P07_PUBLIC_HTTP_ADDR="127.0.0.1:8081" \
+  #      P07_CORS_ORIGIN="http://127.0.0.1:5173" \
+  #      P07_EXCHANGE_11155111_RPC="http://127.0.0.1:18545" \
+  #      P07_EXCHANGE_8283_RPC="http://127.0.0.1:18546" \
+  #      P07_EXCHANGE_START_BLOCK="1" \
+  #      P07_CHARGE_DEPOSIT_ADDR="<ADDR>" P07_WON_REDEEM_ADDR="<ADDR>" \
+  #      P07_WON_POOL_ADDR="<ADDR>" P07_WON_RETURN_VAULT_ADDR="<ADDR>" \
+  #      go run ./products/p07-indexer/cmd/indexer charge-exchange
+  #    - 동기화 후 CORS 허용/차단 및 depositId/redeemId 온체인 잔액 대사 검증:
+  #      curl -fsSI -H "Origin: http://127.0.0.1:5173" "http://127.0.0.1:8081/v2/explorer/exchange"
+  #      curl -fsS  -H "Origin: http://127.0.0.1:5173" "http://127.0.0.1:8081/v2/explorer/exchange" \
+  #        | jq '{deposits: [.deposits[] | {depositId, state, wonPaid, blockHeight8283, blockHeight11155111}], redeems: [.redeems[] | {redeemId, state, blockHeight8283, blockHeight11155111}]}'
+  #      curl -sS -o /dev/null -w "evil_origin_options=%{http_code}\n" -X OPTIONS -H "Origin: https://evil.example" "http://127.0.0.1:8081/v2/explorer/exchange"
+  ```
+- **Expected Observable Output (`기대 관측 결과`)**:
+  - `test_order_flow.py --token all`: **`PASS order flow (all): 28 of 28 flows`** (3종 토큰 모두 0실패, 키오스크·보드·서버·인덱서·컨트랙트 전수 일치).
+  - 라이브 Dual-Anvil + `indexer charge-exchange`: `GET /v2/explorer/exchange` **`200 OK`**, `Access-Control-Allow-Origin: http://127.0.0.1:5173`, Sepolia `ChargeDeposit`/`WonRedeem` 및 StableNet `WonPool`/`WonReturnVault` 이벤트가 `depositId`/`redeemId` 기준으로 단일 병합 조회되며, `cast call`로 조회한 온체인 `TestKRW3009`/`TestUSDC3009` 잔액과 **0 wei 오차** 일치.
+- **Pass/Fail Criteria (`합격/불합격 판정 기준`)**: `28/28` 상용 플로우 PASS, 듀얼체인 인덱서 병합 잔액 오차 `0 wei`, 허용 오리진 CORS `200`/`204`, 비인가 오리진 `OPTIONS` **`403`** + ACAO 헤더 부재.
+- **Security / Failure-Mode Check (`보안·장애 네거티브 검증`)**:
+  - `P07_CORS_ORIGIN` 미설정 또는 비허용 오리진(`https://evil.example`) 요청 시 `OPTIONS` `403` 및 `Access-Control-Allow-Origin` 헤더 미반환(Fail-Closed).
+  - `test_order_flow.py` 내 보드 거절(`refused on the board`), 중복 락(`duplicate lock`), 미결 주문 중 반납 차단(`return, blocked`), 거부 지점(`refused branch`) 시나리오 100% 차단 확인.
+  - 종료 후 `anvil`, `postgres`, `indexer` 임시 프로세스 및 `:8081`, `:18545`, `:18546` 점유 `0`건 확인.
+- **Execution Mode (`Sim vs Physical`)**: 로컬 Dual-Anvil + C 펌웨어 코어(하드웨어 불필요); 공개 시험망 전환 시 RPC URL만 StableNet `8283` + Sepolia `11155111`로 교체(`TC-P06-06`/`TC-P07-04`).
+
+---
+
+#### `TC-INT-07` `P03` 라이브 3-자 Cloud MPC 클러스터 (`mpc-participant`×3 + `mpc-coordinator`) ↔ PG15 전 수명주기
+- **Product/Scope**: `P03` (`cmd/mpc-coordinator`, `cmd/mpc-participant`, `internal/ceremony`, `internal/wallet`) ↔ `P10` (`migrate.py p03`) ↔ PostgreSQL 15 ([run_postgres.py](../../products/p03-cloud-mpc-wallet/test/run_postgres.py))
+- **검증 대상 제품 매트릭스**:
+
+| 송신 | 수신 | 검증 인터페이스 / 계약 |
+| :--- | :--- | :--- |
+| `run_postgres.py` + `migrate.py p03` | PostgreSQL 15 (`wallet_mpc` 스키마 `001..006`) | 신선 마이그레이션 + `test/check_upgrade.py` 업그레이드 상태 보존 |
+| `mpc-coordinator` | `mpc-participant` ×3 (실 프로세스 mTLS) | 3-자 DKG, 임계치 서명, 동일 주소 유지 세대 재공유, `NU54_P03_MULTI=1` 다중 세레모니 동시성 |
+| 독립 거절·복구 게이트웨이 (mTLS) | `P03` Wallet/Recovery 엔진 | `TestPostgresRecoveryRefusalAndReview` (W21/W22 거절·동결·운영자 1회 재심사) |
+
+- **Preconditions (`사전 조건`)**:
+  - Go 1.26+, PostgreSQL 15+ 로컬 바이너리(`POSTGRES_BIN`), Python 3.
+- **Exact Steps / Commands (`실행 절차`)**:
+  ```bash
+  # 일회용 PG15 기동 -> migrate.py p03 -> check_upgrade.py -> TestPostgresWallet(16/16) ->
+  # TestPostgresRecoveryRefusalAndReview -> TestRealCeremonies(단건) -> TestRealCeremonies(MULTI=1) 전수 실행
+  POSTGRES_BIN="${POSTGRES_BIN:-$(brew --prefix postgresql@15 2>/dev/null)/bin}" \
+    python3 -B products/p03-cloud-mpc-wallet/test/run_postgres.py
+  ```
+- **Expected Observable Output (`기대 관측 결과`)**:
+  - `migrate.py p03` (`001..006`) 및 `test/check_upgrade.py` 업그레이드 보존 **PASS**.
+  - `TestPostgresWallet` **16/16 PASS**, `TestPostgresRecoveryRefusalAndReview` **PASS**.
+  - `TestRealCeremonies` 단건(실 mTLS 3-자 DKG + 서명 + 재공유) **PASS** 및 `NU54_P03_MULTI=1` 다중 계정·세레모니 동시성 **PASS**, 종료 코드 **`0`**.
+- **Pass/Fail Criteria (`합격/불합격 판정 기준`)**: 5단계 통합 스위트 전수 PASS, 재공유 전후 공개키/주소 불일치 `0`건, 종료 후 임시 PG15/MPC 프로세스 `0`건.
+- **Security / Failure-Mode Check (`보안·장애 네거티브 검증`)**:
+  - 구세대 참가자 서명 시도 세대 펜스 차단, 거절(`refusal`) 이후 후보 활성화 차단 및 지정 복구 운영자 리뷰(`POST /v1/recovery/reviews`) 없이는 재개 불가 확인.
+  - 다중 계정(`MULTI=1`) 간 교차 세션/토큰 접근 거부, Vault(`0700`)/AES 키(`0600`) 외부 평문 share 유출 `0`건 확인.
+- **Execution Mode (`Sim vs Physical`)**: 클라우드/서버 독립 트랙(하드웨어 보드 비의존, 실 로컬 멀티프로세스 mTLS + PG15).
+
+---
+
+#### `TC-INT-08` `P08` 마켓 서비스 (`marketd`) ↔ Anvil `8283` ↔ PG15 ↔ `P01` 호스트 EVM 서명기 (`test_device_evm`) + Keeper 재시작 + 라이브 HTTP
+- **Product/Scope**: `P08` (`cmd/marketd`, `internal/market`, Solidity) ↔ `P01-FW` (`products/p01-device-firmware/test` 네이티브 C `test_device_evm`) ↔ `P10` (`migrate.py p08`) ↔ Anvil `8283` ↔ PostgreSQL 15 ([anvil.sh](../../products/p08-market-services/test/anvil.sh))
+- **검증 대상 제품 매트릭스**:
+
+| 송신 | 수신 | 검증 인터페이스 / 계약 |
+| :--- | :--- | :--- |
+| `P08` 통합 하네스 (`test/anvil.sh`) | `P01-FW` `test_device_evm` (호스트 C 바이너리) | CMake 빌드된 실 P01 EVM 서명 바이너리가 격리 마켓 EIP-712 견적·트랜잭션 서명 |
+| `marketd keeper` | Anvil `8283` ↔ PG15 (`nu54_p08_keeper`) | 격리 스왑/LP/포지션/펀딩 실행, Keeper 강제 종료 후 재시작 시 중복 정산 없는 대사 복구 |
+| HTTP 클라이언트 | `marketd deploy` + `marketd serve` (`127.0.0.1:8284`) | `GET /v1/profile` (`chainId: 8283`, `p08-isolated-8283-v1`), `GET /v1/wallet/{address}` 라이브 응답 |
+
+- **Preconditions (`사전 조건`)**:
+  - Foundry (`anvil`, `forge`, `cast`), PostgreSQL 15+ (`POSTGRES_BIN`), Go 1.26+, CMake, OpenSSL 3.
+  - 포트 `8284`, `18283` 유휴 상태.
+- **Exact Steps / Commands (`실행 절차`)**:
+  ```bash
+  # 1) 일회용 PG15 + migrate.py p08 + 최소 권한 역할(nu54_p08_keeper/inspector) 준비 후
+  #    P01 호스트 서명기(test_device_evm) + Anvil 8283 + Keeper 재시작 통합 테스트 실행
+  PG_BIN="${POSTGRES_BIN:-$(brew --prefix postgresql@15 2>/dev/null)/bin}"
+  WORK=$(mktemp -d /tmp/nu54-int08.XXXXXX)
+  trap 'if [[ -d "$WORK/pgdata" ]]; then "$PG_BIN/pg_ctl" -D "$WORK/pgdata" -m immediate stop >/dev/null 2>&1 || true; fi; rm -rf "$WORK"' EXIT
+  mkdir -p "$WORK/sock" && chmod 0700 "$WORK/sock"
+  "$PG_BIN/initdb" -D "$WORK/pgdata" -A trust --no-locale --encoding=UTF8 >/dev/null
+  "$PG_BIN/pg_ctl" -D "$WORK/pgdata" -l "$WORK/pg.log" -o "-k $WORK/sock -p 15488 -c listen_addresses=''" start >/dev/null
+  "$PG_BIN/createdb" -h "$WORK/sock" -p 15488 p08_int
+  P08_MIGRATION_DATABASE_URL="host=$WORK/sock port=15488 dbname=p08_int sslmode=disable" \
+    python3 -B products/p10-platform/database/migrate.py p08
+  "$PG_BIN/psql" -h "$WORK/sock" -p 15488 -d p08_int -v ON_ERROR_STOP=1 -c \
+    "CREATE ROLE marketkeeper LOGIN IN ROLE nu54_p08_keeper; CREATE ROLE marketreader LOGIN IN ROLE nu54_p08_inspector;"
+
+  # test/anvil.sh는 P08_TEST_BOARD_SIGNER 미설정 시 ../p01-device-firmware/test에서 test_device_evm을 자동 빌드해 연동함
+  P08_TEST_DATABASE_URL="host=$WORK/sock port=15488 dbname=p08_int user=marketkeeper sslmode=disable" \
+  P08_TEST_INSPECT_DATABASE_URL="host=$WORK/sock port=15488 dbname=p08_int user=marketreader sslmode=disable" \
+    make -C products/p08-market-services market-integration
+
+  # 2) 라이브 Anvil 8283 + marketd deploy + marketd serve(:8284) HTTP 엔드포인트 검증
+  anvil --host 127.0.0.1 --port 18283 --chain-id 8283 --silent >"$WORK/anvil.log" 2>&1 &
+  ANVIL_PID=$!
+  sleep 2
+  (cd products/p08-market-services && \
+    P08_RPC="http://127.0.0.1:18283" \
+    P08_ADMIN_KEY="ac0974bec39a17e36ba4a6b4d238ff944bacb478cbed5efcae784d7bf4f2ff80" \
+    P08_QUOTE_SIGNER="0x70997970C51812dc3A010C7d01b50e0d17dc79C8" \
+    P08_PUBLISHER_A="0x3C44CdDdB6a900fa2b585dd299e03d12FA4293BC" \
+    P08_PUBLISHER_B="0x90F79bf6EB2c4f870365E785982E1f101E93b906" \
+    P08_KEEPER="0x15d34AAf54267DB7D7c367839AAf71A00a2C6A65" \
+    go run ./cmd/marketd deploy >"$WORK/profile.json" && \
+    P08_RPC="http://127.0.0.1:18283" \
+    P08_PROFILE="$WORK/profile.json" \
+    P08_QUOTE_KEY="59c6995e998f97a5a0044966f0945389dc9e86dae88c7a8412f4603b6b78690d" \
+    P08_HTTP_ADDR="127.0.0.1:8284" \
+    go run ./cmd/marketd serve >"$WORK/serve.log" 2>&1 &)
+  sleep 3
+  curl -fsS http://127.0.0.1:8284/v1/profile | jq '{chainId, profile, market}'
+  curl -fsS http://127.0.0.1:8284/v1/wallet/0xf39Fd6e51aad88F6F4ce6aB8827279cffFb92266 | jq .
+  pkill -f "marketd serve" 2>/dev/null || true
+  kill "$ANVIL_PID" 2>/dev/null || true
+  ```
+- **Expected Observable Output (`기대 관측 결과`)**:
+  - `TestIsolatedMarketExecutionAndKeeperRestart` **PASS** (P01 C `test_device_evm` 서명 + Anvil `8283` 격리 실행 + Keeper 재시작 대사 일치).
+  - `GET http://127.0.0.1:8284/v1/profile` **`200 OK`** (`chainId: 8283`, `p08-isolated-8283-v1`), `GET /v1/wallet/0xf39F...2266` **`200 OK`**.
+- **Pass/Fail Criteria (`합격/불합격 판정 기준`)**: 통합 테스트 및 라이브 HTTP `100% PASS`, 중복 Keeper 작업 `0`건, 종료 후 임시 Anvil/PG/`marketd` 잔존 `0`건.
+- **Security / Failure-Mode Check (`보안·장애 네거티브 검증`)**:
+  - `P08_TEST_DATABASE_URL`을 슈퍼유저가 아닌 최소 권한 `nu54_p08_keeper` 역할로 실행하여 Keeper가 예치금 인출/가격 발행 권한 없이 동작함을 확인.
+  - 잘못된 주소 형식 `GET http://127.0.0.1:8284/v1/wallet/not-an-address` 요청 시 `400`/`404` 거부 확인; 테스트용 Anvil 기본 키 외 실키 미사용 확인.
+- **Execution Mode (`Sim vs Physical`)**: 격리 2차 트랙(로컬 Anvil `8283` + 호스트 C `test_device_evm` + PG15).
+
+---
+
+#### `TC-INT-09` `P10` 크로스-언어 프로토콜 적합성 (`C`/`Go`/`TS`/`Solidity`) + 6제품 통합 PG15 컴포지션 (`p09/022` 포함) + Supabase `anon`/`authenticated` RLS 격리 드라이런
+- **Product/Scope**: `P10` (`harness/run_conformance.py`, `test_abi_manifest_parity.py`, [test_composition.py](../../products/p10-platform/database/test_composition.py), `field-purpose.json`) ↔ `P03`+`P05`+`P07`+`P08`+`P09`([022_place_tax_free_capabilities.sql](../../products/p09-travel-ai/migrations/022_place_tax_free_capabilities.sql))+`P10` ↔ `deploy/supabase` ([migrate-supabase.sh](../../deploy/supabase/migrate-supabase.sh), `00-preflight-and-lockdown.sql`)
+- **검증 대상 제품 매트릭스**:
+
+| 검증 계층 | 참여 제품 | 검증 인터페이스 / 계약 |
+| :--- | :--- | :--- |
+| 크로스-언어 프로토콜 & ABI | `P01-FW`(C) · `P05`/`P07`(Go) · `P02`/`P04`(TS) · `P06`(Solidity) · `P10` | `run_conformance.py` **14/14**, `test_abi_manifest_parity.py` **7/7** |
+| 단일 PG15 6-제품 공존 | `P03`(`001..006`) + `P05`(`001..132`) + `P07`(`001..024`, `024_charge_exchange_contest_resolution.sql`) + `P08`(`001..002`) + `P09`(`001..022`) + `P10`(`001..013`) | 0 스키마 충돌, 0 교차 소유자 FK, `field-purpose.json` 100% 일치, `travel.place` `tax_free`/`instant_tax_free` 제약 반영 |
+| Supabase RLS 격리 드라이런 | `deploy/supabase/migrate-supabase.sh` + `00-preflight-and-lockdown.sql` | 시뮬레이션 `anon`/`authenticated` 역할 기준 `public_create_revoked=t \| legacy_rls_enabled=6/6 \| anon_privs=0` |
+
+- **Preconditions (`사전 조건`)**:
+  - PostgreSQL 15+ (`POSTGRES_BIN`), Python 3, Go 1.26+, Node.js ≥ 22, Foundry (`forge`), CMake.
+- **Exact Steps / Commands (`실행 절차`)**:
+  ```bash
+  # 1) 크로스-언어 프로토콜 적합성 (14/14) & ABI 매니페스트 패리티 (7/7)
+  make conformance
+  python3 -B -m unittest products/p10-platform/harness/test_abi_manifest_parity.py
+
+  # 2) 단일 PostgreSQL 15 내 6개 제품 전수 마이그레이션(p09/022 포함) & field-purpose.json 컴포지션 검증
+  PATH="${POSTGRES_BIN:-$(brew --prefix postgresql@15 2>/dev/null)/bin}:$PATH" \
+    bash -c 'cd products/p10-platform/database && python3 -B test_migrate.py && python3 -B test_owner_migrations.py && python3 -B test_composition.py'
+
+  # 3) 로컬 PG15 Supabase anon/authenticated RLS 격리 드라이런 (deploy/supabase/migrate-supabase.sh)
+  PG_BIN="${POSTGRES_BIN:-$(brew --prefix postgresql@15 2>/dev/null)/bin}"
+  WORK=$(mktemp -d /tmp/nu54-int09-supa.XXXXXX)
+  trap 'if [[ -d "$WORK/pgdata" ]]; then "$PG_BIN/pg_ctl" -D "$WORK/pgdata" -m immediate stop >/dev/null 2>&1 || true; fi; rm -rf "$WORK"' EXIT
+  "$PG_BIN/initdb" -D "$WORK/pgdata" -U postgres -A trust --no-locale --encoding=UTF8 >/dev/null
+  "$PG_BIN/pg_ctl" -D "$WORK/pgdata" -l "$WORK/pg.log" -o "-h 127.0.0.1 -p 15489 -k $WORK" start >/dev/null
+  "$PG_BIN/psql" -h 127.0.0.1 -p 15489 -U postgres -d postgres -v ON_ERROR_STOP=1 <<'SQL'
+  CREATE ROLE anon NOLOGIN;
+  CREATE ROLE authenticated NOLOGIN;
+  ALTER DEFAULT PRIVILEGES FOR ROLE postgres IN SCHEMA public GRANT SELECT ON TABLES TO anon, authenticated;
+  SQL
+  cat >"$WORK/pg_service.conf" <<EOF
+  [nu54-local-dryrun]
+  host=127.0.0.1
+  port=15489
+  dbname=postgres
+  user=postgres
+  sslmode=disable
+  EOF
+  printf '127.0.0.1:15489:postgres:postgres:unused\n' >"$WORK/pgpass"
+  chmod 0600 "$WORK/pgpass"
+  PATH="$PG_BIN:$PATH" PGSERVICEFILE="$WORK/pg_service.conf" PGPASSFILE="$WORK/pgpass" \
+    bash deploy/supabase/migrate-supabase.sh --service nu54-local-dryrun
+  ```
+- **Expected Observable Output (`기대 관측 결과`)**:
+  - `run_conformance.py` **`14/14 PASS (0 skipped)`**, `test_abi_manifest_parity.py` **`7/7 PASS`**.
+  - `test_migrate.py` (4/4), `test_owner_migrations.py` (`p07 001..024` + `p10 001..013`), `test_composition.py` 전원 PASS (`p07` `024_charge_exchange_contest_resolution.sql` 및 `p09` `022_place_tax_free_capabilities.sql` 포함, 스키마·RBAC·`field-purpose.json` 드리프트 `0`건).
+  - `migrate-supabase.sh` 드라이런 출력에 정확히 **`public_create_revoked=t | legacy_rls_enabled=6/6 | anon_privs=0`** 및 `DONE:` 표시.
+- **Pass/Fail Criteria (`합격/불합격 판정 기준`)**: 적합성·ABI·6제품 DB 컴포지션 `100% PASS`, `anon_privs=0`, 교차 소유자 외래키 `0`건.
+- **Security / Failure-Mode Check (`보안·장애 네거티브 검증`)**:
+  - `PGPASSFILE` 권한을 `0644`로 변경 시 `migrate-supabase.sh`가 실행 즉시 거부(`MUST be 600`)함을 확인.
+  - `field-purpose.json` 미등록 컬럼 추가 시 `test_composition.py`의 `refuse_uncatalogued_field`가 마이그레이션을 자동 롤백함을 확인.
+  - 드라이런 DB에서 `SET ROLE anon; SELECT * FROM public.merchants;` 실행 시 권한 거부(`permission denied`) 확인.
+- **Execution Mode (`Sim vs Physical`)**: 로컬 PG15 완결 검증; 실 Supabase 클라우드 배포 시 `--service nu54-supabase-migrator`로 동일 스크립트 승격(`TC-P10-05`).
+
+---
+
+#### `TC-INT-10` 듀얼 모바일 앱 (`P04` 키오스크 + `P02` `won-wallet` 더미 보드) `emulator-5580` 라이브 런타임 + `P01-Sim` 차분 패리티 & 6종 장애 주입
+- **Product/Scope**: `P01-Sim` ([Makefile](../../products/p01-device-simulator/Makefile), `test/bridge_e2e.test.ts`, `test/c_hal_unit.c`) ↔ `P02` (`com.nu54renter`, [simulate_user_app.py](../../scripts/simulate_user_app.py)) ↔ `P04` (`com.nu54kiosk`, [install-android-device.sh](../../deploy/mobile/install-android-device.sh)) ↔ `P05`+`P06`+`P07`
+- **검증 대상 제품 매트릭스**:
+
+| 검증 트랙 | 참여 제품 | 검증 인터페이스 / 계약 |
+| :--- | :--- | :--- |
+| `P01-Sim` 차분 패리티 & 6종 장애 | `P01-Sim` (`nu54_fw_sim` C-HAL 53모듈) ↔ `@nu54/device-sim` (`SpendingDeviceV2`) | `0x7a`..`0x8d` 바이트 단위 동치성 + 6종 장애(`PIN 10x`, `0x5575` 전원 차단 복구, `storage_refuse_erase` 409, `ble_drop_frame`, `clock_skew`, `reboot`) + `/v1/nus` CBOR |
+| `P02` `won-wallet` 더미 보드 6단계 | `P02` (`emulator-5580`) ↔ `P01-FW` C 코어 ↔ `P05` ↔ `P06` Anvil ↔ `P07` | `simulate_user_app.py emulator-5580 --token won --part won-wallet` 6단계 실화면 자동 워크스루 |
+| `P04` 가맹점 키오스크 라이브 UI | `P04` (`com.nu54kiosk` on `emulator-5580`) ↔ `deploy/mobile/install-android-device.sh` | 명시적 `-s emulator-5580` 설치·기동, `매장 주문` 렌더링 → `기존 대여 결제` 탭 전환 (`FATAL=0`) |
+
+- **Preconditions (`사전 조건`)**:
+  - `emulator-5580` 부팅 완료(`adb devices -l`에서 `emulator-5580 device` 확인; 실물 태블릿/폰 미접촉).
+  - CMake, OpenSSL 3, Node.js ≥ 22, PostgreSQL 15+ (`POSTGRES_BIN`), Foundry, Android SDK.
+- **Exact Steps / Commands / UI (`실행 절차`)**:
+  ```bash
+  # 1) P01-Sim C-HAL 빌드, CTest(c_hal_unit 6/6), 바이트 차분 패리티(0x7a..0x8d) & 6종 장애 주입(bridge_e2e 6/6)
+  make -C products/p01-device-simulator build
+  make -C products/p01-device-simulator test
+
+  # 2) P02 won-wallet 6단계 더미-보드 통합 워크스루 (emulator-5580 전용)
+  adb devices -l
+  WALK_DIR="/tmp/nu54-int10-won-wallet-$(date +%s)"
+  POSTGRES_BIN="${POSTGRES_BIN:-$(brew --prefix postgresql@15 2>/dev/null)/bin}" \
+    python3 -B scripts/simulate_user_app.py emulator-5580 --token won --part won-wallet --walk "$WALK_DIR" --build
+
+  # 3) P04 가맹점 키오스크 APK(com.nu54kiosk) 명시적 시리얼 빌드·설치 및 라이브 런타임 검증
+  bash deploy/mobile/install-android-device.sh --app p04 --serial emulator-5580 --build --reverse
+  adb -s emulator-5580 logcat -c
+  adb -s emulator-5580 shell am force-stop com.nu54kiosk
+  adb -s emulator-5580 shell am start -n com.nu54kiosk/.MainActivity
+  sleep 4
+  adb -s emulator-5580 exec-out uiautomator dump /dev/tty | grep -oE 'text="[^"]*"' | head -n 30
+  # UI에서 '기존 대여 결제' 탭 클릭 후 크래시/RedBox 0건 확인:
+  adb -s emulator-5580 logcat -d | grep -E "FATAL EXCEPTION|AndroidRuntime.*FATAL|RedBox" || echo "ZERO_KIOSK_FATALS"
+  ```
+- **Expected Observable Output (`기대 관측 결과`)**:
+  - `P01-Sim`: `c_hal_unit` **6/6 PASS** + `bridge_e2e.test.ts` **6/6 PASS** (C vs TS `0x7a`..`0x8d` 바이트 불일치 `0`건, 6종 장애 주입 전원 Fail-Closed PASS, `/v1/nus` CBOR PASS).
+  - `P02` `won-wallet`: **`PASS user app`** (`6/6` 스텝 통과, 스크린샷 산출물 `$WALK_DIR` 저장).
+  - `P04` 키오스크(`com.nu54kiosk`): `매장 주문` 화면 정상 렌더링(`>= 17` 노드) 및 `기존 대여 결제` 탭 전환 성공, **`ZERO_KIOSK_FATALS`**.
+- **Pass/Fail Criteria (`합격/불합격 판정 기준`)**: 3개 트랙(P01-Sim 12/12 + P02 `won-wallet` 6/6 + P04 라이브 UI) 전원 PASS, 크래시/RedBox `0`건, 비인가 실물 단말 접촉 `0`건.
+- **Security / Failure-Mode Check (`보안·장애 네거티브 검증`)**:
+  - `bash deploy/mobile/install-android-device.sh --app p04` (`--serial` 누락) 실행 시 즉시 거부(`exit 1`) 확인.
+  - `python3 -B scripts/simulate_user_app.py FAKE_PHYSICAL_SERIAL` 실행 시 비-에뮬레이터 시리얼 거부(`only an emulator can run this`) 확인.
+  - `P01-Sim` `storage_refuse_erase` 활성 시 HTTP `409` Fail-Closed 및 `0x5575` 전원 차단 복구 후 시드 잔존 `0`바이트 확인.
+- **Execution Mode (`Sim vs Physical`)**: 22:00 이전은 `emulator-5580` + C-HAL 시뮬레이터/더미 보드; 22:00 이후 실물 데모 기기 투입 시 `install-android-device.sh --serial <VERIFIED_SERIAL>`로 명시 타겟팅하고 실물 BLE Central/Peripheral로 전환.
+
+---
+
 ## 4. 마스터 최종 승인 매트릭스 (Master Sign-Off Matrix)
 
-> **실측 갱신일**: 2026-12-03 · 상세 수치 및 결함 조치 내역은 [VERIFICATION-RESULTS-REPORT.md](./VERIFICATION-RESULTS-REPORT.md) 참조.
-> 아래 표는 실제로 실행 완료된 검증만 `[x]`로 체크하며, 미실행된 실물 보드(`TC-SIM-08`)·`02:55 KST` 이후 `setSpender`(`TC-P06-06`)·클라우드 배포(`TC-P05-08`/`TC-P10-05`)·시험망 스모크(`TC-P07-04`/`TC-P10-08`)·`08:30` 리허설(`TC-E2E-08`)은 `[ ]` 미체크 상태로 유지한다.
+> **실측 갱신일**: 2026-12-03 · 상세 수치 및 결함 조치 내역은 [VERIFICATION-RESULTS-REPORT.md](./VERIFICATION-RESULTS-REPORT.md) 및 [CROSS-PRODUCT-INTEGRATION-TEST-REPORT.md](./CROSS-PRODUCT-INTEGRATION-TEST-REPORT.md) 참조.
+> 아래 표는 실제로 실행 완료된 검증만 `[x]`로 체크하며, 미실행된 실물 보드(`TC-SIM-08`)·`02:55 KST` 이후 `setSpender`(`TC-P06-06`)·클라우드 배포(`TC-P05-08`/`TC-P10-05`)·시험망 스모크(`TC-P07-04`/`TC-P10-08`)·`08:30` 리허설(`TC-E2E-08`) 7건은 `[ ]` 미체크 상태로 유지한다.
 
 | 제품 / 범위 | 담당 역할 | 할당 TC 수 | TC 범위 | 시뮬레이터/로컬 검증 (`22:00` 전) | 실기/시험망/클라우드 (`22:00` 후) | 차단 사유 / 비고 | 최종 서명 & 일시 |
 | :--- | :--- | :---: | :--- | :---: | :---: | :--- | :--- |
@@ -1136,7 +1704,8 @@
 | **P09 Travel AI** | AI / Privacy QA | **6** | `TC-P09-01` ~ `06` | `[x] 6/6 PASS` (`-race` 4패키지 · OSM · PII `0`유출 · 게이트웨이 `11/11`) | `[x] PASS` (라이브 OpenAI `gpt-4o-mini` `11/11`) | `TC-P09-03`,`05` 라이브 OpenAI `provider: "openai"` (`4,583 ms`/`1,694 ms`), 응급 `2 ms` 확인 | `Verifier (Live GPT)` · 2026-12-03 |
 | **P10 Platform** | Release / DB QA | **8** | `TC-P10-01` ~ `08` | `[x] 6/8 PASS` (`14/14` 적합성 · `7/7` ABI · PG 15 `022` · `baseline` · 링크) | `[ ] PENDING` (`TC-P10-05` 실 Supabase 클라우드 · `TC-P10-08`) | Supabase PG 15 로컬 드라이런 `anon_privs=0` PASS, 실 클라우드 적용 대기 | `Verifier (Local)` · 2026-12-03 |
 | **E2E Journeys** | Principal Demo Lead | **8** | `TC-E2E-01` ~ `08` | `[x] 7/8 PASS` (`TC-E2E-01`~`07` 시뮬레이터·에뮬레이터·라이브 GPT) | `[ ] PENDING` (`TC-E2E-08` `08:30` 리허설) | `TC-E2E-04` 라이브 OpenAI PASS, `TC-E2E-08` 2026-12-04 08:30–09:00 KST 리허설 예정 | `Verifier (Live/Emu)` · 2026-12-03 |
-| **합계 (Total)** | **All Teams** | **72** | **`P01-Sim`..`P10` + `E2E`** | **`[x] 65 / 72` (라이브 OpenAI + 로컬·시뮬레이터 포함)** | **`[ ] 7` 잔여 게이트 대기** | **미체크 항목: `TC-SIM-08` 실물 플래싱 · `TC-P05-08` Vercel · `TC-P06-06` `02:55` `setSpender` · `TC-P07-04` · `TC-P10-05` Supabase · `TC-P10-08` · `TC-E2E-08` `08:30` 리허설** | |
+| **Cross-Product Integration** | Cross-Product QA | **10** | `TC-INT-01` ~ `10` | `[x] 10/10 PASS` (독립 4개 병렬 스위트 `X1`–`X4` 실측·결함 수정 후 재검증 100% 통과) | `[x] PASS` (`TC-INT-04` 라이브 OpenAI `11/11` · `emulator-5580` 왕복 실증) | 7건 코드 결함 + 3건 매뉴얼 스니펫 갭 발견·수정 후 전수 재검증 통과 ([CROSS-PRODUCT-INTEGRATION-TEST-REPORT.md](./CROSS-PRODUCT-INTEGRATION-TEST-REPORT.md)) | `Verifier (Cross-Product)` · 2026-12-03 |
+| **합계 (Total)** | **All Teams** | **82** | **`P01-Sim`..`P10` + `E2E` + `INT`** | **`[x] 75 / 82` (제품별·E2E 65/72 + `TC-INT` 10/10 PASS)** | **`[ ] 7` 잔여 (하드웨어·일정·클라우드 게이트)** | **미체크 항목 7건만 잔여: `TC-SIM-08` (22:00 KST 실물 플래싱) · `TC-P05-08` (라이브 Vercel) · `TC-P06-06` (`02:55 KST` Sepolia `setSpender`) · `TC-P07-04` (공개 인덱서 배포) · `TC-P10-05` (실 Supabase 클라우드) · `TC-P10-08` (공개 시험망 풀스모크) · `TC-E2E-08` (`08:30` 리허설)** | |
 
 ### 4.1 주요 항목별 체크 상태 상세 (Executed `[x]` vs Pending `[ ]`)
 - `[x]` `TC-SIM-01` ~ `TC-SIM-07`: C-HAL 53/53 빌드(`0` 경고), `c_hal_unit` 6/6, `diff_parity` 6/6, Chrome CDP `WS: LIVE`, 6종 장애 주입 PASS
@@ -1149,3 +1718,4 @@
 - `[x]` `TC-P09-01` ~ `TC-P09-06` (`TC-P09-03`, `TC-P09-05` 라이브 OpenAI 포함) & `TC-E2E-04`: `go test -race -count=1 ./...` 4개 패키지 PASS, `placesd --dev` OSM 타일 프록시·디스크 캐시 PASS, PII 스크러빙 `0`유출(`piiLeakDetected: false`), **라이브 OpenAI API (`gpt-4o-mini`)** `verify-travel-gpt.mjs --gateway http://127.0.0.1:18180 --require-openai` **11/11 PASS (exit 0)**, 응급 `119` `2 ms` 결정론적 단락, `demo-gateway` `node --test` **13/13 PASS**
 - `[x]` `TC-P10-01` ~ `04`, `06(baseline)`, `07` + PG 15 드라이런(`022` 포함): `run_conformance.py` 14/14, `test_abi_manifest_parity.py` 7/7, `test_composition.py` PASS, Supabase PG 15 드라이런 `anon_privs=0` PASS
 - `[ ]` `TC-P07-04` (공개 시험망 스모크), `TC-P10-05` (실 Supabase 클라우드), `TC-P10-08` (`make testnet-consumer-smoke`), `TC-E2E-08` (`08:30` 라이브 리허설): **실행 대기**
+- `[x]` `TC-INT-01` ~ `TC-INT-10` (**10/10 PASS** — 독립 4개 병렬 스위트 `X1`–`X4` 실측·재검증 완료: `start-demo-stack.sh --with-gateway` 수명주기/단일 오리진, `P01-Sim`↔`P05` `0x8d` `200 OK` & `409 Conflict` 안티-리플레이 CDP, `emulator-5580` OSM 지도·공개 매장 메뉴·즉시면세, `P02`↔`P09`↔`P05` 라이브 OpenAI/응급`119`/상담원 왕복 동기화, `placesd`↔`opsd` 예약 홀드, Dual-Anvil 28/28 주문 + `P07` `charge-exchange` 동시 기동 3/3 & 0 wei 대사, `P03` 3-자 MPC PG15, `P08` `test_device_evm`·Keeper 재시작·`marketd` HTTP, `P10` 6제품 `024`/`022` 컴포지션 & Supabase RLS 드라이런, `emulator-5580` 듀얼 모바일 `P04`+`P02` `won-wallet` + `P01-Sim` 패리티/6장애) — 상세 증적은 [CROSS-PRODUCT-INTEGRATION-TEST-REPORT.md](./CROSS-PRODUCT-INTEGRATION-TEST-REPORT.md) 참조

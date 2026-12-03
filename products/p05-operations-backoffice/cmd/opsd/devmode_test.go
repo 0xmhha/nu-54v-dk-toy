@@ -4,7 +4,9 @@ import (
 	"bytes"
 	"context"
 	"crypto/ed25519"
+	"crypto/sha256"
 	"encoding/base64"
+	"encoding/binary"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -17,6 +19,7 @@ import (
 	"time"
 
 	"github.com/0xmhha/nu-54v-dk-toy/products/p05-operations-backoffice/internal/commerce"
+	"github.com/0xmhha/nu-54v-dk-toy/products/p05-operations-backoffice/internal/settlement"
 )
 
 func writeTestFile(path, content string) error {
@@ -396,5 +399,143 @@ func TestProductionSupportOpsAndOrchestratorWiring(t *testing.T) {
 	}
 	if unknown := orch.DeviceKeys(devBranchID, "unknown-dev"); unknown != nil {
 		t.Fatalf("expected nil key for unprovisioned device, got %x", unknown)
+	}
+}
+
+func makeDevWipeAttestation(t *testing.T, priv ed25519.PrivateKey, wipeNonce []byte, gen uint64) string {
+	t.Helper()
+	body := make([]byte, 64)
+	body[0] = 0x8d
+	body[1] = 0x04
+	body[2] = 0x00
+	body[3] = 0x01
+	copy(body[4:20], []byte("NU54-DEV-UID-001"))
+	seedDigest := sha256.Sum256([]byte("dev-prev-seed"))
+	copy(body[20:52], seedDigest[:])
+	binary.BigEndian.PutUint64(body[52:60], gen)
+	binary.BigEndian.PutUint32(body[60:64], 0x00020100)
+	preimage, err := settlement.ModeAttestationPreimageV2(body, wipeNonce)
+	if err != nil {
+		t.Fatalf("ModeAttestationPreimageV2: %v", err)
+	}
+	sig := ed25519.Sign(priv, preimage[:])
+	out := make([]byte, 128)
+	copy(out[:64], body)
+	copy(out[64:], sig)
+	return "0x" + hex.EncodeToString(out)
+}
+
+func TestDevServerRedeemWipeAntiReplay(t *testing.T) {
+	ds, err := NewDevServer(context.Background(), "http://localhost:5173")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	assignmentA := "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaa1"
+	assignmentB := "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaa2"
+	nonceA := sha256.Sum256([]byte("dev-wipe-nonce-A"))
+	nonceB := sha256.Sum256([]byte("dev-wipe-nonce-B"))
+	attestA := makeDevWipeAttestation(t, ds.DevDevicePrivKey, nonceA[:], 1)
+
+	postWipe := func(payload settlement.RentalRedeemWipeRequest) *httptest.ResponseRecorder {
+		raw, _ := json.Marshal(payload)
+		req := httptest.NewRequest(http.MethodPost, "/v2/operations/rental/"+devBranchID+"/"+devDeviceID+"/redeem-wipe", bytes.NewReader(raw))
+		req.Header.Set("Content-Type", "application/json")
+		rec := httptest.NewRecorder()
+		ds.Handler.ServeHTTP(rec, req)
+		return rec
+	}
+
+	baseReq := settlement.RentalRedeemWipeRequest{
+		AssignmentID:       assignmentA,
+		Generation:         1,
+		BoardAddr:          ds.DevBoardAddr.Hex(),
+		ReturnEvmAddr:      "0x1234567890abcdef1234567890abcdef12345678",
+		ResidualWonAmount:  "0",
+		WipeNonce:          "0x" + hex.EncodeToString(nonceA[:]),
+		WipeAttestationHex: attestA,
+	}
+
+	// 1. First valid 128B 0x8d attestation -> 200 OK, wipeVerified=true.
+	rec1 := postWipe(baseReq)
+	if rec1.Code != http.StatusOK {
+		t.Fatalf("first valid redeem-wipe expected 200, got %d: %s", rec1.Code, rec1.Body.String())
+	}
+	var firstReply struct {
+		Status     string                        `json:"status"`
+		Settlement settlement.RentalRedeemRecord `json:"settlement"`
+	}
+	if err := json.Unmarshal(rec1.Body.Bytes(), &firstReply); err != nil {
+		t.Fatal(err)
+	}
+	if !firstReply.Settlement.WipeVerified || firstReply.Settlement.State != "closed" {
+		t.Fatalf("expected closed & wipeVerified, got %+v", firstReply.Settlement)
+	}
+	firstUpdatedAt := firstReply.Settlement.UpdatedAt
+
+	// Ensure measurable wall-clock separation if updatedAt were erroneously bumped.
+	time.Sleep(5 * time.Millisecond)
+
+	// 2. Replay #1: Same 128B attestation + same assignmentId + same wipeNonce -> 409 Conflict.
+	recReplay1 := postWipe(baseReq)
+	if recReplay1.Code != http.StatusConflict {
+		t.Fatalf("replay #1 (same assignmentId) expected 409, got %d: %s", recReplay1.Code, recReplay1.Body.String())
+	}
+	if !strings.Contains(recReplay1.Body.String(), "WIPE_ATTESTATION_REPLAY") {
+		t.Fatalf("replay #1 expected WIPE_ATTESTATION_REPLAY, got: %s", recReplay1.Body.String())
+	}
+
+	// 3. Replay #2: Same 128B attestation + different assignmentId + same wipeNonce -> 409 Conflict.
+	replay2 := baseReq
+	replay2.AssignmentID = assignmentB
+	recReplay2 := postWipe(replay2)
+	if recReplay2.Code != http.StatusConflict {
+		t.Fatalf("replay #2 (different assignmentId) expected 409, got %d: %s", recReplay2.Code, recReplay2.Body.String())
+	}
+	if !strings.Contains(recReplay2.Body.String(), "WIPE_ATTESTATION_REPLAY") {
+		t.Fatalf("replay #2 expected WIPE_ATTESTATION_REPLAY, got: %s", recReplay2.Body.String())
+	}
+
+	// Verify persisted record was NOT mutated and updatedAt was NOT bumped.
+	getRec := httptest.NewRecorder()
+	ds.Handler.ServeHTTP(getRec, httptest.NewRequest(http.MethodGet, "/v2/operations/rental/"+devBranchID+"/"+devDeviceID+"/redeem-wipe", nil))
+	if getRec.Code != http.StatusOK {
+		t.Fatalf("GET redeem-wipe failed: %d %s", getRec.Code, getRec.Body.String())
+	}
+	var fetched struct {
+		Settlement settlement.RentalRedeemRecord `json:"settlement"`
+	}
+	if err := json.Unmarshal(getRec.Body.Bytes(), &fetched); err != nil {
+		t.Fatal(err)
+	}
+	if fetched.Settlement.AssignmentID != assignmentA || !fetched.Settlement.UpdatedAt.Equal(firstUpdatedAt) {
+		t.Fatalf("closed settlement mutated on replay: got assignment=%s updatedAt=%v, want assignment=%s updatedAt=%v",
+			fetched.Settlement.AssignmentID, fetched.Settlement.UpdatedAt, assignmentA, firstUpdatedAt)
+	}
+
+	// 4. Replay #3: Same 128B attestation + new wipeNonce -> 400 INVALID_WIPE_ATTESTATION.
+	replay3 := baseReq
+	replay3.WipeNonce = "0x" + hex.EncodeToString(nonceB[:])
+	recReplay3 := postWipe(replay3)
+	if recReplay3.Code != http.StatusBadRequest || !strings.Contains(recReplay3.Body.String(), "INVALID_WIPE_ATTESTATION") {
+		t.Fatalf("replay #3 (new wipeNonce) expected 400 INVALID_WIPE_ATTESTATION, got %d: %s", recReplay3.Code, recReplay3.Body.String())
+	}
+
+	// 5. Zero wipeNonce & tampered 1-byte signature -> 400 INVALID_WIPE_ATTESTATION.
+	zeroReq := baseReq
+	zeroReq.WipeNonce = "0x" + strings.Repeat("00", 32)
+	if rec := postWipe(zeroReq); rec.Code != http.StatusBadRequest || !strings.Contains(rec.Body.String(), "INVALID_WIPE_ATTESTATION") {
+		t.Fatalf("zero wipeNonce expected 400 INVALID_WIPE_ATTESTATION, got %d: %s", rec.Code, rec.Body.String())
+	}
+
+	rawAttest, err := hex.DecodeString(strings.TrimPrefix(attestA, "0x"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	rawAttest[127] ^= 0x01 // tamper 1 bit in Ed25519 signature
+	tamperedReq := baseReq
+	tamperedReq.WipeAttestationHex = "0x" + hex.EncodeToString(rawAttest)
+	if rec := postWipe(tamperedReq); rec.Code != http.StatusBadRequest || !strings.Contains(rec.Body.String(), "INVALID_WIPE_ATTESTATION") {
+		t.Fatalf("tampered 1-byte sig expected 400 INVALID_WIPE_ATTESTATION, got %d: %s", rec.Code, rec.Body.String())
 	}
 }
