@@ -473,12 +473,33 @@ func cloneSupportTicket(t SupportTicket) SupportTicket {
 
 // SupportOps serves HMAC-authenticated escalation intake / reply sync and operator ticket queue endpoints.
 type SupportOps struct {
-	Store      SupportStore
-	HMACSecret []byte
-	Now        func() time.Time
+	Store            SupportStore
+	HMACSecret       []byte
+	Now              func() time.Time
+	BranchAuthorizer func(ctx context.Context, principal service.Principal, branchID string) bool
 	// DevMode relaxes mTLS/Origin checks on operator routes ONLY when explicitly enabled.
 	// Internal HMAC endpoints ALWAYS enforce X-NU54-Timestamp and X-NU54-Signature even in DevMode.
 	DevMode bool
+}
+
+func supportPrincipalAuthorizedForBranch(p service.Principal, branchID string) bool {
+	target := strings.TrimSpace(branchID)
+	if len(p.Grants) == 0 || target == "" {
+		return false
+	}
+	for _, g := range p.Grants {
+		if strings.EqualFold(strings.TrimSpace(g.Domain), target) {
+			return true
+		}
+	}
+	return false
+}
+
+func (s *SupportOps) authorizeBranch(ctx context.Context, p service.Principal, branchID string) bool {
+	if s.BranchAuthorizer != nil {
+		return s.BranchAuthorizer(ctx, p, branchID)
+	}
+	return supportPrincipalAuthorizedForBranch(p, branchID)
 }
 
 func (s *SupportOps) now() time.Time {
@@ -533,36 +554,54 @@ func (s *SupportOps) RegisterInternal(mux *http.ServeMux) {
 	mux.HandleFunc("GET /v2/internal/support/tickets/{id}/messages", s.HandleGetTicketMessages)
 }
 
-// RegisterOperator wires operator-authenticated support queue endpoints.
+// RegisterOperator wires operator-authenticated support queue endpoints with branch-scoped RBAC (P05-03).
 func (s *SupportOps) RegisterOperator(mux *http.ServeMux, auth func(*http.Request) (service.Principal, bool), origin string) {
 	mux.HandleFunc("GET /v2/operations/support/tickets", func(w http.ResponseWriter, r *http.Request) {
+		var principal *service.Principal
 		if !s.DevMode {
 			if auth == nil {
 				http.NotFound(w, r)
 				return
 			}
-			if _, ok := auth(r); !ok {
+			p, ok := auth(r)
+			if !ok || (len(p.Grants) == 0 && s.BranchAuthorizer == nil) {
 				http.NotFound(w, r)
 				return
 			}
+			branchFilter := strings.TrimSpace(r.URL.Query().Get("branchId"))
+			if branchFilter != "" {
+				if !isValidSupportUUID(branchFilter) {
+					errorResponse(w, service.BadRequest, nil)
+					return
+				}
+				if !s.authorizeBranch(r.Context(), p, branchFilter) {
+					http.NotFound(w, r)
+					return
+				}
+			}
+			principal = &p
 		}
-		s.HandleListTickets(w, r)
+		s.handleListTicketsScoped(w, r, principal)
 	})
 	mux.HandleFunc("POST /v2/operations/support/tickets/{id}/action", func(w http.ResponseWriter, r *http.Request) {
 		actor := "00000000-0000-4000-8000-000000000001"
+		var principal *service.Principal
 		if !s.DevMode {
 			if auth == nil {
 				http.NotFound(w, r)
 				return
 			}
-			principal, ok := auth(r)
-			if !ok || origin == "" || r.Header.Get("Origin") != origin || !strings.HasPrefix(strings.TrimSpace(r.Header.Get("Content-Type")), "application/json") {
+			p, ok := auth(r)
+			if !ok || (len(p.Grants) == 0 && s.BranchAuthorizer == nil) ||
+				origin == "" || r.Header.Get("Origin") != origin ||
+				!strings.HasPrefix(strings.TrimSpace(r.Header.Get("Content-Type")), "application/json") {
 				http.NotFound(w, r)
 				return
 			}
-			actor = principal.Subject
+			actor = p.Subject
+			principal = &p
 		}
-		s.HandleTicketAction(w, r, actor)
+		s.handleTicketActionScoped(w, r, actor, principal)
 	})
 }
 
@@ -701,6 +740,10 @@ func (s *SupportOps) HandleGetTicketMessages(w http.ResponseWriter, r *http.Requ
 
 // HandleListTickets handles GET /v2/operations/support/tickets.
 func (s *SupportOps) HandleListTickets(w http.ResponseWriter, r *http.Request) {
+	s.handleListTicketsScoped(w, r, nil)
+}
+
+func (s *SupportOps) handleListTicketsScoped(w http.ResponseWriter, r *http.Request, principal *service.Principal) {
 	if s.Store == nil {
 		errorResponse(w, service.Capability, nil)
 		return
@@ -720,6 +763,15 @@ func (s *SupportOps) HandleListTickets(w http.ResponseWriter, r *http.Request) {
 		errorResponse(w, err, nil)
 		return
 	}
+	if principal != nil {
+		filtered := make([]SupportTicket, 0, len(tickets))
+		for _, t := range tickets {
+			if t.BranchID == "" || s.authorizeBranch(r.Context(), *principal, t.BranchID) {
+				filtered = append(filtered, t)
+			}
+		}
+		tickets = filtered
+	}
 	if tickets == nil {
 		tickets = []SupportTicket{}
 	}
@@ -731,6 +783,10 @@ func (s *SupportOps) HandleListTickets(w http.ResponseWriter, r *http.Request) {
 
 // HandleTicketAction handles POST /v2/operations/support/tickets/{id}/action.
 func (s *SupportOps) HandleTicketAction(w http.ResponseWriter, r *http.Request, actor string) {
+	s.handleTicketActionScoped(w, r, actor, nil)
+}
+
+func (s *SupportOps) handleTicketActionScoped(w http.ResponseWriter, r *http.Request, actor string, principal *service.Principal) {
 	if s.Store == nil {
 		errorResponse(w, service.Capability, nil)
 		return
@@ -739,6 +795,21 @@ func (s *SupportOps) HandleTicketAction(w http.ResponseWriter, r *http.Request, 
 	if !isValidSupportUUID(id) {
 		http.NotFound(w, r)
 		return
+	}
+	if principal != nil {
+		existing, gErr := s.Store.Get(r.Context(), id)
+		if errors.Is(gErr, ErrSupportNotFound) {
+			http.NotFound(w, r)
+			return
+		}
+		if gErr != nil {
+			errorResponse(w, gErr, nil)
+			return
+		}
+		if existing.BranchID != "" && !s.authorizeBranch(r.Context(), *principal, existing.BranchID) {
+			http.NotFound(w, r)
+			return
+		}
 	}
 	var req SupportTicketActionRequest
 	if !decodeStrict(w, r, 16<<10, &req) || !slices.Contains(validSupportActions, req.Action) {

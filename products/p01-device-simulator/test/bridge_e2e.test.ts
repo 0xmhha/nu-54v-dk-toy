@@ -16,12 +16,14 @@ import {
   FrameWriter,
   hexToBytes,
   Reassembler,
+  recoverSigner,
 } from "../../../packages/protocol/ts/src/index.ts";
 import {
   buildBtcReturnPsbt,
   buildUnsignedEip1559Tx,
   CHAIN_CODE,
   decodeModeAttestation,
+  decodeReturnV2Reply,
   decodeSpendingStatusV2,
   decodeTelemetryFrame,
   DEVICE_MODE,
@@ -36,6 +38,7 @@ import {
   modeRentalChallengeHash,
   modeRentalStatement,
   modeRentalWipeDigest,
+  returnV2Digest,
   SpendingDeviceV2,
   SW_MASK,
   TELEMETRY_SUBOP,
@@ -288,9 +291,10 @@ test("C-HAL nu54_fw_sim matches @nu54/device-sim SpendingDeviceV2 byte-for-byte 
     const reqSetBtc = encodeSetBtcReturnRequest(1, btcRetScript);
     assert.equal(bytesToHex(await runC(reqSetBtc), false), bytesToHex(tsDev.handleOpcode(reqSetBtc), false));
 
-    // 8. 0x87 EIP-3009 Return V2 to BOTH WonReturnVault & registered EVM return: 67B EXACT parity!
+    // 8. 0x87 EIP-3009 Return V2 to BOTH WonReturnVault (ReceiveWithAuthorization) & registered EVM return (TransferWithAuthorization): 67B EXACT parity!
     for (const dest of [returnVault, bytesToHex(evmRetAddr, true)]) {
-      const reqRetV2 = encodeReturnV2Request({
+      const isVault = dest === returnVault;
+      const retV2Params = {
         chainCode: CHAIN_CODE.STABLENET,
         accountIndex: 0,
         chainId: 8283n,
@@ -299,13 +303,21 @@ test("C-HAL nu54_fw_sim matches @nu54/device-sim SpendingDeviceV2 byte-for-byte 
         amount: 250_000n,
         validAfter: BigInt(fixedNowSec - 60),
         validBefore: BigInt(fixedNowSec + 300),
-        nonce: new Uint8Array(32).fill(dest === returnVault ? 0x31 : 0x32),
+        nonce: new Uint8Array(32).fill(isVault ? 0x31 : 0x32),
         tokenName: "NU54 Test KRW",
         tokenVersion: "1",
-      });
+      };
+      const reqRetV2 = encodeReturnV2Request(retV2Params);
       const cRetV2 = await runC(reqRetV2);
       const tsRetV2 = tsDev.handleOpcode(reqRetV2);
       assert.equal(bytesToHex(cRetV2, false), bytesToHex(tsRetV2, false));
+      // Verify exact EIP-3009 struct typing: ReceiveWithAuthorization for vault, TransferWithAuthorization for EOA
+      const decReply = decodeReturnV2Reply(cRetV2);
+      assert.equal(decReply.status, 0);
+      const expectedDigest = returnV2Digest(retV2Params, tsDev.primaryAccount, isVault);
+      const wrongDigest = returnV2Digest(retV2Params, tsDev.primaryAccount, !isVault);
+      assert.equal(recoverSigner(expectedDigest, decReply.signature), tsDev.primaryAccount);
+      assert.notEqual(recoverSigner(wrongDigest, decReply.signature), tsDev.primaryAccount);
     }
 
     // 8b. 0x88 Sepolia EIP-1559 native ETH return: exact byte-for-byte signed Type-2 tx parity + attacker rejection!
@@ -746,6 +758,102 @@ test("POST /v1/nus executes real C nu54_frame + nu54_cbor + nu54_session and ver
     );
     assert.equal(attResp.status, 200);
     assert.equal(verifyModeAttestation(hexToBytes(parseJson(attResp.body).replyHex as string), chal, boardPub).valid, true);
+  } finally {
+    await bridge.close();
+  }
+});
+
+/* ---- Test 7: H-01 Precedence Parity When returnVault === registeredEvmReturn ---- */
+
+test("H-01: C-HAL and TS sign ReceiveWithAuthorization on StableNet (and TransferWithAuthorization on Sepolia) when vault === registered return", async () => {
+  const hwUid = hexToBytes("0102030405060708090a0b0c0d0e0f10");
+  const entropy32 = new Uint8Array(32).fill(0x19);
+  const idSeed32 = new Uint8Array(32).fill(0x28);
+  const idKp = ed25519KeyPairFromSeed(idSeed32);
+  const sharedAddr = "0x105d94e2690e5d672fbff63c2fc11117527885ba";
+  const fixedNowSec = 1764720000;
+
+  let entropyUsed = false;
+  const tsDev = new SpendingDeviceV2({
+    hwUid,
+    deviceIdentityKeyPair: idKp,
+    authorizedReturnVault: sharedAddr,
+    nowSec: () => fixedNowSec,
+    nowMs: () => fixedNowSec * 1000,
+    random: (n: number) => {
+      if (n === 32 && !entropyUsed) {
+        entropyUsed = true;
+        return entropy32.slice();
+      }
+      return new Uint8Array(n).fill(0x55);
+    },
+    promptPin: () => "1593",
+  });
+
+  const bridge = createSimBridgeServer({
+    hwUidHex: bytesToHex(hwUid, false),
+    returnVaultHex: sharedAddr.slice(2),
+    seedHex: bytesToHex(entropy32, false),
+    identitySeedHex: bytesToHex(idSeed32, false),
+    defaultPin: "1593",
+    nowSec: fixedNowSec,
+  });
+
+  async function runC(reqBytes: Uint8Array): Promise<Uint8Array> {
+    const res = await bridge.handleHttp("POST", "/v2/sim/opcode", JSON.stringify({ hex: bytesToHex(reqBytes, false) }));
+    assert.equal(res.status, 200, `C opcode failed: ${res.body}`);
+    return hexToBytes(parseJson(res.body).replyHex as string);
+  }
+
+  try {
+    const enterReq = encodeModeLifecycleRequest(MODE_SUBOP.ENTER_PERSONAL_OWNER, new Uint8Array(32).fill(0xaa));
+    await runC(enterReq);
+    tsDev.handleOpcode(enterReq);
+
+    const addSep = concat(Uint8Array.of(HW_V2_OPCODES.ACCOUNT_ADD, CHAIN_CODE.ETHEREUM_SEPOLIA), bigToBytes(0n, 4));
+    await runC(addSep);
+    tsDev.handleOpcode(addSep);
+
+    const setRet = concat(Uint8Array.of(HW_V2_OPCODES.SET_RETURN), hexToBytes(sharedAddr));
+    await runC(setRet);
+    tsDev.handleOpcode(setRet);
+
+    // StableNet 8283: ReceiveWithAuthorization takes precedence over registered EOA!
+    const stabParams = {
+      chainCode: CHAIN_CODE.STABLENET,
+      accountIndex: 0,
+      chainId: 8283n,
+      tokenContract: "0x6cc9a40694b62d37708c498f4f767f13807765ea",
+      toAddress: sharedAddr,
+      amount: 100_000n,
+      validAfter: BigInt(fixedNowSec - 30),
+      validBefore: BigInt(fixedNowSec + 300),
+      nonce: new Uint8Array(32).fill(0x91),
+      tokenName: "TestKRW3009",
+      tokenVersion: "1",
+    };
+    const cStab = await runC(encodeReturnV2Request(stabParams));
+    const tsStab = tsDev.handleOpcode(encodeReturnV2Request(stabParams));
+    assert.equal(bytesToHex(cStab, false), bytesToHex(tsStab, false));
+    const stabSig = decodeReturnV2Reply(cStab).signature;
+    assert.equal(recoverSigner(returnV2Digest(stabParams, tsDev.primaryAccount, true), stabSig), tsDev.primaryAccount);
+    assert.notEqual(recoverSigner(returnV2Digest(stabParams, tsDev.primaryAccount, false), stabSig), tsDev.primaryAccount);
+
+    // Sepolia 11155111: Vault is StableNet-only, so registered EOA signs TransferWithAuthorization!
+    const sepParams = {
+      ...stabParams,
+      chainCode: CHAIN_CODE.ETHEREUM_SEPOLIA,
+      chainId: 11155111n,
+      tokenContract: "0x406c5df7d2470ff148e457fabeb083bc401ec7c0",
+      nonce: new Uint8Array(32).fill(0x92),
+      tokenName: "TestUSDC",
+    };
+    const cSep = await runC(encodeReturnV2Request(sepParams));
+    const tsSep = tsDev.handleOpcode(encodeReturnV2Request(sepParams));
+    assert.equal(bytesToHex(cSep, false), bytesToHex(tsSep, false));
+    const sepSig = decodeReturnV2Reply(cSep).signature;
+    assert.equal(recoverSigner(returnV2Digest(sepParams, tsDev.primaryAccount, false), sepSig), tsDev.primaryAccount);
+    assert.notEqual(recoverSigner(returnV2Digest(sepParams, tsDev.primaryAccount, true), sepSig), tsDev.primaryAccount);
   } finally {
     await bridge.close();
   }

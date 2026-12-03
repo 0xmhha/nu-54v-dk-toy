@@ -1,6 +1,6 @@
 import React, {useMemo, useState} from 'react';
 import {StyleSheet, Text, View} from 'react-native';
-import {bytesToHex} from '@nu54/protocol';
+import {bytesToHex, concat} from '@nu54/protocol';
 import {Card, Chip, KitButton, Row} from '../ui/kit.tsx';
 import {color, font, radius, space, type} from '../ui/theme.ts';
 import {BoardHardwareMirror} from './BoardHardwareMirror.tsx';
@@ -10,6 +10,7 @@ import {
   formatUsdcUnits,
   formatWonHundredths,
   isValidEvmAddress,
+  resolveReverseEip712Meta,
   type ExchangeClient,
   type ExchangeStatusResponse,
   type ReverseQuoteResponse,
@@ -21,6 +22,7 @@ import {
   decodeModeAttestation,
   describeDeviceMode,
   DEVICE_MODE,
+  encodeModeAttestationBody,
   encodeReturnV2Request,
   type DeviceMode,
   type HwTelemetrySnapshot,
@@ -28,6 +30,10 @@ import {
   type ReturnV2Request,
 } from './hwV2Wire.ts';
 import {pinIsLocked} from './ownerWire.ts';
+import {
+  operatorWipeAuthErrorMessage,
+  type RentalWipeAttestationBundle,
+} from './rentalWipe.ts';
 
 export type SignedReturnV2Result = {
   validAfter: number;
@@ -53,18 +59,20 @@ export type TripEndReturnScreenProps = {
   btcBalanceText?: string;
   /** Count of open/pending OrderEscrow orders (must be 0 before trip-end sweep). */
   openOrderCount: number;
-  /** Device lifecycle mode from 0x7f V2 or 0x8c telemetry. */
-  deviceMode: DeviceMode;
+  /** Device lifecycle mode from 0x7f V2 or 0x8c telemetry; undefined when not yet read from board. */
+  deviceMode?: DeviceMode;
+  /** Optional warning banner shown when deviceMode is unknown while a rental binding is active. */
+  modeWarningText?: string;
   /** Board PIN wait state (0x7fffffff / 0x7ffffffe indicates PIN locked return-only mode). */
   pinWait?: number;
-  /** StableNet KRWC token EIP-712 domain name/version for 0x87 signing. */
+  /** Fallback StableNet KRWC token EIP-712 domain name/version for 0x87 signing when omitted by server quote. */
   wonTokenName?: string;
   wonTokenVersion?: string;
-  /** Token decimal shift from 0.01 won to on-chain asset base units (defaults to 1n for 2-dec 0.01 won; e.g. 10n ** 16n for 18-dec KRWC). */
+  /** Fallback token decimal shift from 0.01 won to on-chain asset base units when omitted by server quote. */
   wonUnitScale?: bigint;
   /** Exchange HTTP client. */
   client: ExchangeClient;
-  /** Signs 0x87 multi-account EIP-3009 transfer to WonReturnVault on the NU-54V-DK board. */
+  /** Signs 0x87 multi-account EIP-3009 authorization to WonReturnVault on the NU-54V-DK board. */
   signReturnV2: (req: ReturnV2Request, wireBytes: Uint8Array) => Promise<SignedReturnV2Result>;
   /** Optional Sepolia EIP-1559 sweep handler (0x88). */
   onSweepSepolia?: () => Promise<string>;
@@ -72,6 +80,12 @@ export type TripEndReturnScreenProps = {
   onSweepBtc?: () => Promise<string>;
   /** Rental mode 0x8d factory zeroization wipe returning raw 128B attestation or decoded ModeAttestation. */
   performRentalWipe?: () => Promise<Uint8Array | ModeAttestation>;
+  /** Optional operator wipe authorization input UI rendered inside Step 4 before executing 0x8d. */
+  rentalWipeHeader?: React.ReactNode;
+  /** Optional complete operator handoff bundle produced after a verified 0x8d wipe. */
+  wipeHandoffBundle?: RentalWipeAttestationBundle;
+  /** Optional copy callback for exporting the 128B wipe attestation handoff bundle to the operator console. */
+  onCopyAttestation?: (text: string) => void;
   /** Optional live 0x8c telemetry snapshot or raw 24B frame for inline hardware mirror. */
   telemetry?: HwTelemetrySnapshot;
   telemetryFrame?: Uint8Array;
@@ -117,6 +131,7 @@ export function TripEndReturnScreen({
   btcBalanceText,
   openOrderCount,
   deviceMode,
+  modeWarningText,
   pinWait = 0,
   wonTokenName = 'NU54 Test KRW',
   wonTokenVersion = '1',
@@ -126,6 +141,9 @@ export function TripEndReturnScreen({
   onSweepSepolia,
   onSweepBtc,
   performRentalWipe,
+  rentalWipeHeader,
+  wipeHandoffBundle,
+  onCopyAttestation,
   telemetry,
   telemetryFrame,
   onOpenOrders,
@@ -140,6 +158,7 @@ export function TripEndReturnScreen({
   const [sepoliaSweepTx, setSepoliaSweepTx] = useState('');
   const [btcSweepTx, setBtcSweepTx] = useState('');
   const [wipeAttestation, setWipeAttestation] = useState<ModeAttestation>();
+  const [wipeAttestationHex, setWipeAttestationHex] = useState('');
   const [busy, setBusy] = useState(false);
   const [errorText, setErrorText] = useState('');
 
@@ -163,6 +182,13 @@ export function TripEndReturnScreen({
   const usdcArrived = currentState === 'usdc_redeemed_11155111';
   const readyForRentalWipe = isRental && (usdcArrived || remainingWonHundredths === 0n) && !blockedByOrders && !wipeAttestation;
   const wipeVerified = !!wipeAttestation && wipeAttestation.zeroizedFlag && wipeAttestation.deviceMode === DEVICE_MODE.FACTORY;
+  const modeBadgeLabel =
+    deviceMode !== undefined
+      ? describeDeviceMode(deviceMode, language)
+      : ko
+        ? '모드 미확인'
+        : 'Mode unverified';
+  const modeBadgeTone = isRental || deviceMode === undefined ? 'wait' : 'ok';
 
   const hwPrompt = useMemo(() => {
     if (isLocked) {
@@ -187,6 +213,11 @@ export function TripEndReturnScreen({
         beneficiary: returnBeneficiaryAddress.trim(),
         wonAmount: remainingWonHundredths.toString(),
       });
+      resolveReverseEip712Meta(res, {
+        tokenName: wonTokenName,
+        tokenVersion: wonTokenVersion,
+        unitScale: wonUnitScale,
+      });
       setQuote(res);
     } catch (err) {
       setQuote(undefined);
@@ -198,7 +229,18 @@ export function TripEndReturnScreen({
 
   async function signAndSubmitReverse() {
     if (!quote || busy) return;
-    if (wonUnitScale < 1n) {
+    let revMeta;
+    try {
+      revMeta = resolveReverseEip712Meta(quote, {
+        tokenName: wonTokenName,
+        tokenVersion: wonTokenVersion,
+        unitScale: wonUnitScale,
+      });
+    } catch (err) {
+      setErrorText(exchangeErrorMessage(err, language));
+      return;
+    }
+    if (revMeta.unitScale < 1n) {
       setErrorText(ko ? '유효하지 않은 토큰 소수점 배율입니다.' : 'Invalid KRWC unit scale.');
       return;
     }
@@ -212,7 +254,7 @@ export function TripEndReturnScreen({
       setErrorText(ko ? '역환전 견적 금액이 보유 잔액을 초과합니다.' : 'Quoted KRWC amount exceeds available balance.');
       return;
     }
-    const assetAmount = quotedWon * wonUnitScale;
+    const assetAmount = quotedWon * revMeta.unitScale;
     if (remainingWonBaseUnits !== undefined && (remainingWonBaseUnits < 0n || assetAmount > remainingWonBaseUnits)) {
       setErrorText(ko ? '서명할 토큰 수량이 보유 잔액을 초과합니다.' : 'Signed token amount exceeds available balance.');
       return;
@@ -233,8 +275,8 @@ export function TripEndReturnScreen({
         validAfter: 0n,
         validBefore: BigInt(quote.expiresAt) > nowSec ? BigInt(quote.expiresAt) : nowSec + 300n,
         nonce,
-        tokenName: wonTokenName,
-        tokenVersion: wonTokenVersion,
+        tokenName: revMeta.tokenName,
+        tokenVersion: revMeta.tokenVersion,
       };
       const wireBytes = encodeReturnV2Request(req);
       const signed = await signReturnV2(req, wireBytes);
@@ -291,12 +333,30 @@ export function TripEndReturnScreen({
       if (!parsed.zeroizedFlag || parsed.deviceMode !== DEVICE_MODE.FACTORY) {
         throw new Error('WIPE_NOT_VERIFIED');
       }
+      const full128 =
+        raw instanceof Uint8Array
+          ? raw
+          : concat(
+              encodeModeAttestationBody({
+                subOp: parsed.subOp,
+                deviceMode: parsed.deviceMode,
+                zeroizedFlag: parsed.zeroizedFlag,
+                hwUid: parsed.hwUid,
+                prevSeedDigest: parsed.prevSeedDigest,
+                rentalGen: parsed.rentalGen,
+                fwVersion: parsed.fwVersion,
+              }),
+              parsed.signature,
+            );
       setWipeAttestation(parsed);
-    } catch {
+      setWipeAttestationHex(bytesToHex(full128, true));
+    } catch (err) {
+      const authMsg = operatorWipeAuthErrorMessage(err, language);
       setErrorText(
-        ko
-          ? '대여 기기 공장 초기화 증명을 확인하지 못했습니다. 보드 연결을 확인한 뒤 다시 시도하세요.'
-          : 'Could not verify rental factory zeroization attestation. Check the board and retry.',
+        authMsg ??
+          (ko
+            ? '대여 기기 공장 초기화 증명을 확인하지 못했습니다. 보드 연결을 확인한 뒤 다시 시도하세요.'
+            : 'Could not verify rental factory zeroization attestation. Check the board and retry.'),
       );
     } finally {
       setBusy(false);
@@ -336,7 +396,7 @@ export function TripEndReturnScreen({
           <Text accessibilityRole="header" style={styles.heroTitle}>
             {ko ? '출국 전 잔액 전액 반납 · 역환전' : 'Trip-End Full Return & Reverse Swap'}
           </Text>
-          <Chip label={describeDeviceMode(deviceMode, language)} tone={isRental ? 'wait' : 'ok'} />
+          <Chip label={modeBadgeLabel} tone={modeBadgeTone} />
         </View>
         <Text style={styles.heroSub}>
           {ko
@@ -344,6 +404,12 @@ export function TripEndReturnScreen({
             : 'Convert leftover KRWC back to Sepolia USDC to your registered return address, and wipe rental devices cleanly.'}
         </Text>
       </Card>
+
+      {!!modeWarningText && (
+        <View style={styles.stopBox} accessibilityRole="alert" testID="trip-return-mode-warning">
+          <Text style={styles.stopText}>{modeWarningText}</Text>
+        </View>
+      )}
 
       {/* Step 1: Pre-Return Check & Balances */}
       <Card testID="trip-return-step1">
@@ -510,9 +576,10 @@ export function TripEndReturnScreen({
           <Text style={type.section}>{ko ? '4. 대여 기기 공장 초기화 (0x8d)' : '4. Rental Device Factory Zeroization (0x8d)'}</Text>
           <Text style={type.body}>
             {ko
-              ? '잔액 반납이 완료되었습니다. 대여한 NU-54V-DK 보드의 시드와 키를 완전히 소거하고 제조사 서명 Wipe 증명을 받으세요.'
-              : 'All funds are returned. Execute crash-safe factory zeroization on your rental NU-54V-DK and collect the signed wipe attestation.'}
+              ? '잔액 반납이 완료되었습니다. 운영자 초기화 승인 번들을 적용해 대여 보드의 시드와 키를 소거하고, 생성된 128B 증명을 운영자 콘솔에 전달하세요.'
+              : 'All funds are returned. Apply the operator wipe authorization bundle to zeroize your rental board and hand off the signed 128B attestation.'}
           </Text>
+          {rentalWipeHeader}
           <KitButton
             label={busy ? (ko ? '보안 소거 실행 중...' : 'Zeroizing Device...') : ko ? '대여 기기 보안 소거(0x8d) 실행' : 'Execute 0x8d Factory Zeroization'}
             run={() => {
@@ -533,6 +600,33 @@ export function TripEndReturnScreen({
           <Row label={ko ? '대여 세대' : 'Rental generation'} value={wipeAttestation.rentalGen.toString()} />
           <Row label={ko ? '이전 시드 해시' : 'Prev seed digest'} value={bytesToHex(wipeAttestation.prevSeedDigest, false).slice(0, 16) + '…'} />
           <Row label={ko ? '기기 서명' : 'Device signature'} value={`${bytesToHex(wipeAttestation.signature, false).slice(0, 16)}… (64B)`} />
+          {!!(wipeHandoffBundle?.wipeAttestationHex || wipeAttestationHex) && (
+            <>
+              <Text style={type.small}>
+                {ko ? '128B 공장 초기화 증명 (운영자 콘솔 제출용)' : '128B Wipe Attestation Hex (for Operator Console)'}
+              </Text>
+              <Text selectable style={styles.mono} testID="trip-return-wipe-attestation-hex">
+                {wipeHandoffBundle?.wipeAttestationHex ?? wipeAttestationHex}
+              </Text>
+            </>
+          )}
+          {wipeHandoffBundle && (
+            <>
+              <Text style={type.small}>
+                {ko ? '운영자 반납 종료 번들 (JSON)' : 'Operator Return Closure Bundle (JSON)'}
+              </Text>
+              <Text selectable style={styles.mono} testID="trip-return-wipe-bundle-json">
+                {JSON.stringify(wipeHandoffBundle, null, 2)}
+              </Text>
+              {onCopyAttestation && (
+                <KitButton
+                  label={ko ? '초기화 증명 번들 복사' : 'Copy Wipe Attestation Bundle'}
+                  run={() => onCopyAttestation(JSON.stringify(wipeHandoffBundle))}
+                  variant="secondary"
+                />
+              )}
+            </>
+          )}
         </Card>
       )}
 

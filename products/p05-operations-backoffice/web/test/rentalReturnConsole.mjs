@@ -1,7 +1,10 @@
 import assert from "node:assert/strict";
 import {
   buildRedeemWipePayload,
+  buildWipeAuthPayload,
   inspectWipeAttestationHex,
+  isValidOperatorWipeBundle,
+  parseMobileWipeAttestationBundle,
   rentalStateMeta,
 } from "../src/rentalReturnLogic.ts";
 
@@ -176,3 +179,60 @@ const partialAuth = buildRedeemWipePayload({
   authNonce: "0x" + "ab".repeat(32),
 });
 assert.ok(partialAuth.error);
+
+// C-03: buildWipeAuthPayload validation and path construction
+const hwUidHex = "0x00112233445566778899aabbccddeeff";
+const badHwUid = buildWipeAuthPayload({
+  branchId,
+  deviceId,
+  assignmentId,
+  generation: "2",
+  hwUidHex: "0x" + "00".repeat(16),
+});
+assert.ok(badHwUid.error);
+
+const validWipeAuth = buildWipeAuthPayload({
+  branchId,
+  deviceId,
+  assignmentId,
+  generation: "2",
+  hwUidHex,
+  boardAddr,
+});
+assert.equal(validWipeAuth.error, undefined);
+assert.equal(validWipeAuth.path, `/v2/operations/rental/${branchId}/${deviceId}/wipe-authorization`);
+assert.equal(validWipeAuth.payload?.hwUidHex, hwUidHex);
+assert.equal(validWipeAuth.payload?.generation, 2);
+
+// C-03: operator wipe bundle validation & mobile JSON attestation bundle parsing
+assert.equal(
+  isValidOperatorWipeBundle({
+    wipeNonce,
+    operatorWipeSigHex: "0x" + "ab".repeat(64),
+    expiresAt: "2026-12-04T00:30:00Z",
+  }),
+  true,
+);
+assert.equal(
+  isValidOperatorWipeBundle({
+    wipeNonce: "0x" + "00".repeat(32),
+    operatorWipeSigHex: "0x" + "ab".repeat(64),
+    expiresAt: "2026-12-04T00:30:00Z",
+  }),
+  false,
+);
+
+const parsedBundle = parseMobileWipeAttestationBundle(
+  JSON.stringify({
+    assignmentId,
+    generation: 2,
+    wipeNonce,
+    wipeAttestationHex: validHex,
+  }),
+);
+assert.equal(parsedBundle.error, undefined);
+assert.equal(parsedBundle.assignmentId, assignmentId);
+assert.equal(parsedBundle.generation, "2");
+assert.equal(parsedBundle.wipeNonce, wipeNonce);
+assert.equal(parsedBundle.wipeAttestationHex, validHex);
+assert.ok(parseMobileWipeAttestationBundle("{invalid-json").error);

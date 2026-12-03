@@ -343,7 +343,7 @@ func run() error {
 		Handler:           handler,
 		ReadTimeout:       5 * time.Second,
 		ReadHeaderTimeout: 3 * time.Second,
-		WriteTimeout:      15 * time.Second,
+		WriteTimeout:      20 * time.Second,
 		TLSConfig:         &tls.Config{MinVersion: tls.VersionTLS13, ClientAuth: tls.RequireAndVerifyClientCert, ClientCAs: roots},
 	}
 

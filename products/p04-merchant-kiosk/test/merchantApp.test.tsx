@@ -84,6 +84,7 @@ const mockCandidates = [
 ];
 const mockAsset = '0x' + 'a'.repeat(40);
 const mockJournal = new Map<string, string>();
+const mockVaultSettings = new Map<string, string>();
 const mockDialed: string[] = [];
 const mockProfile = () => ({
   branchRef: mockColdBranch,
@@ -97,6 +98,19 @@ jest.mock(
   'react-native-safe-area-context',
   () => require('react-native-safe-area-context/jest/mock').default,
 );
+jest.mock('../src/specs/NativeKioskVault.ts', () => ({
+  __esModule: true,
+  default: {
+    randomBytes: async (n: number) => mockBase64(new Uint8Array(n).fill(++mockEntropy)),
+    wrapKey: async () => {},
+    unwrapKey: async () => null,
+    putSetting: async (name: string, value: string) => {
+      mockVaultSettings.set(name, value);
+    },
+    getSetting: async (name: string) => mockVaultSettings.get(name) ?? null,
+    takeFile: async () => null,
+  },
+}));
 jest.mock('../src/specs/NativeCommerceHttp.ts', () => ({
   __esModule: true,
   default: {
@@ -478,6 +492,30 @@ async function press(tree: Renderer.ReactTestRenderer, label: string) {
   });
 }
 
+async function typeField(tree: Renderer.ReactTestRenderer, label: string, value: string) {
+  const input = tree.root.findAll(
+    n => n.props.accessibilityLabel === label && typeof n.props.onChangeText === 'function',
+  )[0];
+  expect(input).toBeDefined();
+  await Renderer.act(async () => {
+    input.props.onChangeText(value);
+  });
+}
+
+async function unlockStaff(tree: Renderer.ReactTestRenderer, staffPin = '246810') {
+  const hasEnroll = tree.root.findAll(
+    n => n.props.accessibilityLabel === '새 직원 PIN' && typeof n.props.onChangeText === 'function',
+  ).length > 0;
+  if (hasEnroll) {
+    await typeField(tree, '새 직원 PIN', staffPin);
+    await typeField(tree, '직원 PIN 확인', staffPin);
+    await press(tree, '직원 PIN 등록');
+  } else {
+    await typeField(tree, '직원 PIN', staffPin);
+    await press(tree, '직원 권한 확인');
+  }
+}
+
 function fakeSessionTimers() {
   // Advance the kiosk's timeouts while keeping React's immediate work queue
   // native across fake-clock teardown and subsequent renderer mounts.
@@ -486,6 +524,7 @@ function fakeSessionTimers() {
 
 beforeEach(() => {
   mockJournal.clear();
+  mockVaultSettings.clear();
   mockDialed.length = 0;
   mockMode = 'menu';
   mockTerminalExpires=mockClock()+120;
@@ -600,7 +639,7 @@ test('K06 requires impact review and resumes the same approved transition after 
   }
   await open();
   expect(view(tree!)).not.toContain('직원 단말 설정');
-  await press(tree!, '직원 권한 확인');
+  await unlockStaff(tree!);
   expect(view(tree!)).toContain('직원 단말 설정');
   expect(view(tree!)).not.toContain('새 고객 주문');
   const target = tree!.root
@@ -621,7 +660,7 @@ test('K06 requires impact review and resumes the same approved transition after 
 
   mockLoseTransitionReply = false;
   await open();
-  await press(tree!, '직원 권한 확인');
+  await unlockStaff(tree!);
   await press(tree!, '기존 요청 재조회');
   expect(mockTransitionKeys).toEqual([
     mockTransitionKeys[0],
@@ -657,7 +696,7 @@ test('K06 requires impact review and resumes the same approved transition after 
 
   mockRole = 'operator';
   await open();
-  await press(tree!, '직원 권한 확인');
+  await unlockStaff(tree!);
   await press(tree!, '기존 요청 재조회');
   expect(view(tree!)).toContain('결제 전용 v2 · 적용 완료');
   expect(mockJournal.get('terminal-mode-request-v2')).toBe('');
@@ -959,13 +998,13 @@ test('K12 ignores an authority reply that arrives after cancellation and clears 
   });
   try {
     expect(view(tree!)).not.toContain('현재 단말 모드 조회');
-    await press(tree!, '직원 권한 확인');
+    await unlockStaff(tree!);
     expect(view(tree!)).toContain('지점 권한을 확인하고 있습니다.');
     await press(tree!, '인증 취소');
     await Renderer.act(async () => finish());
     expect(view(tree!)).not.toContain('현재 단말 모드 조회');
     await press(tree!, '직원 인증');
-    await press(tree!, '직원 권한 확인');
+    await unlockStaff(tree!);
     expect(view(tree!)).toContain('현재 단말 모드 조회');
     await press(tree!, '고객 화면');
     expect(view(tree!)).not.toContain('현재 단말 모드 조회');
@@ -983,7 +1022,7 @@ test('K12 clerk receives only the authenticated branch pickup queue', async () =
     tree = Renderer.create(<App />);
   });
   try {
-    await press(tree!, '직원 권한 확인');
+    await unlockStaff(tree!);
     expect(view(tree!)).not.toContain('현재 단말 모드 조회');
     expect(view(tree!)).not.toContain('P05 환불 운영 화면');
     await press(tree!, '지점 픽업 대기열');
@@ -1007,23 +1046,28 @@ test('K12 denies a mismatched branch or revoked credential and gates the P05 ref
     tree = Renderer.create(<App />);
   });
   try {
-    await press(tree!, '직원 권한 확인');
+    await unlockStaff(tree!);
     expect(view(tree!)).toContain('이 단말을 운영할 권한이 없습니다.');
     expect(view(tree!)).not.toContain('P05 환불 운영 화면');
     mockStaffBranch = mockShop;
     mockStaffDenied = true;
     await press(tree!, '다시 인증');
-    await press(tree!, '직원 권한 확인');
+    await unlockStaff(tree!);
     expect(view(tree!)).not.toContain('P05 환불 운영 화면');
     mockStaffDenied = false;
     await press(tree!, '다시 인증');
-    await press(tree!, '직원 권한 확인');
+    await unlockStaff(tree!);
     expect(view(tree!)).not.toContain('현재 단말 모드 조회');
     expect(view(tree!)).not.toContain('지점 픽업 대기열');
     await press(tree!, 'P05 환불 운영 화면');
+    expect(openURL).not.toHaveBeenCalled();
+    await typeField(tree!, '환불 확인 PIN', '246810');
+    await press(tree!, 'PIN 확인 후 환불 화면 열기');
     expect(openURL).toHaveBeenCalledWith('https://ops.example.invalid');
     mockStaffDenied = true;
     await press(tree!, 'P05 환불 운영 화면');
+    await typeField(tree!, '환불 확인 PIN', '246810');
+    await press(tree!, 'PIN 확인 후 환불 화면 열기');
     expect(openURL).toHaveBeenCalledTimes(1);
   } finally {
     openURL.mockRestore();
@@ -1040,7 +1084,7 @@ test('K06 shows a 21st original order in both the impact preview and saved hando
     tree = Renderer.create(<App />);
   });
   try {
-    await press(tree!, '직원 권한 확인');
+    await unlockStaff(tree!);
     const target = tree!.root
       .findAllByProps({ accessibilityLabel: '단말 식별값' })
       .find(n => typeof n.props.onChangeText === 'function')!;
@@ -1071,7 +1115,7 @@ test('K12 dedicated kitchen reauthenticates before resuming the original pickup 
   const openQueue = async () => {
     await press(tree!, '직원 픽업 접수');
     expect(view(tree!)).not.toContain('주문 목록 새로 고침');
-    await press(tree!, '직원 권한 확인');
+    await unlockStaff(tree!);
     await press(tree!, '지점 픽업 대기열');
     await press(tree!, '주문 목록 새로 고침');
   };
@@ -1823,7 +1867,7 @@ describe('kiosk settings', () => {
   async function staffSettings() {
     mockRole = 'operator';
     const tree = await open();
-    await press(tree, '직원 권한 확인');
+    await unlockStaff(tree);
     await press(tree, '설정');
     return tree;
   }
@@ -2005,6 +2049,133 @@ describe('kiosk settings', () => {
       expect(view(tree)).toContain('Menu language 한국어');
       expect(view(tree)).toContain('120초');
     } finally {
+      await Renderer.act(async () => tree.unmount());
+    }
+  });
+});
+
+describe('P04-01 staff PIN gate, lockout, step-up auth, and 60s idle auto-lock', () => {
+  test('enrolls numeric >=6-digit PIN, blocks invalid enrollment, and locks out for 30s after 5 failures', async () => {
+    fakeSessionTimers();
+    mockRole = 'operator';
+    let tree!: Renderer.ReactTestRenderer;
+    try {
+      await Renderer.act(async () => {
+        tree = Renderer.create(<App />);
+      });
+
+      // Short PIN and mismatch rejected without calling staff.access
+      await typeField(tree, '새 직원 PIN', '12345');
+      await typeField(tree, '직원 PIN 확인', '12345');
+      await press(tree, '직원 PIN 등록');
+      expect(view(tree)).toContain('숫자 6자리 이상');
+      expect(mockDialed).toEqual([]);
+
+      await typeField(tree, '새 직원 PIN', '246810');
+      await typeField(tree, '직원 PIN 확인', '246811');
+      await press(tree, '직원 PIN 등록');
+      expect(view(tree)).toContain('일치하지 않습니다');
+      expect(mockDialed).toEqual([]);
+
+      // Enroll valid PIN -> transitions to work and stores salted hash in KioskVault
+      await unlockStaff(tree, '246810');
+      expect(view(tree)).toContain('직원 단말 설정');
+      expect(mockVaultSettings.get('staff_pin_hash')).toMatch(/^nu54-pin-v1:[0-9a-f]{32}:[0-9a-f]{64}$/);
+      expect(mockDialed).toEqual(['staff.access']);
+
+      // Return to public, re-enter login, fail 5 times -> 30s lockout
+      await press(tree, '고객 화면');
+      await press(tree, '직원 인증');
+      for (let attempt = 1; attempt <= 5; attempt++) {
+        await typeField(tree, '직원 PIN', '999999');
+        await press(tree, '직원 권한 확인');
+      }
+      expect(view(tree)).toContain('30초 동안 잠겼습니다');
+      expect(mockDialed).toEqual(['staff.access']);
+
+      // Even valid PIN is blocked while locked
+      await press(tree, '직원 권한 확인');
+      expect(mockDialed).toEqual(['staff.access']);
+
+      // After 30s, lockout lifts and valid PIN works
+      await Renderer.act(async () => {
+        jest.advanceTimersByTime(30_000);
+      });
+      await unlockStaff(tree, '246810');
+      expect(view(tree)).toContain('직원 단말 설정');
+      expect(mockDialed).toEqual(['staff.access', 'staff.access']);
+    } finally {
+      jest.useRealTimers();
+      await Renderer.act(async () => tree.unmount());
+    }
+  });
+
+  test('openRefundConsole step-up rejects wrong PIN without opening URL and enforces 5-failure lockout', async () => {
+    fakeSessionTimers();
+    mockRole = 'finance';
+    mockStaffPermissions = ['refund_console'];
+    const openURL = jest.spyOn(Linking, 'openURL').mockResolvedValue(undefined);
+    let tree!: Renderer.ReactTestRenderer;
+    try {
+      await Renderer.act(async () => {
+        tree = Renderer.create(<App />);
+      });
+      await unlockStaff(tree, '135790');
+      await press(tree, 'P05 환불 운영 화면');
+
+      for (let attempt = 1; attempt <= 5; attempt++) {
+        await typeField(tree, '환불 확인 PIN', '000000');
+        await press(tree, 'PIN 확인 후 환불 화면 열기');
+      }
+      expect(openURL).not.toHaveBeenCalled();
+      expect(view(tree)).toContain('30초 동안 잠겼습니다');
+
+      await Renderer.act(async () => {
+        jest.advanceTimersByTime(30_000);
+      });
+      await typeField(tree, '환불 확인 PIN', '135790');
+      await press(tree, 'PIN 확인 후 환불 화면 열기');
+      expect(openURL).toHaveBeenCalledWith('https://ops.example.invalid');
+    } finally {
+      openURL.mockRestore();
+      jest.useRealTimers();
+      await Renderer.act(async () => tree.unmount());
+    }
+  });
+
+  test('auto-locks staffView === work after 60s of inactivity, ignoring background 15s polling', async () => {
+    fakeSessionTimers();
+    mockRole = 'operator';
+    let tree!: Renderer.ReactTestRenderer;
+    try {
+      await Renderer.act(async () => {
+        tree = Renderer.create(<App />);
+      });
+      await unlockStaff(tree, '246810');
+      expect(view(tree)).toContain('직원 단말 설정');
+
+      // Advance 50s (background 15s staff.access poll fires 3 times, must NOT reset idle timer)
+      await Renderer.act(async () => {
+        jest.advanceTimersByTime(50_000);
+      });
+      expect(view(tree)).toContain('직원 단말 설정');
+      expect(mockDialed.filter(op => op === 'staff.access').length).toBeGreaterThanOrEqual(3);
+
+      // Explicit staff interaction resets the 60s timer
+      await typeField(tree, '단말 식별값', mockTerminal);
+      await Renderer.act(async () => {
+        jest.advanceTimersByTime(59_000);
+      });
+      expect(view(tree)).toContain('직원 단말 설정');
+
+      // 1 more second without interaction -> 60s elapsed -> auto-locks back to public
+      await Renderer.act(async () => {
+        jest.advanceTimersByTime(1_000);
+      });
+      expect(view(tree)).not.toContain('직원 단말 설정');
+      expect(view(tree)).toContain('직원 인증');
+    } finally {
+      jest.useRealTimers();
       await Renderer.act(async () => tree.unmount());
     }
   });

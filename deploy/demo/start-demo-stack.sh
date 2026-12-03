@@ -246,9 +246,22 @@ if [[ "$START_SIM" -eq 1 ]]; then
   fi
 fi
 
+gen_random_hex_32() {
+  if command -v openssl >/dev/null 2>&1; then
+    openssl rand -hex 32
+  elif command -v node >/dev/null 2>&1; then
+    node -e "process.stdout.write(require('node:crypto').randomBytes(32).toString('hex'))"
+  else
+    head -c 32 /dev/urandom | od -An -tx1 | tr -d ' \n'
+  fi
+}
+
 # 2. P05 opsd --dev (:8090) — strip DB & OpenAI env vars so fail-closed guard never trips
-# Ensure opsd --dev and recordsd --dev share the exact same HMAC secret for P09<->P05 escalation/reply sync.
-SUPPORT_HMAC_KEY="${DEMO_SUPPORT_HMAC_KEY:-${P05_SUPPORT_HMAC_SECRET:-${P05_SUPPORT_ESCALATION_HMAC_KEY:-dev-nu54-support-hmac-secret-v31-32bytes}}}"
+# Ensure opsd --dev and recordsd --dev share the exact same ephemeral CSPRNG HMAC secret for P09<->P05 escalation/reply sync.
+SUPPORT_HMAC_KEY="${DEMO_SUPPORT_HMAC_KEY:-${P05_SUPPORT_HMAC_SECRET:-${P05_SUPPORT_ESCALATION_HMAC_KEY:-}}}"
+if [[ -z "${SUPPORT_HMAC_KEY}" ]]; then
+  SUPPORT_HMAC_KEY="$(gen_random_hex_32)"
+fi
 echo "==> Starting opsd --dev on ${P05_HTTP_ADDR}..."
 env \
   -u P05_COMMERCE_DATABASE_URL \
@@ -391,10 +404,37 @@ if [[ "$START_GATEWAY" -eq 1 ]]; then
     GATEWAY_PROBE_HOST="${DEMO_GATEWAY_HOST}"
   fi
 
-  echo "==> Starting demo-gateway.mjs on ${DEMO_GATEWAY_HOST}:${DEMO_GATEWAY_PORT} (required: ${GATEWAY_REQUIRED_SERVICES})..."
+  GATEWAY_PUBLIC_INGRESS="${DEMO_GATEWAY_PUBLIC_INGRESS:-0}"
+  if [[ "$START_CLOUDFLARED" -eq 1 || "${DEMO_GATEWAY_ALLOW_NON_LOOPBACK:-0}" == "1" || ( "${DEMO_GATEWAY_HOST}" != "127.0.0.1" && "${DEMO_GATEWAY_HOST}" != "::1" && "${DEMO_GATEWAY_HOST}" != "localhost" ) ]]; then
+    GATEWAY_PUBLIC_INGRESS=1
+  fi
+
+  GATEWAY_AUTH_TOKEN="${DEMO_GATEWAY_AUTH_TOKEN:-}"
+  if [[ "$GATEWAY_PUBLIC_INGRESS" -eq 1 || "$QUICK_TUNNEL" -eq 1 ]]; then
+    if [[ -n "$GATEWAY_AUTH_TOKEN" ]]; then
+      if [[ "${#GATEWAY_AUTH_TOKEN}" -lt 24 ]]; then
+        echo "ERROR: DEMO_GATEWAY_AUTH_TOKEN must be at least 24 characters when public ingress or --quick-tunnel is enabled." >&2
+        exit 1
+      fi
+    else
+      GATEWAY_AUTH_TOKEN="$(gen_random_hex_32)"
+      GATEWAY_TOKEN_FILE="${LOG_DIR}/demo-gateway.token"
+      (umask 077 && printf '%s\n' "${GATEWAY_AUTH_TOKEN}" >"${GATEWAY_TOKEN_FILE}")
+      chmod 600 "${GATEWAY_TOKEN_FILE}"
+      echo "  [AUTH] Generated ephemeral gateway bearer token (${GATEWAY_AUTH_TOKEN:0:4}...${GATEWAY_AUTH_TOKEN: -4})"
+      echo "         Stored (0600) at ${GATEWAY_TOKEN_FILE}; send header: Authorization: Bearer \$(cat ${GATEWAY_TOKEN_FILE})"
+    fi
+  fi
+
+  echo "==> Starting demo-gateway.mjs on ${DEMO_GATEWAY_HOST}:${DEMO_GATEWAY_PORT} (required: ${GATEWAY_REQUIRED_SERVICES}, publicIngress=${GATEWAY_PUBLIC_INGRESS})..."
   env -u OPENAI_API_KEY \
     DEMO_GATEWAY_HOST="${DEMO_GATEWAY_HOST}" \
     DEMO_GATEWAY_PORT="${DEMO_GATEWAY_PORT}" \
+    DEMO_GATEWAY_ALLOW_NON_LOOPBACK="${DEMO_GATEWAY_ALLOW_NON_LOOPBACK:-0}" \
+    DEMO_GATEWAY_PUBLIC_INGRESS="${GATEWAY_PUBLIC_INGRESS}" \
+    DEMO_GATEWAY_AUTH_TOKEN="${GATEWAY_AUTH_TOKEN}" \
+    DEMO_PUBLIC_ADMIN_ROUTES="${DEMO_PUBLIC_ADMIN_ROUTES:-0}" \
+    DEMO_GATEWAY_CORS_ORIGINS="${DEMO_GATEWAY_CORS_ORIGINS:-}" \
     DEMO_OPS_URL="http://${P05_HTTP_ADDR}" \
     DEMO_TRAVEL_URL="http://${P09_LISTEN_ADDR}" \
     PLACESD_URL="${GATEWAY_PLACES_URL}" \

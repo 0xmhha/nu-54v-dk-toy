@@ -982,7 +982,7 @@ func (s *Service) hybridRecommendHandler(w http.ResponseWriter, r *http.Request)
 		http.NotFound(w, r)
 		return
 	}
-	resp, err := HybridRecommendWithAI(ctx, catalog, req, profile, s.ranker, s.openAI, now)
+	resp, err := HybridRecommendWithAI(WithOpenAISubject(ctx, actor.Subject), catalog, req, profile, s.ranker, s.openAI, now)
 	if authErr := s.recommendationAllowed(ctx, actor.Subject, req.Consent, req.ID, req.Expires); authErr != nil {
 		authFailure(w, authErr)
 		return
@@ -1012,6 +1012,16 @@ type nearbyPlacesRequest struct {
 	Limit           int      `json:"limit,omitempty"`
 }
 
+func (s *Service) verifyNearbyConsent(ctx context.Context, subject string) error {
+	if s.nearbyConsentCheck != nil {
+		return s.nearbyConsentCheck(ctx, subject)
+	}
+	if s.pool != nil {
+		return s.verifyAnyActiveConsent(ctx, subject, "location", "recommendation")
+	}
+	return nil
+}
+
 func (s *Service) nearbyPlacesHandler(w http.ResponseWriter, r *http.Request) {
 	actor, ok := s.principal(r)
 	if !ok || actor.Role != "private-user" || s.catalog == nil || r.URL.RawQuery != "" {
@@ -1028,6 +1038,10 @@ func (s *Service) nearbyPlacesHandler(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	ctx := r.Context()
+	if err := s.verifyNearbyConsent(ctx, actor.Subject); err != nil {
+		authFailure(w, err)
+		return
+	}
 	anchorSource := "explicit"
 	var lat, lng float64
 	if req.Latitude != nil {

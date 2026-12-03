@@ -1,22 +1,236 @@
 import React, {useMemo, useState} from 'react';
 import {Pressable, StyleSheet, Text, TextInput, View} from 'react-native';
+import {keccak_256} from '@noble/hashes/sha3';
+import {bigToBytes, bytesToHex, concat, hexToBytes, recoverSigner, utf8Encode} from '@nu54/protocol';
 import {Card, Chip, KitButton, Row} from '../ui/kit.tsx';
 import {color, font, inputPlaceholder, radius, space, type} from '../ui/theme.ts';
 import {
   boardConfirmationWords,
+  ExchangeError,
   exchangeErrorMessage,
   formatFxRate,
   formatUsdcUnits,
   formatWonHundredths,
   isFastPathEligible,
   isValidEvmAddress,
+  isValidHex32,
   parseUsdcInputToUnits,
   parseWholeWonInputToUnits,
+  resolveForwardEip712Meta,
   type ExchangeClient,
   type ExchangeStatusResponse,
   type ForwardQuoteResponse,
   type ForwardSwapState,
+  type SafeForwardEip712Meta,
 } from './exchangeClient.ts';
+import {CHAIN_CODE, CHAIN_SPECS} from './hwV2Wire.ts';
+
+export interface ExternalForwardTypedData {
+  domain: {name: string; version: string; chainId: number; verifyingContract: `0x${string}`};
+  types: {
+    EIP712Domain: readonly {name: string; type: string}[];
+    ReceiveWithAuthorization: readonly {name: string; type: string}[];
+  };
+  primaryType: 'ReceiveWithAuthorization';
+  message: {
+    from: `0x${string}`;
+    to: `0x${string}`;
+    value: string;
+    validAfter: string;
+    validBefore: string;
+    nonce: `0x${string}`;
+  };
+}
+
+export type ExternalForwardSigner = (
+  quote: ForwardQuoteResponse,
+  typedData: ExternalForwardTypedData,
+) => Promise<`0x${string}`>;
+
+export interface WalletConnectTypedDataTransport {
+  request(args: {
+    method: 'eth_signTypedData_v4';
+    params: readonly [string, string];
+    chainId: string;
+  }): Promise<unknown>;
+}
+
+const EIP712_DOMAIN_FIELDS = [
+  {name: 'name', type: 'string'},
+  {name: 'version', type: 'string'},
+  {name: 'chainId', type: 'uint256'},
+  {name: 'verifyingContract', type: 'address'},
+] as const;
+
+const RECEIVE_WITH_AUTHORIZATION_FIELDS = [
+  {name: 'from', type: 'address'},
+  {name: 'to', type: 'address'},
+  {name: 'value', type: 'uint256'},
+  {name: 'validAfter', type: 'uint256'},
+  {name: 'validBefore', type: 'uint256'},
+  {name: 'nonce', type: 'bytes32'},
+] as const;
+
+const EIP712_DOMAIN_TYPEHASH = keccak_256(
+  utf8Encode('EIP712Domain(string name,string version,uint256 chainId,address verifyingContract)'),
+);
+const RECEIVE_WITH_AUTHORIZATION_TYPEHASH = keccak_256(
+  utf8Encode(
+    'ReceiveWithAuthorization(address from,address to,uint256 value,uint256 validAfter,uint256 validBefore,bytes32 nonce)',
+  ),
+);
+
+function padAddress32(addrHex: string): Uint8Array {
+  const raw = hexToBytes(addrHex);
+  if (raw.length !== 20) {
+    throw new ExchangeError(400, 'BAD_REQUEST', 'Invalid EVM address in forward quote');
+  }
+  const out = new Uint8Array(32);
+  out.set(raw, 12);
+  return out;
+}
+
+function padBytes32(hex: string): Uint8Array {
+  const raw = hexToBytes(hex);
+  if (raw.length !== 32) {
+    throw new ExchangeError(400, 'BAD_REQUEST', 'Invalid bytes32 nonce in forward quote');
+  }
+  return raw;
+}
+
+/**
+ * Builds the canonical EIP-712 `ReceiveWithAuthorization` typed-data payload for Sepolia USDC -> ChargeDeposit
+ * using validated server-supplied domain metadata (`usdcTokenName`, `usdcTokenVersion`) when provided.
+ */
+export function buildForwardReceiveAuthorizationTypedData(
+  quote: ForwardQuoteResponse,
+  fallbackMeta?: Partial<SafeForwardEip712Meta>,
+): ExternalForwardTypedData {
+  const meta = resolveForwardEip712Meta(quote, fallbackMeta);
+  if (
+    !isValidEvmAddress(quote.usdcAddr) ||
+    !isValidEvmAddress(quote.quote.payer) ||
+    !isValidEvmAddress(quote.chargeDepositAddr) ||
+    !isValidHex32(quote.depositId)
+  ) {
+    throw new ExchangeError(400, 'BAD_REQUEST', 'Invalid forward quote addresses or depositId');
+  }
+  const usdcAmountStr = quote.quote.usdcAmount.trim();
+  if (!/^[0-9]+$/.test(usdcAmountStr)) {
+    throw new ExchangeError(400, 'BAD_REQUEST', 'Invalid forward quote usdcAmount');
+  }
+  if (!Number.isSafeInteger(quote.expiresAt) || quote.expiresAt <= 0) {
+    throw new ExchangeError(400, 'BAD_REQUEST', 'Invalid forward quote expiresAt');
+  }
+
+  return {
+    domain: {
+      name: meta.tokenName,
+      version: meta.tokenVersion,
+      chainId: Number(CHAIN_SPECS[CHAIN_CODE.ETHEREUM_SEPOLIA].chainId),
+      verifyingContract: quote.usdcAddr.trim().toLowerCase() as `0x${string}`,
+    },
+    types: {
+      EIP712Domain: EIP712_DOMAIN_FIELDS,
+      ReceiveWithAuthorization: RECEIVE_WITH_AUTHORIZATION_FIELDS,
+    },
+    primaryType: 'ReceiveWithAuthorization',
+    message: {
+      from: quote.quote.payer.trim().toLowerCase() as `0x${string}`,
+      to: quote.chargeDepositAddr.trim().toLowerCase() as `0x${string}`,
+      value: usdcAmountStr,
+      validAfter: '0',
+      validBefore: String(quote.expiresAt),
+      nonce: quote.depositId.trim().toLowerCase() as `0x${string}`,
+    },
+  };
+}
+
+/** Computes the 32-byte EIP-712 signing digest for a forward Sepolia `ReceiveWithAuthorization`. */
+export function forwardReceiveAuthorizationDigest(
+  quote: ForwardQuoteResponse,
+  typedData?: ExternalForwardTypedData,
+  fallbackMeta?: Partial<SafeForwardEip712Meta>,
+): Uint8Array {
+  const td = typedData ?? buildForwardReceiveAuthorizationTypedData(quote, fallbackMeta);
+  const domainSeparator = keccak_256(
+    concat(
+      EIP712_DOMAIN_TYPEHASH,
+      keccak_256(utf8Encode(td.domain.name)),
+      keccak_256(utf8Encode(td.domain.version)),
+      bigToBytes(BigInt(td.domain.chainId), 32),
+      padAddress32(td.domain.verifyingContract),
+    ),
+  );
+  const structHash = keccak_256(
+    concat(
+      RECEIVE_WITH_AUTHORIZATION_TYPEHASH,
+      padAddress32(td.message.from),
+      padAddress32(td.message.to),
+      bigToBytes(BigInt(td.message.value), 32),
+      bigToBytes(BigInt(td.message.validAfter), 32),
+      bigToBytes(BigInt(td.message.validBefore), 32),
+      padBytes32(td.message.nonce),
+    ),
+  );
+  return keccak_256(concat(Uint8Array.of(0x19, 0x01), domainSeparator, structHash));
+}
+
+/**
+ * Verifies that `signatureHex` is a valid 65-byte secp256k1 signature over the forward EIP-712 digest
+ * and that `ecrecover(digest, sig) === quote.quote.payer` (case-insensitive). Fails closed otherwise.
+ */
+export function verifyForwardAuthorizationSignature(
+  quote: ForwardQuoteResponse,
+  signatureHex: string,
+  typedData?: ExternalForwardTypedData,
+): `0x${string}` {
+  const trimmed = signatureHex.trim();
+  if (!/^0x[0-9a-f]{130}$/i.test(trimmed)) {
+    throw new ExchangeError(400, 'FORWARD_SIGNER_MISMATCH', 'Forward authorization signature must be 65 bytes');
+  }
+  const sigBytes = new Uint8Array(hexToBytes(trimmed));
+  if (sigBytes[64] === 0 || sigBytes[64] === 1) {
+    sigBytes[64] += 27;
+  }
+  if (sigBytes[64] !== 27 && sigBytes[64] !== 28) {
+    throw new ExchangeError(400, 'FORWARD_SIGNER_MISMATCH', 'Forward authorization signature has invalid recovery byte');
+  }
+  const digest = forwardReceiveAuthorizationDigest(quote, typedData);
+  let recovered: string;
+  try {
+    recovered = recoverSigner(digest, sigBytes);
+  } catch {
+    throw new ExchangeError(400, 'FORWARD_SIGNER_MISMATCH', 'Forward authorization signature failed recovery');
+  }
+  const expectedPayer = quote.quote.payer.trim().toLowerCase();
+  if (recovered.toLowerCase() !== expectedPayer) {
+    throw new ExchangeError(
+      400,
+      'FORWARD_SIGNER_MISMATCH',
+      'Recovered forward authorization signer does not match quoted payer',
+    );
+  }
+  return bytesToHex(sigBytes, true).toLowerCase() as `0x${string}`;
+}
+
+/** Adapts a WalletConnect `eth_signTypedData_v4` JSON-RPC transport to `ExternalForwardSigner`. */
+export function createWalletConnectForwardSigner(
+  transport: WalletConnectTypedDataTransport,
+): ExternalForwardSigner {
+  return async (quote, typedData) => {
+    const payer = quote.quote.payer.trim().toLowerCase();
+    const raw = await transport.request({
+      method: 'eth_signTypedData_v4',
+      params: [payer, JSON.stringify(typedData)],
+      chainId: `eip155:${typedData.domain.chainId}`,
+    });
+    if (typeof raw !== 'string' || !/^0x[0-9a-f]{130}$/i.test(raw.trim())) {
+      throw new ExchangeError(400, 'FORWARD_SIGNER_MISMATCH', 'WalletConnect returned an invalid signature');
+    }
+    return raw.trim().toLowerCase() as `0x${string}`;
+  };
+}
 
 export type ChargeSwapScreenProps = {
   /** Verified StableNet 8283 board address receiving KRWC. */
@@ -25,8 +239,10 @@ export type ChargeSwapScreenProps = {
   defaultPayerAddress?: string;
   /** Exchange HTTP client. */
   client: ExchangeClient;
-  /** Signs the EIP-3009 ReceiveWithAuthorization payload for ChargeDeposit on Sepolia (returns 0x + 65B sig). */
-  signForwardAuthorization: (quote: ForwardQuoteResponse) => Promise<string>;
+  /** External Sepolia wallet signer (WalletConnect eth_signTypedData_v4 or DI signer) verified via ecrecover. */
+  externalForwardSigner?: ExternalForwardSigner;
+  /** Optional direct authorization signer override for unit tests; externalForwardSigner takes precedence. */
+  signForwardAuthorization?: (quote: ForwardQuoteResponse) => Promise<string>;
   /** Called once KRWC arrives (`won_paid` or `completed`). */
   onCompleted?: (status: ExchangeStatusResponse) => void;
   onBack?: () => void;
@@ -57,6 +273,7 @@ export function ChargeSwapScreen({
   boardAddress,
   defaultPayerAddress = '',
   client,
+  externalForwardSigner,
   signForwardAuthorization,
   onCompleted,
   onBack,
@@ -67,6 +284,7 @@ export function ChargeSwapScreen({
   const [amountInput, setAmountInput] = useState('25');
   const [payerAddress, setPayerAddress] = useState(defaultPayerAddress);
   const [quote, setQuote] = useState<ForwardQuoteResponse>();
+  const [quoteMeta, setQuoteMeta] = useState<SafeForwardEip712Meta>();
   const [swapStatus, setSwapStatus] = useState<ExchangeStatusResponse>();
   const [busy, setBusy] = useState(false);
   const [errorText, setErrorText] = useState('');
@@ -81,6 +299,7 @@ export function ChargeSwapScreen({
   const currentState = swapStatus?.state as ForwardSwapState | undefined;
   const stepIdx = forwardStepIndex(currentState);
   const finished = currentState === 'won_paid' || currentState === 'completed';
+  const hasSigner = Boolean(externalForwardSigner || signForwardAuthorization);
 
   async function requestQuote() {
     if (!inputValid || busy) return;
@@ -93,9 +312,12 @@ export function ChargeSwapScreen({
           ? {board: boardAddress.trim(), payer: payerAddress.trim(), usdcAmount: parsedUsdc!.toString()}
           : {board: boardAddress.trim(), payer: payerAddress.trim(), wonAmount: parsedWon!.toString()};
       const res = await client.quoteForward(req);
+      const validatedMeta = resolveForwardEip712Meta(res);
       setQuote(res);
+      setQuoteMeta(validatedMeta);
     } catch (err) {
       setQuote(undefined);
+      setQuoteMeta(undefined);
       setErrorText(exchangeErrorMessage(err, language));
     } finally {
       setBusy(false);
@@ -107,7 +329,20 @@ export function ChargeSwapScreen({
     setBusy(true);
     setErrorText('');
     try {
-      const authorization = await signForwardAuthorization(quote);
+      let authorization: string;
+      if (externalForwardSigner) {
+        const typedData = buildForwardReceiveAuthorizationTypedData(quote);
+        const rawSig = await externalForwardSigner(quote, typedData);
+        authorization = verifyForwardAuthorizationSignature(quote, rawSig, typedData);
+      } else if (signForwardAuthorization) {
+        authorization = await signForwardAuthorization(quote);
+      } else {
+        throw new ExchangeError(
+          400,
+          'FORWARD_SIGNER_REQUIRED',
+          'External Sepolia wallet signer is required for forward USDC deposit',
+        );
+      }
       const submitted = await client.submitForward({
         depositId: quote.depositId,
         authorization,
@@ -294,7 +529,10 @@ export function ChargeSwapScreen({
               tone={fastPath ? 'ok' : 'wait'}
             />
           </View>
-          <Row label={ko ? '보낼 금액' : 'You pay'} value={formatUsdcUnits(quote.quote.usdcAmount)} />
+          <Row
+            label={ko ? '보낼 금액' : 'You pay'}
+            value={formatUsdcUnits(quote.quote.usdcAmount, quoteMeta?.decimals)}
+          />
           <Row label={ko ? '받을 금액 (KRWC)' : 'You receive (KRWC)'} value={formatWonHundredths(quote.quote.wonAmount, language)} />
           <Row label={ko ? '적용 환율' : 'Live FX rate'} value={formatFxRate(quote.rate)} />
           <Row label={ko ? '환전 수수료' : 'Exchange fee'} value={formatWonHundredths(quote.quote.feeWon, language)} />
@@ -313,6 +551,15 @@ export function ChargeSwapScreen({
           <Text style={type.small}>
             {`${ko ? '견적 만료' : 'Quote expires'}: ${new Date(quote.expiresAt * 1000).toLocaleTimeString()}`}
           </Text>
+          {!hasSigner && (
+            <View style={styles.signerWarnBox} testID="charge-signer-required-notice">
+              <Text style={styles.signerWarnText}>
+                {ko
+                  ? 'Sepolia USDC 출금 서명을 위한 외부 지갑(WalletConnect eth_signTypedData_v4)이 연결되지 않았습니다.'
+                  : 'Connect an external Sepolia wallet signer (WalletConnect eth_signTypedData_v4) to sign this deposit.'}
+              </Text>
+            </View>
+          )}
 
           {!swapStatus && (
             <KitButton
@@ -424,4 +671,6 @@ const styles = StyleSheet.create({
   stepLabelDone: {color: color.ink, fontWeight: '700'},
   doneBanner: {backgroundColor: color.mintSoft, borderRadius: radius.m, padding: 12},
   doneText: {fontFamily: font, fontSize: 14, fontWeight: '700', color: color.deep, lineHeight: 20},
+  signerWarnBox: {backgroundColor: color.amberBg, borderRadius: radius.m, padding: 10},
+  signerWarnText: {fontFamily: font, fontSize: 13, color: '#5a3b05', lineHeight: 19},
 });

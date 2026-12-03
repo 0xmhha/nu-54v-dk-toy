@@ -124,9 +124,9 @@ type ReverseCompleteAttestation struct {
 	Signature        []byte
 }
 
-// Witness holds ONLY K_EXCH_WITNESS and independently verifies on-chain finality before attesting.
+// Witness holds ONLY K_EXCH_WITNESS (behind DigestSigner) and independently verifies on-chain finality before attesting.
 type Witness struct {
-	key            *ecdsa.PrivateKey
+	signer         DigestSigner
 	address        common.Address
 	deployment     DeploymentConfig
 	verifier       ChainVerifier
@@ -134,22 +134,36 @@ type Witness struct {
 	clock          func() time.Time
 }
 
-// NewWitness constructs an isolated independent Witness signer.
+// NewWitness constructs an isolated independent Witness signer from an ECDSA private key.
 func NewWitness(
 	witnessKey *ecdsa.PrivateKey,
 	deployment DeploymentConfig,
 	verifier ChainVerifier,
 	clock func() time.Time,
 ) (*Witness, error) {
-	if witnessKey == nil || verifier == nil {
+	signer, err := SignerFromECDSA(witnessKey)
+	if err != nil {
+		return nil, err
+	}
+	return NewWitnessWithSigner(signer, deployment, verifier, clock)
+}
+
+// NewWitnessWithSigner constructs an isolated independent Witness backed by an arbitrary DigestSigner.
+func NewWitnessWithSigner(
+	witnessSigner DigestSigner,
+	deployment DeploymentConfig,
+	verifier ChainVerifier,
+	clock func() time.Time,
+) (*Witness, error) {
+	if witnessSigner == nil || witnessSigner.Address() == (common.Address{}) || verifier == nil {
 		return nil, ErrInvalidExchangeInput
 	}
 	if clock == nil {
 		clock = time.Now
 	}
 	return &Witness{
-		key:            witnessKey,
-		address:        crypto.PubkeyToAddress(witnessKey.PublicKey),
+		signer:         witnessSigner,
+		address:        witnessSigner.Address(),
 		deployment:     deployment,
 		verifier:       verifier,
 		attestationTTL: 30 * time.Minute,
@@ -181,7 +195,7 @@ func (w *Witness) AttestForwardDeposit(ctx context.Context, q charge.Quote, depo
 	if err != nil {
 		return nil, err
 	}
-	sig, err := charge.SignDigest(w.key, digest)
+	sig, err := w.signer.SignDigest(ctx, digest)
 	if err != nil {
 		return nil, err
 	}
@@ -212,7 +226,7 @@ func (w *Witness) AttestForwardPaid(ctx context.Context, q charge.Quote, deposit
 	if err != nil {
 		return nil, err
 	}
-	sig, err := charge.SignDigest(w.key, digest)
+	sig, err := w.signer.SignDigest(ctx, digest)
 	if err != nil {
 		return nil, err
 	}
@@ -249,7 +263,7 @@ func (w *Witness) AttestReverseRedeem(ctx context.Context, rq charge.RedeemOrder
 	if err != nil {
 		return nil, err
 	}
-	sig, err := charge.SignDigest(w.key, digest)
+	sig, err := w.signer.SignDigest(ctx, digest)
 	if err != nil {
 		return nil, err
 	}
@@ -271,7 +285,7 @@ func (w *Witness) SignRedeemCompleted(ctx context.Context, redeemID, sepoliaBloc
 }
 
 // AttestReverseCompleteWithRound signs RedeemCompleteDigest for an explicit vault round.
-func (w *Witness) AttestReverseCompleteWithRound(_ context.Context, redeemID, sepoliaBlockHash common.Hash, round, validUntil *big.Int) ([]byte, error) {
+func (w *Witness) AttestReverseCompleteWithRound(ctx context.Context, redeemID, sepoliaBlockHash common.Hash, round, validUntil *big.Int) ([]byte, error) {
 	if redeemID == (common.Hash{}) || sepoliaBlockHash == (common.Hash{}) {
 		return nil, ErrInvalidExchangeInput
 	}
@@ -289,7 +303,7 @@ func (w *Witness) AttestReverseCompleteWithRound(_ context.Context, redeemID, se
 	if err != nil {
 		return nil, err
 	}
-	return charge.SignDigest(w.key, digest)
+	return w.signer.SignDigest(ctx, digest)
 }
 
 // AttestReverseCompleteVerified independently verifies the finalized Sepolia WonRedeem.Redeemed receipt

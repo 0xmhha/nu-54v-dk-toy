@@ -12,6 +12,7 @@ import (
 	"errors"
 	"html/template"
 	"io"
+	"net"
 	"net/http"
 	"regexp"
 	"strings"
@@ -25,12 +26,36 @@ import (
 	"golang.org/x/crypto/bcrypt"
 )
 
+const (
+	maxGlobalFlows           = 128
+	maxActiveFlowsPerIP      = 8
+	maxStartPerIPPerMin      = 15
+	maxPollVerifyPerIPPerMin = 60
+	rateLimitWindow          = time.Minute
+	accountLockoutThreshold  = 5
+	accountLockoutWindow     = 15 * time.Minute
+	accountLockoutCooldown   = 5 * time.Minute
+	maxTrackedIPs            = 4096
+	maxTrackedLockouts       = 4096
+)
+
 var encoding = base64.RawURLEncoding
 var verifierFormat = regexp.MustCompile(`^[A-Za-z0-9_-]{43}$`)
 
 type Account struct {
 	Subject, Credential, Username, PasswordHash, SeedPath string
 	Key                                                   ed25519.PrivateKey `json:"-"`
+}
+
+type ipRateState struct {
+	starts     []time.Time
+	pollVerify []time.Time
+	lastSeen   time.Time
+}
+
+type lockoutState struct {
+	failures    []time.Time
+	lockedUntil time.Time
 }
 
 type Realm struct {
@@ -40,9 +65,13 @@ type Realm struct {
 	Key                                                       ed25519.PrivateKey
 	SignRefusalSink                                           func(context.Context, wallet.SignedSignRefusal) error     `json:"-"`
 	RecoveryRefusalSink                                       func(context.Context, wallet.SignedRecoveryRefusal) error `json:"-"`
+	TrustForwardedFor                                         bool
+	Now                                                       func() time.Time `json:"-"`
 	oidc                                                      *oidcRealm
 	mu                                                        sync.Mutex
 	flows                                                     map[string]*flow
+	ipRates                                                   map[string]*ipRateState
+	failedLogins                                              map[string]*lockoutState
 }
 
 type closeAction struct {
@@ -73,6 +102,8 @@ type flow struct {
 	request            challenge
 	fingerprint        [32]byte
 	challenge          string
+	clientIP           string
+	ownerKey           string
 	expires            time.Time
 	ready              bool
 	denied             bool
@@ -84,8 +115,209 @@ type flow struct {
 	grant              map[string]string
 }
 
+func (r *Realm) currentTime() time.Time {
+	if r.Now != nil {
+		return r.Now()
+	}
+	return time.Now()
+}
+
+func (r *Realm) clientIP(req *http.Request) string {
+	if r.TrustForwardedFor {
+		if xff := strings.TrimSpace(req.Header.Get("X-Forwarded-For")); xff != "" {
+			first, _, _ := strings.Cut(xff, ",")
+			if ip := net.ParseIP(strings.TrimSpace(first)); ip != nil {
+				return ip.String()
+			}
+		}
+	}
+	raw := strings.TrimSpace(req.RemoteAddr)
+	if host, _, err := net.SplitHostPort(raw); err == nil {
+		if ip := net.ParseIP(host); ip != nil {
+			return ip.String()
+		}
+		if host != "" {
+			return host
+		}
+	}
+	if ip := net.ParseIP(raw); ip != nil {
+		return ip.String()
+	}
+	return "unknown"
+}
+
+func pruneTimestamps(ts []time.Time, cutoff time.Time) []time.Time {
+	keep := ts[:0]
+	for _, t := range ts {
+		if t.After(cutoff) {
+			keep = append(keep, t)
+		}
+	}
+	return keep
+}
+
+func (r *Realm) ensureMapsLocked() {
+	if r.flows == nil {
+		r.flows = make(map[string]*flow)
+	}
+	if r.ipRates == nil {
+		r.ipRates = make(map[string]*ipRateState)
+	}
+	if r.failedLogins == nil {
+		r.failedLogins = make(map[string]*lockoutState)
+	}
+}
+
+func (r *Realm) pruneRatesLocked(now time.Time) {
+	if len(r.ipRates) < maxTrackedIPs {
+		return
+	}
+	cutoff := now.Add(-rateLimitWindow)
+	for ip, st := range r.ipRates {
+		if !st.lastSeen.After(cutoff) {
+			delete(r.ipRates, ip)
+		}
+	}
+	for len(r.ipRates) >= maxTrackedIPs {
+		var oldestIP string
+		var oldestTime time.Time
+		first := true
+		for ip, st := range r.ipRates {
+			if first || st.lastSeen.Before(oldestTime) {
+				oldestIP = ip
+				oldestTime = st.lastSeen
+				first = false
+			}
+		}
+		if oldestIP == "" {
+			break
+		}
+		delete(r.ipRates, oldestIP)
+	}
+}
+
+func (r *Realm) allowIPStart(ip string, now time.Time) bool {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.ensureMapsLocked()
+	r.pruneRatesLocked(now)
+	st := r.ipRates[ip]
+	if st == nil {
+		st = &ipRateState{}
+		r.ipRates[ip] = st
+	}
+	cutoff := now.Add(-rateLimitWindow)
+	st.starts = pruneTimestamps(st.starts, cutoff)
+	if len(st.starts) >= maxStartPerIPPerMin {
+		return false
+	}
+	st.starts = append(st.starts, now)
+	st.lastSeen = now
+	return true
+}
+
+func (r *Realm) allowIPPollVerify(ip string, now time.Time) bool {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.ensureMapsLocked()
+	r.pruneRatesLocked(now)
+	st := r.ipRates[ip]
+	if st == nil {
+		st = &ipRateState{}
+		r.ipRates[ip] = st
+	}
+	cutoff := now.Add(-rateLimitWindow)
+	st.pollVerify = pruneTimestamps(st.pollVerify, cutoff)
+	if len(st.pollVerify) >= maxPollVerifyPerIPPerMin {
+		return false
+	}
+	st.pollVerify = append(st.pollVerify, now)
+	st.lastSeen = now
+	return true
+}
+
+func lockoutKey(owner, user string) string {
+	if owner != "" {
+		return "owner:" + owner
+	}
+	if user != "" {
+		return "user:" + user
+	}
+	return ""
+}
+
+func (r *Realm) pruneLockoutsLocked(now time.Time) {
+	cutoff := now.Add(-accountLockoutWindow)
+	for key, st := range r.failedLogins {
+		st.failures = pruneTimestamps(st.failures, cutoff)
+		if len(st.failures) == 0 && !now.Before(st.lockedUntil) {
+			delete(r.failedLogins, key)
+		}
+	}
+	for len(r.failedLogins) >= maxTrackedLockouts {
+		for key := range r.failedLogins {
+			delete(r.failedLogins, key)
+			break
+		}
+	}
+}
+
+func (r *Realm) isAccountLockedLocked(key string, now time.Time) bool {
+	if key == "" || r.failedLogins == nil {
+		return false
+	}
+	st := r.failedLogins[key]
+	if st == nil {
+		return false
+	}
+	if now.Before(st.lockedUntil) {
+		return true
+	}
+	st.failures = pruneTimestamps(st.failures, now.Add(-accountLockoutWindow))
+	if len(st.failures) == 0 {
+		delete(r.failedLogins, key)
+	}
+	return false
+}
+
+func (r *Realm) recordAuthFailure(key string, now time.Time) {
+	if key == "" {
+		return
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.ensureMapsLocked()
+	r.pruneLockoutsLocked(now)
+	st := r.failedLogins[key]
+	if st == nil {
+		st = &lockoutState{}
+		r.failedLogins[key] = st
+	}
+	cutoff := now.Add(-accountLockoutWindow)
+	st.failures = pruneTimestamps(st.failures, cutoff)
+	st.failures = append(st.failures, now)
+	if len(st.failures) >= accountLockoutThreshold {
+		st.lockedUntil = now.Add(accountLockoutCooldown)
+	}
+}
+
+func (r *Realm) clearAuthFailures(key string) {
+	if key == "" {
+		return
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.failedLogins != nil {
+		delete(r.failedLogins, key)
+	}
+}
+
 func (r *Realm) Handler() http.Handler {
+	r.mu.Lock()
 	r.flows = make(map[string]*flow)
+	r.ipRates = make(map[string]*ipRateState)
+	r.failedLogins = make(map[string]*lockoutState)
+	r.mu.Unlock()
 	router := http.NewServeMux()
 	router.HandleFunc("POST /p03/device/start", r.start)
 	router.HandleFunc("POST /p03/device/poll", r.poll)
@@ -133,6 +365,12 @@ func send(w http.ResponseWriter, v any) {
 func token() string { var raw [32]byte; rand.Read(raw[:]); return encoding.EncodeToString(raw[:]) }
 
 func (r *Realm) start(w http.ResponseWriter, req *http.Request) {
+	now := r.currentTime()
+	ip := r.clientIP(req)
+	if !r.allowIPStart(ip, now) {
+		http.Error(w, "rate limit exceeded", http.StatusTooManyRequests)
+		return
+	}
 	var in struct {
 		Request struct {
 			challenge
@@ -144,7 +382,6 @@ func (r *Realm) start(w http.ResponseWriter, req *http.Request) {
 	if !decode(w, req, &in) {
 		return
 	}
-	now := time.Now()
 	action := in.Request.challenge
 	fingerprint := in.Request.Fingerprint
 	valid := false
@@ -194,16 +431,34 @@ func (r *Realm) start(w http.ResponseWriter, req *http.Request) {
 	code := token()
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	r.ensureMapsLocked()
+	ipActive := 0
 	for key, f := range r.flows {
 		if !now.Before(f.expires) {
 			delete(r.flows, key)
+			continue
+		}
+		if f.clientIP == ip {
+			ipActive++
 		}
 	}
-	if len(r.flows) >= 128 {
-		http.Error(w, "challenge unavailable", 429)
+	if ipActive >= maxActiveFlowsPerIP {
+		http.Error(w, "too many active challenges", http.StatusTooManyRequests)
 		return
 	}
-	r.flows[code] = &flow{request: action, market: marketTerms, fingerprint: fingerprint, challenge: in.CodeChallenge, expires: expires}
+	if len(r.flows) >= maxGlobalFlows {
+		http.Error(w, "challenge unavailable", http.StatusTooManyRequests)
+		return
+	}
+	r.flows[code] = &flow{
+		request:     action,
+		market:      marketTerms,
+		fingerprint: fingerprint,
+		challenge:   in.CodeChallenge,
+		clientIP:    ip,
+		ownerKey:    action.Owner,
+		expires:     expires,
+	}
 	response := map[string]any{"deviceCode": code, "verificationURL": r.Origin + "/p03/device/verify?code=" + code,
 		"expiresIn": int(expires.Sub(now).Seconds())}
 	if action.Onboarding != nil {
@@ -220,6 +475,11 @@ func minTime(a, b time.Time) time.Time {
 }
 
 func (r *Realm) poll(w http.ResponseWriter, req *http.Request) {
+	now := r.currentTime()
+	if !r.allowIPPollVerify(r.clientIP(req), now) {
+		http.Error(w, "rate limit exceeded", http.StatusTooManyRequests)
+		return
+	}
 	var in struct {
 		Code     string `json:"deviceCode"`
 		Verifier string `json:"codeVerifier"`
@@ -231,7 +491,7 @@ func (r *Realm) poll(w http.ResponseWriter, req *http.Request) {
 	defer r.mu.Unlock()
 	f := r.flows[in.Code]
 	digest := sha256.Sum256([]byte(in.Verifier))
-	if f == nil || !time.Now().Before(f.expires) || !verifierFormat.MatchString(in.Verifier) ||
+	if f == nil || !now.Before(f.expires) || !verifierFormat.MatchString(in.Verifier) ||
 		subtle.ConstantTimeCompare([]byte(f.challenge), []byte(encoding.EncodeToString(digest[:]))) != 1 {
 		http.Error(w, "invalid challenge", 403)
 		return
@@ -291,6 +551,11 @@ var page = template.Must(template.New("verify").Funcs(template.FuncMap{
 <button name="decision" value="allow">Confirm</button><button name="decision" value="deny">Deny</button></form></html>`))
 
 func (r *Realm) show(w http.ResponseWriter, req *http.Request) {
+	now := r.currentTime()
+	if !r.allowIPPollVerify(r.clientIP(req), now) {
+		http.Error(w, "rate limit exceeded", http.StatusTooManyRequests)
+		return
+	}
 	if r.oidc != nil {
 		r.startOIDCBrowser(w, req)
 		return
@@ -298,7 +563,7 @@ func (r *Realm) show(w http.ResponseWriter, req *http.Request) {
 	code := req.URL.Query().Get("code")
 	r.mu.Lock()
 	f := r.flows[code]
-	if f == nil || !time.Now().Before(f.expires) || f.ready || f.denied || f.resolved || f.submitting {
+	if f == nil || !now.Before(f.expires) || f.ready || f.denied || f.resolved || f.submitting {
 		r.mu.Unlock()
 		http.Error(w, "challenge unavailable", 404)
 		return
@@ -321,6 +586,11 @@ func (r *Realm) confirm(w http.ResponseWriter, req *http.Request) {
 		http.NotFound(w, req)
 		return
 	}
+	now := r.currentTime()
+	if !r.allowIPPollVerify(r.clientIP(req), now) {
+		http.Error(w, "rate limit exceeded", http.StatusTooManyRequests)
+		return
+	}
 	req.Body = http.MaxBytesReader(w, req.Body, 4096)
 	if req.Header.Get("Origin") != r.Origin || req.ParseForm() != nil {
 		http.Error(w, "request denied", 403)
@@ -328,17 +598,23 @@ func (r *Realm) confirm(w http.ResponseWriter, req *http.Request) {
 	}
 	code := req.PostForm.Get("code")
 	decision := strings.TrimSpace(req.PostForm.Get("decision"))
+	user, password := req.PostForm.Get("user"), req.PostForm.Get("password")
 	r.mu.Lock()
 	f := r.flows[code]
 	signDeny := f != nil && decision == "deny" && r.Role == "approval" && f.request.Action == string(ceremony.Sign)
-	if f == nil || !time.Now().Before(f.expires) || f.ready || f.resolved || (f.denied && !signDeny) || f.submitting || f.attempts >= 5 {
+	if f == nil || !now.Before(f.expires) || f.ready || f.resolved || (f.denied && !signDeny) || f.submitting || f.attempts >= 5 {
 		r.mu.Unlock()
 		http.Error(w, "challenge unavailable", 403)
 		return
 	}
+	lockKey := lockoutKey(f.request.Owner, user)
+	if r.isAccountLockedLocked(lockKey, now) {
+		r.mu.Unlock()
+		http.Error(w, "account temporarily locked", http.StatusTooManyRequests)
+		return
+	}
 	f.attempts++
 	r.mu.Unlock()
-	user, password := req.PostForm.Get("user"), req.PostForm.Get("password")
 	account := Account{Subject: r.Subject, Credential: r.Credential, Username: r.Username, PasswordHash: r.PasswordHash, Key: r.Key}
 	if len(r.Accounts) > 0 {
 		account = Account{}
@@ -352,9 +628,11 @@ func (r *Realm) confirm(w http.ResponseWriter, req *http.Request) {
 	if len(password) > 72 || bcrypt.CompareHashAndPassword([]byte(account.PasswordHash), []byte(password)) != nil ||
 		subtle.ConstantTimeCompare([]byte(user), []byte(account.Username)) != 1 ||
 		(len(r.Accounts) > 0 && (r.Role == "approval" || r.Role == "recovery") && f.request.Owner != account.Subject) {
+		r.recordAuthFailure(lockKey, now)
 		http.Error(w, "confirmation rejected", 403)
 		return
 	}
+	r.clearAuthFailures(lockKey)
 
 	if signDeny {
 		if r.confirmSignRefusal(w, req.Context(), f, account) {
@@ -370,7 +648,7 @@ func (r *Realm) confirm(w http.ResponseWriter, req *http.Request) {
 	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	if f.ready || f.denied || f.resolved || f.submitting || f.refusal != nil || f.signRefusalStarted || !time.Now().Before(f.expires) {
+	if f.ready || f.denied || f.resolved || f.submitting || f.refusal != nil || f.signRefusalStarted || !r.currentTime().Before(f.expires) {
 		http.Error(w, "challenge unavailable", 403)
 		return
 	}
@@ -378,10 +656,9 @@ func (r *Realm) confirm(w http.ResponseWriter, req *http.Request) {
 	case "allow":
 		f.ready = true
 		if r.Role == "identity" {
-			r.finishIdentity(f, account, time.Now())
+			r.finishIdentity(f, account, r.currentTime())
 		} else if r.Role == "operator" {
-			now := time.Now()
-			f.grant = map[string]string{"state": "ready", "token": r.jwt(account, "wallet:recovery-ops", now, f.expires)}
+			f.grant = map[string]string{"state": "ready", "token": r.jwt(account, "wallet:recovery-ops", r.currentTime(), f.expires)}
 		} else {
 			proof := ed25519.Sign(account.Key, ceremony.ApprovalMessage(ceremony.Kind(f.request.Action), f.fingerprint))
 			f.grant = map[string]string{"state": "ready", "proof": base64.StdEncoding.EncodeToString(proof)}

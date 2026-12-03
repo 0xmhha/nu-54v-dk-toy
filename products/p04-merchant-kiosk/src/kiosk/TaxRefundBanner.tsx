@@ -16,6 +16,9 @@ import {
   type TaxBreakdown,
   type TouristTaxDeclaration,
 } from '@nu54/protocol';
+import Http from '../specs/NativeCommerceHttp.ts';
+import Vault from '../specs/NativeKioskVault.ts';
+import { generateTaxSessionSalt, syncCsprngBytes } from './staffAuth.ts';
 
 export const TAX_FREE_COUNTRY_CODES = ['US', 'JP', 'TW', 'SG', 'CN', 'GB', 'FR', 'DE'] as const;
 
@@ -46,14 +49,15 @@ export function buildTouristTaxDeclaration(input: {
   sessionSalt: string;
 }): TouristTaxDeclaration | undefined {
   if (!input.eligible || !input.residencyConfirmed) return undefined;
+  const sessionSalt = input.sessionSalt.trim();
   const countryCode = input.countryCode.trim().toUpperCase();
   const passport = input.passportInput.trim();
-  if (!ISO_COUNTRY.test(countryCode) || passport.length < 4) return undefined;
+  if (!sessionSalt || !ISO_COUNTRY.test(countryCode) || passport.length < 4) return undefined;
   const declaration: TouristTaxDeclaration = {
     eligible: true,
     residencyConfirmed: true,
     countryCode,
-    passportDigest: hashPassportDigest(passport, countryCode, input.sessionSalt),
+    passportDigest: hashPassportDigest(passport, countryCode, sessionSalt),
   };
   return validTouristTaxDeclaration(declaration) ? declaration : undefined;
 }
@@ -93,6 +97,38 @@ export function TaxRefundBanner({
   const [countryCode, setCountryCode] = useState(declaration?.countryCode ?? 'US');
   const [passportInput, setPassportInput] = useState('');
   const [residencyConfirmed, setResidencyConfirmed] = useState(true);
+  const trimmedPropSalt = sessionSalt.trim();
+  const [fallbackSalt, setFallbackSalt] = useState<string>(() => {
+    if (trimmedPropSalt) return '';
+    const bytes = syncCsprngBytes(16);
+    return bytes ? bytesToHex(bytes, false) : '';
+  });
+
+  useEffect(() => {
+    if (trimmedPropSalt) {
+      if (fallbackSalt) setFallbackSalt('');
+      return;
+    }
+    if (fallbackSalt) return;
+    const syncBytes = syncCsprngBytes(16);
+    if (syncBytes) {
+      setFallbackSalt(bytesToHex(syncBytes, false));
+      return;
+    }
+    let alive = true;
+    generateTaxSessionSalt({ vault: Vault, http: Http })
+      .then(salt => {
+        if (alive) setFallbackSalt(salt);
+      })
+      .catch(() => {
+        if (alive) setFallbackSalt('');
+      });
+    return () => {
+      alive = false;
+    };
+  }, [trimmedPropSalt, fallbackSalt]);
+
+  const effectiveSalt = trimmedPropSalt || fallbackSalt;
 
   const policy = orderState?.instantTaxRefund;
   const shopCode = orderState?.taxFreeShop;
@@ -117,7 +153,7 @@ export function TaxRefundBanner({
 
   // Clear ephemeral raw passport input and emitted declaration when toggled off or session resets.
   useEffect(() => {
-    if (!enabled || !optedIn) {
+    if (!enabled || !optedIn || !effectiveSalt) {
       if (declaration !== undefined) onDeclarationChange(undefined);
       return;
     }
@@ -126,7 +162,7 @@ export function TaxRefundBanner({
       residencyConfirmed,
       countryCode,
       passportInput,
-      sessionSalt,
+      sessionSalt: effectiveSalt,
     });
     if (
       next?.passportDigest !== declaration?.passportDigest ||
@@ -142,7 +178,7 @@ export function TaxRefundBanner({
     residencyConfirmed,
     countryCode,
     passportInput,
-    sessionSalt,
+    effectiveSalt,
     declaration,
     onDeclarationChange,
   ]);
@@ -151,7 +187,7 @@ export function TaxRefundBanner({
   useEffect(() => {
     setPassportInput('');
     setOptedIn(false);
-  }, [sessionSalt]);
+  }, [trimmedPropSalt]);
 
   if (!enabled || !profile || !policy || !shopCode || !previewBreakdown || !activeBreakdown) {
     return null;

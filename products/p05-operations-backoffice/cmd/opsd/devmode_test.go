@@ -14,6 +14,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -21,9 +22,11 @@ import (
 
 	"github.com/0xmhha/nu-54v-dk-toy/packages/protocol/go/charge"
 	"github.com/0xmhha/nu-54v-dk-toy/products/p05-operations-backoffice/internal/commerce"
+	"github.com/0xmhha/nu-54v-dk-toy/products/p05-operations-backoffice/internal/exchange"
 	"github.com/0xmhha/nu-54v-dk-toy/products/p05-operations-backoffice/internal/settlement"
 	"github.com/ethereum/go-ethereum/common"
 	"github.com/ethereum/go-ethereum/crypto"
+	"github.com/ethereum/go-ethereum/ethclient"
 )
 
 func writeTestFile(path, content string) error {
@@ -119,6 +122,22 @@ func TestProductionMuxRouteCoexistence(t *testing.T) {
 		}
 		return path
 	}
+	_, opWipePriv := devDeterministicEd25519("mux-op-wipe-key")
+	opWipePath := dir + "/op_wipe.key"
+	if err := writeTestFile(opWipePath, hex.EncodeToString(opWipePriv.Seed())); err != nil {
+		t.Fatal(err)
+	}
+	devPub, _ := devDeterministicEd25519("mux-dev-01")
+	devKeysJSON, _ := json.Marshal(map[string]string{
+		devBranchID + "/dev-01": "0x" + hex.EncodeToString(devPub),
+	})
+
+	rpcSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"jsonrpc":"2.0","id":1,"result":"0x0"}`))
+	}))
+	defer rpcSrv.Close()
+
 	t.Setenv("P05_EXCHANGE_ENABLED", "1")
 	t.Setenv("P05_EXCHANGE_QUOTER_KEY_FILE", writeKey("quoter"))
 	t.Setenv("P05_EXCHANGE_WITNESS_KEY_FILE", writeKey("witness"))
@@ -127,26 +146,75 @@ func TestProductionMuxRouteCoexistence(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 
+	// 1. C-04 fail-closed: missing DB DSN and RPC URLs MUST fail closed instead of falling back to memory/sim.
+	t.Setenv("P05_EXCHANGE_DATABASE_URL", "")
+	t.Setenv("P05_SEPOLIA_RPC_URL", "")
+	t.Setenv("P05_STABLENET_RPC_URL", "")
+	if closeFn, err := installExchangeAndRentalRedeem(ctx, ctx, "", nil, "https://ops.nu54.test", http.NewServeMux(), http.NewServeMux()); err == nil {
+		closeFn()
+		t.Fatal("expected fail-closed error when P05_EXCHANGE_DATABASE_URL is empty")
+	}
+
+	t.Setenv("P05_EXCHANGE_DATABASE_URL", "postgres://ops:ops@127.0.0.1:1/nu54?sslmode=disable")
+	if closeFn, err := installExchangeAndRentalRedeem(ctx, ctx, "", nil, "https://ops.nu54.test", http.NewServeMux(), http.NewServeMux()); err == nil {
+		closeFn()
+		t.Fatal("expected fail-closed error when RPC URLs are empty")
+	}
+
+	// 2. With valid DSN, mocked JSON-RPC endpoints, provisioned device keys, and operator wipe key,
+	//    installExchangeAndRentalRedeem mounts routes alongside commerce.HTTP cleanly.
+	t.Setenv("P05_SEPOLIA_RPC_URL", rpcSrv.URL)
+	t.Setenv("P05_STABLENET_RPC_URL", rpcSrv.URL)
+	t.Setenv("P05_RENTAL_REDEEM_DATABASE_URL", "postgres://ops:ops@127.0.0.1:1/nu54?sslmode=disable")
+	t.Setenv("P05_RENTAL_DEVICE_KEYS_JSON", string(devKeysJSON))
+	t.Setenv("P05_RENTAL_OPERATOR_SIGNING_KEY_FILE", opWipePath)
+
 	mux := http.NewServeMux()
 	entrance := http.NewServeMux()
 	handlers := commerce.HTTP{
+		Customer: &commerce.CustomerEntrance{
+			ReadLimiter: commerce.NewRateLimiter(10, 10, time.Now),
+		},
 		Support: &commerce.SupportOps{
 			Store:      commerce.NewMemorySupportStore(nil),
 			HMACSecret: []byte("test-secret"),
 		},
 	}
 	handlers.Register(mux)
+	handlers.RegisterCustomer(entrance)
 	closeEx, err := installExchangeAndRentalRedeem(ctx, ctx, "", nil, "https://ops.nu54.test", mux, entrance)
 	if err != nil {
 		t.Fatalf("installExchangeAndRentalRedeem failed: %v", err)
 	}
 	defer closeEx()
 
-	// Unauthenticated request to operator exchange overview must not panic and must reject (404).
-	rec := httptest.NewRecorder()
-	mux.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/v2/operations/exchange/overview", nil))
-	if rec.Code != http.StatusNotFound {
-		t.Fatalf("expected 404 without mTLS cert, got %d", rec.Code)
+	// Unauthenticated requests to mTLS operator routes must reject with 404.
+	for _, tc := range []struct {
+		method string
+		path   string
+	}{
+		{http.MethodGet, "/v2/operations/exchange/overview"},
+		{http.MethodPost, "/v2/operations/exchange/circuit-breaker"},
+		{http.MethodPost, "/v2/operations/rental/" + devBranchID + "/dev-01/wipe-authorization"},
+		{http.MethodPost, "/v2/operations/rental/" + devBranchID + "/dev-01/redeem-wipe"},
+	} {
+		rec := httptest.NewRecorder()
+		mux.ServeHTTP(rec, httptest.NewRequest(tc.method, tc.path, nil))
+		if rec.Code != http.StatusNotFound {
+			t.Fatalf("%s %s: expected 404 without mTLS cert, got %d", tc.method, tc.path, rec.Code)
+		}
+	}
+
+	// Public travel options route is registered on entrance mux (503 when customer store is nil, 404 on invalid UUID).
+	badTravel := httptest.NewRecorder()
+	entrance.ServeHTTP(badTravel, httptest.NewRequest(http.MethodGet, "/v2/customer/travel/bad-uuid/options", nil))
+	if badTravel.Code != http.StatusNotFound {
+		t.Fatalf("expected 404 for invalid branch UUID, got %d", badTravel.Code)
+	}
+	nilStoreTravel := httptest.NewRecorder()
+	entrance.ServeHTTP(nilStoreTravel, httptest.NewRequest(http.MethodGet, "/v2/customer/travel/"+devBranchID+"/options", nil))
+	if nilStoreTravel.Code != http.StatusServiceUnavailable {
+		t.Fatalf("expected 503 for registered public travel route with nil store, got %d", nilStoreTravel.Code)
 	}
 }
 
@@ -177,7 +245,20 @@ func TestDevModeStartupGuardFailsClosedOnNonLoopbackAndProdDSNs(t *testing.T) {
 		}
 	}
 
-	// 4. ANY production DSN env var MUST fail closed.
+	// 4. ANY production DSN env var MUST fail closed, including all 7 P05-05 additions.
+	for _, required := range []string{
+		"P05_RECOVERY_DATABASE_URL",
+		"P05_SUBSCRIPTION_WORKER_DATABASE_URL",
+		"P05_RENTAL_AUTHORITY_DATABASE_URL",
+		"P05_RENTAL_WRITER_DATABASE_URL",
+		"P05_RENTAL_AUTHORITY_READ_DATABASE_URL",
+		"P05_RENTAL_PROTECTED_CLOSE_DATABASE_URL",
+		"P05_RENTAL_WITHDRAWAL_RECONCILER_DATABASE_URL",
+	} {
+		if !slices.Contains(devForbiddenProdEnvVars, required) {
+			t.Fatalf("devForbiddenProdEnvVars missing required production env guard %s", required)
+		}
+	}
 	for _, envVar := range devForbiddenProdEnvVars {
 		t.Run("prod-env-"+envVar, func(t *testing.T) {
 			t.Setenv("P05_DEV_MODE", "1")
@@ -381,21 +462,95 @@ func TestProductionSupportOpsAndOrchestratorWiring(t *testing.T) {
 		t.Fatalf("expected decoded base64 secret, got %+v", sup)
 	}
 
-	// 2. DeviceKeys, OpenOrders, Balances, Store, Now are never nil in buildRentalRedeemOrchestrator.
-	pub, _ := devDeterministicEd25519("prod-device-01")
+	// 2. buildRentalRedeemOrchestrator fails closed on missing dependencies (C-04) and wires
+	//    DeviceKeys, OpenOrders, Balances, Store, OperatorWipeKey, Now when all dependencies exist.
+	pub, priv := devDeterministicEd25519("prod-device-01")
 	keysJSON, _ := json.Marshal(map[string]string{
 		devBranchID + "/dev-01": "0x" + hex.EncodeToString(pub),
 	})
-	t.Setenv("P05_RENTAL_DEVICE_KEYS_JSON", string(keysJSON))
-	t.Setenv("P05_RENTAL_REDEEM_DATABASE_URL", "")
+	dir := t.TempDir()
+	_, opPriv := devDeterministicEd25519("prod-op-wipe-01")
+	opKeyPath := dir + "/op_wipe.key"
+	if err := writeTestFile(opKeyPath, hex.EncodeToString(opPriv.Seed())); err != nil {
+		t.Fatal(err)
+	}
+	sameAsDevPath := dir + "/same_dev.key"
+	if err := writeTestFile(sameAsDevPath, hex.EncodeToString(priv.Seed())); err != nil {
+		t.Fatal(err)
+	}
 
-	orch, closeOrch, err := buildRentalRedeemOrchestrator(context.Background(), "", nil, nil)
+	qKey := devDeterministicKey("prod-orch-q")
+	wKey := devDeterministicKey("prod-orch-w")
+	rKey := devDeterministicKey("prod-orch-r")
+	deploy := exchange.DefaultDeploymentConfig()
+	sim := exchange.NewSimulatedDualChain(
+		deploy,
+		crypto.PubkeyToAddress(qKey.PublicKey),
+		crypto.PubkeyToAddress(wKey.PublicKey),
+		big.NewInt(500_000_000),
+		big.NewInt(50_000_000_000),
+	)
+	eng, err := exchange.NewEngine(exchange.EngineConfig{
+		Deployment: deploy,
+		QuoterKey:  qKey,
+		WitnessKey: wKey,
+		RelayerKey: rKey,
+		Store:      exchange.NewMemoryStore(nil),
+		Liquidity:  sim,
+		Verifier:   sim,
+		Submitter:  sim,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	rpcSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"jsonrpc":"2.0","id":1,"result":"0x0"}`))
+	}))
+	defer rpcSrv.Close()
+	stbClient, err := ethclient.Dial(rpcSrv.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer stbClient.Close()
+
+	// Fail closed when eng or stbClient is nil.
+	t.Setenv("P05_RENTAL_DEVICE_KEYS_JSON", string(keysJSON))
+	t.Setenv("P05_RENTAL_REDEEM_DATABASE_URL", "postgres://ops:ops@127.0.0.1:1/nu54?sslmode=disable")
+	t.Setenv("P05_RENTAL_OPERATOR_SIGNING_KEY_FILE", opKeyPath)
+	if _, cl, bErr := buildRentalRedeemOrchestrator(context.Background(), "", nil, stbClient); bErr == nil {
+		cl()
+		t.Fatal("expected error when exchange engine is nil")
+	}
+	if _, cl, bErr := buildRentalRedeemOrchestrator(context.Background(), "", eng, nil); bErr == nil {
+		cl()
+		t.Fatal("expected error when stablenet RPC client is nil")
+	}
+
+	// Fail closed when DSN is empty.
+	t.Setenv("P05_RENTAL_REDEEM_DATABASE_URL", "")
+	if _, cl, bErr := buildRentalRedeemOrchestrator(context.Background(), "", eng, stbClient); bErr == nil {
+		cl()
+		t.Fatal("expected error when rental redeem DSN is empty")
+	}
+
+	// Fail closed when operator wipe key matches a device identity key.
+	t.Setenv("P05_RENTAL_REDEEM_DATABASE_URL", "postgres://ops:ops@127.0.0.1:1/nu54?sslmode=disable")
+	t.Setenv("P05_RENTAL_OPERATOR_SIGNING_KEY_FILE", sameAsDevPath)
+	if _, cl, bErr := buildRentalRedeemOrchestrator(context.Background(), "", eng, stbClient); bErr == nil {
+		cl()
+		t.Fatal("expected error when operator wipe key equals provisioned device identity key")
+	}
+
+	// Happy path: all production dependencies provided.
+	t.Setenv("P05_RENTAL_OPERATOR_SIGNING_KEY_FILE", opKeyPath)
+	orch, closeOrch, err := buildRentalRedeemOrchestrator(context.Background(), "", eng, stbClient)
 	if err != nil {
 		t.Fatalf("buildRentalRedeemOrchestrator failed: %v", err)
 	}
 	defer closeOrch()
-	if orch.Store == nil || orch.OpenOrders == nil || orch.Balances == nil || orch.DeviceKeys == nil || orch.Now == nil {
-		t.Fatalf("orchestrator had nil field(s): %+v", orch)
+	if orch.Store == nil || orch.OpenOrders == nil || orch.Balances == nil || orch.DeviceKeys == nil || len(orch.OperatorWipeKey) != ed25519.PrivateKeySize || orch.Now == nil {
+		t.Fatalf("orchestrator had nil/invalid field(s): %+v", orch)
 	}
 	gotPub := orch.DeviceKeys(devBranchID, "dev-01")
 	if !bytes.Equal(gotPub, pub) {
@@ -602,7 +757,7 @@ func TestDevServerRedeemWipeAuthoritativeResidualEnforcement(t *testing.T) {
 	deploy := ds.Exchange.Deployment
 	authNonce := crypto.Keccak256Hash([]byte("dev-authoritative-0x87-nonce"))
 	validBefore := uint64(time.Now().Add(15 * time.Minute).Unix())
-	authDigest, err := charge.TransferWithAuthorizationDigest(
+	authDigest, err := charge.ReceiveWithAuthorizationDigest(
 		"NU54 Test KRW", "1",
 		big.NewInt(int64(deploy.WonChainID)),
 		deploy.WonAssetAddr,
@@ -664,5 +819,123 @@ func TestDevServerRedeemWipeAuthoritativeResidualEnforcement(t *testing.T) {
 	}
 	if zeroReply.Settlement.RemainingKRWC != "0" || zeroReply.Settlement.State != "closed" || !zeroReply.Settlement.WipeVerified {
 		t.Fatalf("unexpected zero-balance clean wipe settlement: %+v", zeroReply.Settlement)
+	}
+}
+
+func TestWithDevCORSLoopbackOnly(t *testing.T) {
+	handler := withDevCORS(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusOK)
+	}), "https://ops-dev.nu54.local")
+
+	for _, allowed := range []string{
+		"http://localhost:5173",
+		"http://127.0.0.1:5173",
+		"http://[::1]:5173",
+		"https://ops-dev.nu54.local",
+	} {
+		req := httptest.NewRequest(http.MethodGet, "/healthz", nil)
+		req.Header.Set("Origin", allowed)
+		rec := httptest.NewRecorder()
+		handler.ServeHTTP(rec, req)
+		if got := rec.Header().Get("Access-Control-Allow-Origin"); got != allowed {
+			t.Fatalf("origin %q: expected Allow-Origin=%q, got %q", allowed, allowed, got)
+		}
+		if got := rec.Header().Get("Access-Control-Allow-Credentials"); got != "true" {
+			t.Fatalf("origin %q: expected Allow-Credentials=true, got %q", allowed, got)
+		}
+		if !strings.Contains(rec.Header().Get("Vary"), "Origin") {
+			t.Fatalf("origin %q: expected Vary: Origin", allowed)
+		}
+	}
+
+	for _, rejected := range []string{
+		"https://evil.example",
+		"http://localhost:5173.evil.com",
+		"http://127.0.0.1.nip.io",
+		"http://user@localhost:5173",
+		"http://localhost:5173/path",
+		"http://localhost:5173?x=1",
+		"javascript:alert(1)",
+		"https://localhost:5173",
+	} {
+		req := httptest.NewRequest(http.MethodGet, "/healthz", nil)
+		req.Header.Set("Origin", rejected)
+		rec := httptest.NewRecorder()
+		handler.ServeHTTP(rec, req)
+		if got := rec.Header().Get("Access-Control-Allow-Origin"); got != "" {
+			t.Fatalf("rejected origin %q must not be reflected, got %q", rejected, got)
+		}
+		if got := rec.Header().Get("Access-Control-Allow-Credentials"); got != "" {
+			t.Fatalf("rejected origin %q must not set Allow-Credentials, got %q", rejected, got)
+		}
+	}
+}
+
+func TestDevServerWipeAuthorizationAndPublicTravelOptions(t *testing.T) {
+	ds, err := NewDevServer(context.Background(), "http://localhost:5173")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// 1. Wipe-authorization on seeded residual board (1,400,000 KRWC) fails closed with 409.
+	hwUID := "0x00112233445566778899aabbccddeeff"
+	reqResidual, _ := json.Marshal(settlement.RentalWipeAuthRequest{
+		AssignmentID: "cccccccc-cccc-4ccc-8ccc-ccccccccccc1",
+		Generation:   1,
+		HwUIDHex:     hwUID,
+	})
+	httpResidual := httptest.NewRequest(http.MethodPost, "/v2/operations/rental/"+devBranchID+"/"+devDeviceID+"/wipe-authorization", bytes.NewReader(reqResidual))
+	httpResidual.Header.Set("Content-Type", "application/json")
+	recResidual := httptest.NewRecorder()
+	ds.Handler.ServeHTTP(recResidual, httpResidual)
+	if recResidual.Code != http.StatusConflict || !strings.Contains(recResidual.Body.String(), "RESIDUAL_BALANCE_REMAINING") {
+		t.Fatalf("expected 409 RESIDUAL_BALANCE_REMAINING, got %d: %s", recResidual.Code, recResidual.Body.String())
+	}
+
+	// 2. Wipe-authorization on zero-balance board issues valid Contract C signature matching DevOpWipePubKey.
+	zeroBoard := common.HexToAddress("0x000000000000000000000000000000000000beef").Hex()
+	reqZero, _ := json.Marshal(settlement.RentalWipeAuthRequest{
+		AssignmentID: "cccccccc-cccc-4ccc-8ccc-ccccccccccc2",
+		Generation:   2,
+		HwUIDHex:     hwUID,
+		BoardAddr:    zeroBoard,
+	})
+	httpZero := httptest.NewRequest(http.MethodPost, "/v2/operations/rental/"+devBranchID+"/"+devDeviceID+"/wipe-authorization", bytes.NewReader(reqZero))
+	httpZero.Header.Set("Content-Type", "application/json")
+	recZero := httptest.NewRecorder()
+	ds.Handler.ServeHTTP(recZero, httpZero)
+	if recZero.Code != http.StatusOK {
+		t.Fatalf("expected 200 for zero-balance wipe-authorization, got %d: %s", recZero.Code, recZero.Body.String())
+	}
+	var authResp settlement.RentalWipeAuthResponse
+	if err := json.Unmarshal(recZero.Body.Bytes(), &authResp); err != nil {
+		t.Fatal(err)
+	}
+	uidBytes, _ := hex.DecodeString(strings.TrimPrefix(hwUID, "0x"))
+	nonceBytes, _ := hex.DecodeString(strings.TrimPrefix(authResp.WipeNonce, "0x"))
+	sigBytes, _ := hex.DecodeString(strings.TrimPrefix(authResp.OperatorWipeSigHex, "0x"))
+	if len(uidBytes) != 16 || len(nonceBytes) != 32 || len(sigBytes) != ed25519.SignatureSize {
+		t.Fatalf("unexpected lengths in wipe-authorization response: %+v", authResp)
+	}
+	var uid16 [16]byte
+	var nonce32 [32]byte
+	copy(uid16[:], uidBytes)
+	copy(nonce32[:], nonceBytes)
+	digest, err := settlement.RentalWipeAuthDigest(uid16, 2, nonce32)
+	if err != nil || !ed25519.Verify(ds.DevOpWipePubKey, digest[:], sigBytes) {
+		t.Fatalf("operator wipe signature failed verification (err=%v)", err)
+	}
+
+	// 3. Public travel options endpoint returns slots + Cache-Control and rejects query params.
+	travelRec := httptest.NewRecorder()
+	ds.Handler.ServeHTTP(travelRec, httptest.NewRequest(http.MethodGet, "/v2/customer/travel/"+devBranchID+"/options", nil))
+	if travelRec.Code != http.StatusOK || travelRec.Header().Get("Cache-Control") != "public, max-age=15" {
+		t.Fatalf("expected 200 + public max-age=15, got %d cc=%q body=%s",
+			travelRec.Code, travelRec.Header().Get("Cache-Control"), travelRec.Body.String())
+	}
+	travelQueryRec := httptest.NewRecorder()
+	ds.Handler.ServeHTTP(travelQueryRec, httptest.NewRequest(http.MethodGet, "/v2/customer/travel/"+devBranchID+"/options?extra=1", nil))
+	if travelQueryRec.Code != http.StatusNotFound {
+		t.Fatalf("expected 404 on query param in public travel options, got %d", travelQueryRec.Code)
 	}
 }

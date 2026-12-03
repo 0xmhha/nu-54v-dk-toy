@@ -7,6 +7,13 @@ export const FAST_PATH_MAX_WON_UNITS = 5_000_000n; // 50,000.00 KRW in 0.01 won 
 export const DEFAULT_MIN_WON_UNITS = 100_000n; // 1,000.00 KRW
 export const DEFAULT_MAX_WON_UNITS = 100_000_000n; // 1,000,000.00 KRW
 
+export const DEFAULT_FORWARD_USDC_TOKEN_NAME = 'NU54 Test USD';
+export const DEFAULT_FORWARD_USDC_TOKEN_VERSION = '1';
+export const DEFAULT_FORWARD_USDC_DECIMALS = 6;
+export const DEFAULT_REVERSE_KRWC_TOKEN_NAME = 'KRWC';
+export const DEFAULT_REVERSE_KRWC_TOKEN_VERSION = '1';
+export const DEFAULT_REVERSE_KRWC_DECIMALS = 2;
+
 export type ForwardSwapState =
   | 'quoted'
   | 'deposited'
@@ -59,6 +66,9 @@ export interface ForwardQuoteResponse {
   usdcAddr: string;
   rate: string;
   expiresAt: number;
+  usdcTokenName?: string;
+  usdcTokenVersion?: string;
+  usdcDecimals?: number;
 }
 
 export interface ForwardSubmitRequest {
@@ -122,7 +132,40 @@ export interface ReverseQuoteResponse {
   wonRedeemAddr: string;
   rate: string;
   expiresAt: number;
+  krwcTokenName?: string;
+  krwcTokenVersion?: string;
+  krwcDecimals?: number;
+  krwcUnitScale?: string;
 }
+
+export interface Eip712MetaInput {
+  tokenName?: unknown;
+  tokenVersion?: unknown;
+  decimals?: unknown;
+  unitScale?: unknown;
+}
+
+export interface Eip712MetaDefaults {
+  tokenName: string;
+  tokenVersion: string;
+  decimals: number;
+  unitScale?: bigint;
+}
+
+export interface ValidatedEip712Meta {
+  tokenName: string;
+  tokenVersion: string;
+  decimals: number;
+  unitScale: bigint;
+}
+
+export interface SafeForwardEip712Meta {
+  tokenName: string;
+  tokenVersion: string;
+  decimals: number;
+}
+
+export type SafeReverseEip712Meta = ValidatedEip712Meta;
 
 export interface ReverseSubmitRequest {
   redeemId: string;
@@ -163,6 +206,131 @@ export type ExchangeFetch = (
 
 const hex32Pattern = /^0x[0-9a-f]{64}$/i;
 const evmAddressPattern = /^0x[0-9a-f]{40}$/i;
+const positiveDecimalPattern = /^[1-9][0-9]{0,37}$/;
+
+function hasControlOrBidiChars(value: string): boolean {
+  for (let i = 0; i < value.length; i += 1) {
+    const code = value.charCodeAt(i);
+    if (
+      code <= 0x1f ||
+      (code >= 0x7f && code <= 0x9f) ||
+      (code >= 0x202a && code <= 0x202e) ||
+      (code >= 0x2066 && code <= 0x2069)
+    ) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function validateEip712Text(value: unknown, field: string): string {
+  if (typeof value !== 'string') {
+    throw new ExchangeError(400, 'INVALID_EIP712_META', `${field} must be a string`);
+  }
+  const chars = Array.from(value);
+  if (chars.length < 1 || chars.length > 64 || value.trim().length === 0 || hasControlOrBidiChars(value)) {
+    throw new ExchangeError(400, 'INVALID_EIP712_META', `Invalid ${field} metadata`);
+  }
+  return value;
+}
+
+/**
+ * Validates optional server-supplied EIP-712 domain metadata and token scaling against safe bounds.
+ * Rejects empty strings, control/BiDi chars, >64 char strings, out-of-range decimals, or non-positive unit scales.
+ */
+export function assertSafeEip712Meta(
+  input: Eip712MetaInput,
+  defaults: Eip712MetaDefaults,
+): ValidatedEip712Meta {
+  const tokenName =
+    input.tokenName !== undefined
+      ? validateEip712Text(input.tokenName, 'tokenName')
+      : validateEip712Text(defaults.tokenName, 'tokenName');
+  const tokenVersion =
+    input.tokenVersion !== undefined
+      ? validateEip712Text(input.tokenVersion, 'tokenVersion')
+      : validateEip712Text(defaults.tokenVersion, 'tokenVersion');
+
+  let decimals = defaults.decimals;
+  if (input.decimals !== undefined) {
+    if (
+      typeof input.decimals !== 'number' ||
+      !Number.isInteger(input.decimals) ||
+      input.decimals < 0 ||
+      input.decimals > 18
+    ) {
+      throw new ExchangeError(400, 'INVALID_EIP712_META', 'Token decimals must be an integer between 0 and 18');
+    }
+    decimals = input.decimals;
+  } else if (!Number.isInteger(decimals) || decimals < 0 || decimals > 18) {
+    throw new ExchangeError(400, 'INVALID_EIP712_META', 'Default token decimals out of range');
+  }
+
+  let unitScale: bigint;
+  if (input.unitScale !== undefined) {
+    if (typeof input.unitScale !== 'string' || !positiveDecimalPattern.test(input.unitScale)) {
+      throw new ExchangeError(400, 'INVALID_EIP712_META', 'Token unitScale must be a positive integer string');
+    }
+    unitScale = BigInt(input.unitScale);
+  } else if (input.decimals !== undefined) {
+    unitScale = 10n ** BigInt(Math.max(0, decimals - 2));
+  } else if (defaults.unitScale !== undefined) {
+    if (defaults.unitScale < 1n) {
+      throw new ExchangeError(400, 'INVALID_EIP712_META', 'Default token unitScale must be positive');
+    }
+    unitScale = defaults.unitScale;
+  } else {
+    unitScale = 10n ** BigInt(Math.max(0, decimals - 2));
+  }
+
+  return {tokenName, tokenVersion, decimals, unitScale};
+}
+
+/** Resolves validated EIP-712 domain metadata from a ForwardQuoteResponse, preferring explicit server fields. */
+export function resolveForwardEip712Meta(
+  quote: Pick<ForwardQuoteResponse, 'usdcTokenName' | 'usdcTokenVersion' | 'usdcDecimals'>,
+  fallback: Partial<SafeForwardEip712Meta> = {},
+): SafeForwardEip712Meta {
+  const validated = assertSafeEip712Meta(
+    {
+      tokenName: quote.usdcTokenName,
+      tokenVersion: quote.usdcTokenVersion,
+      decimals: quote.usdcDecimals,
+    },
+    {
+      tokenName: fallback.tokenName ?? DEFAULT_FORWARD_USDC_TOKEN_NAME,
+      tokenVersion: fallback.tokenVersion ?? DEFAULT_FORWARD_USDC_TOKEN_VERSION,
+      decimals: fallback.decimals ?? DEFAULT_FORWARD_USDC_DECIMALS,
+      unitScale: 1n,
+    },
+  );
+  return {
+    tokenName: validated.tokenName,
+    tokenVersion: validated.tokenVersion,
+    decimals: validated.decimals,
+  };
+}
+
+/** Resolves validated EIP-712 domain metadata and scaling from a ReverseQuoteResponse, preferring explicit server fields. */
+export function resolveReverseEip712Meta(
+  quote: Pick<ReverseQuoteResponse, 'krwcTokenName' | 'krwcTokenVersion' | 'krwcDecimals' | 'krwcUnitScale'>,
+  fallback: Partial<SafeReverseEip712Meta> = {},
+): SafeReverseEip712Meta {
+  return assertSafeEip712Meta(
+    {
+      tokenName: quote.krwcTokenName,
+      tokenVersion: quote.krwcTokenVersion,
+      decimals: quote.krwcDecimals,
+      unitScale: quote.krwcUnitScale,
+    },
+    {
+      tokenName: fallback.tokenName ?? DEFAULT_REVERSE_KRWC_TOKEN_NAME,
+      tokenVersion: fallback.tokenVersion ?? DEFAULT_REVERSE_KRWC_TOKEN_VERSION,
+      decimals: fallback.decimals ?? DEFAULT_REVERSE_KRWC_DECIMALS,
+      unitScale: fallback.unitScale,
+    },
+  );
+}
 
 export function isValidEvmAddress(addr: string): boolean {
   return evmAddressPattern.test(addr.trim());
@@ -199,14 +367,21 @@ function addCommas(digits: string): string {
   return digits.replace(/\B(?=(\d{3})+(?!\d))/g, ',');
 }
 
-/** Formats 1e-6 USDC bigint units into human-readable USDC string (exact integer formatting). */
-export function formatUsdcUnits(units: string | bigint): string {
+/** Formats USDC base units into human-readable USDC string (exact integer formatting with dynamic decimals). */
+export function formatUsdcUnits(units: string | bigint, decimals: number = DEFAULT_FORWARD_USDC_DECIMALS): string {
   const val = typeof units === 'bigint' ? units : BigInt(units);
   const neg = val < 0n;
   const abs = neg ? -val : val;
-  const whole = abs / 1_000_000n;
-  const fracRaw = (abs % 1_000_000n).toString().padStart(6, '0');
-  const frac = fracRaw.slice(2) === '0000' ? fracRaw.slice(0, 2) : fracRaw.replace(/0+$/, '');
+  const safeDec = Number.isInteger(decimals) && decimals >= 0 && decimals <= 18 ? decimals : DEFAULT_FORWARD_USDC_DECIMALS;
+  if (safeDec === 0) {
+    return `${neg ? '-' : ''}${addCommas(abs.toString())} USDC`;
+  }
+  const divisor = 10n ** BigInt(safeDec);
+  const whole = abs / divisor;
+  const fracRaw = (abs % divisor).toString().padStart(safeDec, '0');
+  const trimmed = fracRaw.replace(/0+$/, '');
+  const minFracDigits = Math.min(2, safeDec);
+  const frac = trimmed.length < minFracDigits ? fracRaw.slice(0, minFracDigits) : trimmed;
   return `${neg ? '-' : ''}${addCommas(whole.toString())}.${frac} USDC`;
 }
 
@@ -271,6 +446,18 @@ export function exchangeErrorMessage(error: unknown, lang: 'ko' | 'en' = 'ko'): 
         return lang === 'ko'
           ? '견적 유효 시간이 지났습니다. 새 견적을 다시 받으세요.'
           : 'Quote has expired. Request a fresh quote.';
+      case 'FORWARD_SIGNER_REQUIRED':
+        return lang === 'ko'
+          ? 'Sepolia USDC 출금 서명을 위해 외부 지갑(WalletConnect)을 먼저 연결하세요.'
+          : 'Connect an external Sepolia wallet signer before submitting the USDC deposit.';
+      case 'FORWARD_SIGNER_MISMATCH':
+        return lang === 'ko'
+          ? '외부 지갑 서명자가 견적의 출금 지갑 주소(payer)와 일치하지 않아 제출을 차단했습니다.'
+          : 'External wallet signature does not match the quoted payer address; submission blocked.';
+      case 'INVALID_EIP712_META':
+        return lang === 'ko'
+          ? '환전 서버가 내려준 토큰 도메인 메타데이터가 유효하지 않아 요청을 차단했습니다.'
+          : 'Exchange server returned invalid token domain metadata; request blocked.';
       default:
         return error.detail || (lang === 'ko' ? '환전 요청을 처리하지 못했습니다.' : 'Exchange request failed.');
     }
@@ -316,11 +503,13 @@ export class ExchangeClient {
     return parsed as T;
   }
 
-  quoteForward(req: ForwardQuoteRequest): Promise<ForwardQuoteResponse> {
+  async quoteForward(req: ForwardQuoteRequest): Promise<ForwardQuoteResponse> {
     if (!isValidEvmAddress(req.board) || !isValidEvmAddress(req.payer)) {
-      return Promise.reject(new ExchangeError(400, 'BAD_REQUEST', 'Invalid board or payer address'));
+      throw new ExchangeError(400, 'BAD_REQUEST', 'Invalid board or payer address');
     }
-    return this.#request<ForwardQuoteResponse>('POST', '/v2/exchange/forward/quote', req);
+    const resp = await this.#request<ForwardQuoteResponse>('POST', '/v2/exchange/forward/quote', req);
+    resolveForwardEip712Meta(resp);
+    return resp;
   }
 
   submitForward(req: ForwardSubmitRequest): Promise<ForwardSubmitResponse> {
@@ -337,11 +526,13 @@ export class ExchangeClient {
     return this.#request<ExchangeStatusResponse>('GET', `/v2/exchange/status/${depositOrRedeemId}`);
   }
 
-  quoteReverse(req: ReverseQuoteRequest): Promise<ReverseQuoteResponse> {
+  async quoteReverse(req: ReverseQuoteRequest): Promise<ReverseQuoteResponse> {
     if (!isValidEvmAddress(req.board) || !isValidEvmAddress(req.beneficiary)) {
-      return Promise.reject(new ExchangeError(400, 'BAD_REQUEST', 'Invalid board or beneficiary address'));
+      throw new ExchangeError(400, 'BAD_REQUEST', 'Invalid board or beneficiary address');
     }
-    return this.#request<ReverseQuoteResponse>('POST', '/v2/exchange/reverse/quote', req);
+    const resp = await this.#request<ReverseQuoteResponse>('POST', '/v2/exchange/reverse/quote', req);
+    resolveReverseEip712Meta(resp);
+    return resp;
   }
 
   submitReverse(req: ReverseSubmitRequest): Promise<ReverseSubmitResponse> {

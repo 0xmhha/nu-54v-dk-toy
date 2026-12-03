@@ -2,6 +2,7 @@ package places
 
 import (
 	"bytes"
+	"container/list"
 	"context"
 	"crypto/rand"
 	"encoding/hex"
@@ -12,10 +13,12 @@ import (
 	"image/color"
 	"image/png"
 	"io"
+	"io/fs"
 	"net"
 	"net/http"
 	"net/url"
 	"os"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"sync"
@@ -32,24 +35,36 @@ const (
 	// DefaultMapUserAgent identifies NU-54 placesd per OSM Tile Usage Policy.
 	DefaultMapUserAgent = "NU54-Travel-Placesd/1.0 (+https://nu54.local; demo)"
 
-	defaultMapUpstreamTimeout = 3500 * time.Millisecond
-	minTileSizeBytes          = 8
-	maxTileSizeBytes          = 1 << 20 // 1 MiB
-	tileDimensionPx           = 256
+	defaultMapUpstreamTimeout     = 3500 * time.Millisecond
+	defaultMaxCacheBytes          = int64(256 << 20) // 256 MiB
+	defaultMaxCacheFiles          = 8192
+	defaultMaxOutboundConcurrency = 8
+	defaultMissRateLimitPerMin    = 120
+	maxTrackedIPRateEntries       = 4096
+	offlineTileCacheCap           = 256
+	minTileSizeBytes              = 8
+	maxTileSizeBytes              = 1 << 20 // 1 MiB
+	tileDimensionPx               = 256
 )
 
 // MapProxyConfig configures server-proxied, disk-cached Web Mercator PNG tiles
-// with single-flight deduplication and deterministic stylized offline fallback.
+// with single-flight deduplication, bounded LRU disk cache, outbound concurrency limits,
+// per-IP cache-miss rate limiting, and deterministic stylized offline fallback.
 type MapProxyConfig struct {
-	CacheRoot             *os.Root
-	Attribution           string
-	MinZoom               int
-	MaxZoom               int
-	PrimaryUpstream       string
-	FallbackUpstream      string
-	HTTPClient            *http.Client
-	EnableOfflineFallback bool
-	UserAgent             string
+	CacheRoot              *os.Root
+	Attribution            string
+	MinZoom                int
+	MaxZoom                int
+	PrimaryUpstream        string
+	FallbackUpstream       string
+	HTTPClient             *http.Client
+	EnableOfflineFallback  bool
+	UserAgent              string
+	MaxCacheBytes          int64
+	MaxCacheFiles          int
+	MaxOutboundConcurrency int
+	MissRateLimitPerMin    int
+	Clock                  func() time.Time
 }
 
 // RegisterMap serves an operator-approved, pre-rendered Web Mercator raster archive.
@@ -119,6 +134,68 @@ type tileFlight struct {
 	res  tileFetchResult
 }
 
+type tileCacheEntry struct {
+	relPath string
+	size    int64
+	lastUse time.Time
+	seq     uint64
+}
+
+type offlineTileEntry struct {
+	key  string
+	data []byte
+}
+
+type offlineTileLRUCache struct {
+	mu      sync.Mutex
+	cap     int
+	order   *list.List
+	entries map[string]*list.Element
+}
+
+func newOfflineTileLRUCache(capacity int) *offlineTileLRUCache {
+	if capacity <= 0 {
+		capacity = offlineTileCacheCap
+	}
+	return &offlineTileLRUCache{
+		cap:     capacity,
+		order:   list.New(),
+		entries: make(map[string]*list.Element, capacity),
+	}
+}
+
+func (c *offlineTileLRUCache) getOrRender(z, x, y int) []byte {
+	key := fmt.Sprintf("%d/%d/%d", z, x, y)
+	c.mu.Lock()
+	if elem, ok := c.entries[key]; ok {
+		c.order.MoveToFront(elem)
+		data := elem.Value.(offlineTileEntry).data
+		c.mu.Unlock()
+		return data
+	}
+	c.mu.Unlock()
+
+	rendered := renderOfflineTilePNG(z, x, y)
+
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if elem, ok := c.entries[key]; ok {
+		c.order.MoveToFront(elem)
+		return elem.Value.(offlineTileEntry).data
+	}
+	elem := c.order.PushFront(offlineTileEntry{key: key, data: rendered})
+	c.entries[key] = elem
+	for c.order.Len() > c.cap {
+		back := c.order.Back()
+		if back == nil {
+			break
+		}
+		c.order.Remove(back)
+		delete(c.entries, back.Value.(offlineTileEntry).key)
+	}
+	return rendered
+}
+
 type mapTileProxy struct {
 	cacheRoot             *os.Root
 	attribution           string
@@ -129,9 +206,26 @@ type mapTileProxy struct {
 	client                *http.Client
 	enableOfflineFallback bool
 	userAgent             string
+	clock                 func() time.Time
 
 	mu      sync.Mutex
 	flights map[string]*tileFlight
+
+	cacheMu         sync.Mutex
+	maxCacheBytes   int64
+	maxCacheFiles   int
+	totalCacheBytes int64
+	totalCacheFiles int
+	cacheSeq        uint64
+	cacheEntries    map[string]*tileCacheEntry
+
+	outboundSem chan struct{}
+
+	rateMu              sync.Mutex
+	missRateLimitPerMin int
+	ipMissHistory       map[string][]time.Time
+
+	offlineCache *offlineTileLRUCache
 }
 
 // RegisterMapProxy mounts GET /v1/map and GET /v1/map/{z}/{x}/{tile} backed by
@@ -195,6 +289,27 @@ func RegisterMapProxy(mux *http.ServeMux, cfg MapProxyConfig) error {
 		}
 	}
 
+	maxCacheBytes := cfg.MaxCacheBytes
+	if maxCacheBytes <= 0 {
+		maxCacheBytes = defaultMaxCacheBytes
+	}
+	maxCacheFiles := cfg.MaxCacheFiles
+	if maxCacheFiles <= 0 {
+		maxCacheFiles = defaultMaxCacheFiles
+	}
+	maxConcurrency := cfg.MaxOutboundConcurrency
+	if maxConcurrency <= 0 {
+		maxConcurrency = defaultMaxOutboundConcurrency
+	}
+	missLimit := cfg.MissRateLimitPerMin
+	if missLimit <= 0 {
+		missLimit = defaultMissRateLimitPerMin
+	}
+	clock := cfg.Clock
+	if clock == nil {
+		clock = time.Now
+	}
+
 	proxy := &mapTileProxy{
 		cacheRoot:             cfg.CacheRoot,
 		attribution:           attribution,
@@ -205,8 +320,17 @@ func RegisterMapProxy(mux *http.ServeMux, cfg MapProxyConfig) error {
 		client:                client,
 		enableOfflineFallback: cfg.EnableOfflineFallback,
 		userAgent:             userAgent,
+		clock:                 clock,
 		flights:               make(map[string]*tileFlight),
+		maxCacheBytes:         maxCacheBytes,
+		maxCacheFiles:         maxCacheFiles,
+		cacheEntries:          make(map[string]*tileCacheEntry),
+		outboundSem:           make(chan struct{}, maxConcurrency),
+		missRateLimitPerMin:   missLimit,
+		ipMissHistory:         make(map[string][]time.Time),
+		offlineCache:          newOfflineTileLRUCache(offlineTileCacheCap),
 	}
+	proxy.initDiskCacheIndex()
 
 	mux.HandleFunc("GET /v1/map", proxy.handleMeta)
 	mux.HandleFunc("GET /v1/map/{z}/{x}/{tile}", proxy.handleTile)
@@ -291,10 +415,17 @@ func (p *mapTileProxy) handleTile(w http.ResponseWriter, r *http.Request) {
 	// No upstream configured: serve offline fallback if enabled, else 404.
 	if p.primaryUpstream == "" && p.fallbackUpstream == "" {
 		if p.enableOfflineFallback {
-			writeTileBytes(w, renderOfflineTilePNG(z, x, y), "offline-fallback", "public, max-age=30")
+			writeTileBytes(w, p.offlineCache.getOrRender(z, x, y), "offline-fallback", "public, max-age=30")
 			return
 		}
 		http.NotFound(w, r)
+		return
+	}
+
+	// Enforce per-IP rate limit on cache-miss upstream fetches.
+	if !p.allowCacheMiss(clientIPFromRequest(r)) {
+		w.Header().Set("Retry-After", "60")
+		http.Error(w, "map tile rate limit exceeded", http.StatusTooManyRequests)
 		return
 	}
 
@@ -382,7 +513,7 @@ func (p *mapTileProxy) fetchSingleFlight(reqCtx context.Context, z, x, y int) ti
 		// Deliberately do NOT write offline placeholder tiles into disk cache so future
 		// online requests upgrade seamlessly when connectivity returns.
 		flight.res = tileFetchResult{
-			data:   renderOfflineTilePNG(z, x, y),
+			data:   p.offlineCache.getOrRender(z, x, y),
 			source: "offline-fallback",
 		}
 		return flight.res
@@ -393,6 +524,13 @@ func (p *mapTileProxy) fetchSingleFlight(reqCtx context.Context, z, x, y int) ti
 }
 
 func (p *mapTileProxy) fetchUpstreamTile(ctx context.Context, targetURL string) ([]byte, error) {
+	select {
+	case p.outboundSem <- struct{}{}:
+		defer func() { <-p.outboundSem }()
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	}
+
 	reqCtx, cancel := context.WithTimeout(ctx, p.client.Timeout)
 	defer cancel()
 
@@ -465,12 +603,16 @@ func (p *mapTileProxy) readCachedTile(z, x, y int) ([]byte, time.Time, bool) {
 	if err != nil || !isValidPNG256(data) {
 		return nil, time.Time{}, false
 	}
+	p.touchCacheEntry(relPath, int64(len(data)), stat.ModTime())
 	return data, stat.ModTime(), true
 }
 
 func (p *mapTileProxy) writeCachedTile(z, x, y int, data []byte) error {
 	if p.cacheRoot == nil || !isValidPNG256(data) {
 		return errors.New("cache unavailable or invalid PNG")
+	}
+	if p.maxCacheBytes > 0 && int64(len(data)) > p.maxCacheBytes {
+		return errors.New("tile exceeds max cache size")
 	}
 	dir := fmt.Sprintf("%d/%d", z, x)
 	if err := p.cacheRoot.MkdirAll(dir, 0o750); err != nil {
@@ -505,7 +647,177 @@ func (p *mapTileProxy) writeCachedTile(z, x, y int, data []byte) error {
 		return err
 	}
 	cleanup = false
+	p.recordCacheWrite(finalPath, int64(len(data)))
 	return nil
+}
+
+func clientIPFromRequest(r *http.Request) string {
+	raw := strings.TrimSpace(r.RemoteAddr)
+	if raw == "" {
+		return "unknown"
+	}
+	if host, _, err := net.SplitHostPort(raw); err == nil && host != "" {
+		raw = host
+	}
+	if ip := net.ParseIP(raw); ip != nil {
+		return ip.String()
+	}
+	return raw
+}
+
+func (p *mapTileProxy) allowCacheMiss(clientIP string) bool {
+	if p.missRateLimitPerMin <= 0 {
+		return true
+	}
+	now := p.clock()
+	cutoff := now.Add(-1 * time.Minute)
+
+	p.rateMu.Lock()
+	defer p.rateMu.Unlock()
+
+	if len(p.ipMissHistory) >= maxTrackedIPRateEntries {
+		for ip, stamps := range p.ipMissHistory {
+			kept := stamps[:0]
+			for _, ts := range stamps {
+				if ts.After(cutoff) {
+					kept = append(kept, ts)
+				}
+			}
+			if len(kept) == 0 {
+				delete(p.ipMissHistory, ip)
+			} else {
+				p.ipMissHistory[ip] = kept
+			}
+		}
+	}
+
+	stamps := p.ipMissHistory[clientIP]
+	kept := stamps[:0]
+	for _, ts := range stamps {
+		if ts.After(cutoff) {
+			kept = append(kept, ts)
+		}
+	}
+	if len(kept) >= p.missRateLimitPerMin {
+		p.ipMissHistory[clientIP] = kept
+		return false
+	}
+	kept = append(kept, now)
+	p.ipMissHistory[clientIP] = kept
+	return true
+}
+
+func (p *mapTileProxy) initDiskCacheIndex() {
+	if p.cacheRoot == nil {
+		return
+	}
+	rootFS := p.cacheRoot.FS()
+	p.cacheMu.Lock()
+	defer p.cacheMu.Unlock()
+
+	_ = fs.WalkDir(rootFS, ".", func(rel string, d fs.DirEntry, walkErr error) error {
+		if walkErr != nil || d.IsDir() {
+			return nil
+		}
+		if !strings.HasSuffix(rel, ".png") || strings.HasPrefix(filepath.Base(rel), ".tmp-") {
+			return nil
+		}
+		info, err := d.Info()
+		if err != nil || !info.Mode().IsRegular() {
+			return nil
+		}
+		p.cacheSeq++
+		p.cacheEntries[rel] = &tileCacheEntry{
+			relPath: rel,
+			size:    info.Size(),
+			lastUse: info.ModTime(),
+			seq:     p.cacheSeq,
+		}
+		p.totalCacheBytes += info.Size()
+		p.totalCacheFiles++
+		return nil
+	})
+	p.evictOverflowLocked("")
+}
+
+func (p *mapTileProxy) touchCacheEntry(relPath string, size int64, modTime time.Time) {
+	p.cacheMu.Lock()
+	defer p.cacheMu.Unlock()
+
+	now := p.clock()
+	if now.IsZero() {
+		now = modTime
+	}
+	p.cacheSeq++
+	if existing, ok := p.cacheEntries[relPath]; ok {
+		p.totalCacheBytes += size - existing.size
+		existing.size = size
+		existing.lastUse = now
+		existing.seq = p.cacheSeq
+		return
+	}
+	p.cacheEntries[relPath] = &tileCacheEntry{
+		relPath: relPath,
+		size:    size,
+		lastUse: now,
+		seq:     p.cacheSeq,
+	}
+	p.totalCacheBytes += size
+	p.totalCacheFiles++
+}
+
+func (p *mapTileProxy) recordCacheWrite(relPath string, size int64) {
+	p.cacheMu.Lock()
+	defer p.cacheMu.Unlock()
+
+	now := p.clock()
+	p.cacheSeq++
+	if existing, ok := p.cacheEntries[relPath]; ok {
+		p.totalCacheBytes += size - existing.size
+		existing.size = size
+		existing.lastUse = now
+		existing.seq = p.cacheSeq
+	} else {
+		p.cacheEntries[relPath] = &tileCacheEntry{
+			relPath: relPath,
+			size:    size,
+			lastUse: now,
+			seq:     p.cacheSeq,
+		}
+		p.totalCacheBytes += size
+		p.totalCacheFiles++
+	}
+	p.evictOverflowLocked(relPath)
+}
+
+func (p *mapTileProxy) evictOverflowLocked(preservePath string) {
+	for (p.maxCacheBytes > 0 && p.totalCacheBytes > p.maxCacheBytes) ||
+		(p.maxCacheFiles > 0 && p.totalCacheFiles > p.maxCacheFiles) {
+		var oldest *tileCacheEntry
+		for _, entry := range p.cacheEntries {
+			if entry.relPath == preservePath && len(p.cacheEntries) > 1 {
+				continue
+			}
+			if oldest == nil ||
+				entry.lastUse.Before(oldest.lastUse) ||
+				(entry.lastUse.Equal(oldest.lastUse) && entry.seq < oldest.seq) {
+				oldest = entry
+			}
+		}
+		if oldest == nil {
+			break
+		}
+		_ = p.cacheRoot.Remove(oldest.relPath)
+		delete(p.cacheEntries, oldest.relPath)
+		p.totalCacheBytes -= oldest.size
+		if p.totalCacheBytes < 0 {
+			p.totalCacheBytes = 0
+		}
+		p.totalCacheFiles--
+		if p.totalCacheFiles < 0 {
+			p.totalCacheFiles = 0
+		}
+	}
 }
 
 // renderOfflineTilePNG synthesizes a deterministic, stylized 256x256 PNG map tile

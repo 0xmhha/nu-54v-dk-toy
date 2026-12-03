@@ -7,6 +7,7 @@ import (
 	"io"
 	"net/http"
 	"regexp"
+	"slices"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -59,25 +60,27 @@ type Receipt struct {
 }
 
 type Service struct {
-	benefitRead    *benefitReader
-	pool           *pgxpool.Pool
-	grants         map[string]Principal
-	lookup         func(string) (Principal, bool)
-	visitPool      *pgxpool.Pool
-	visitTrust     map[string]VisitIssuer
-	content        *vault
-	review         *vault
-	catalog        catalogLoader
-	benefit        *BenefitSigner
-	ranker         *Ranker
-	openAI         *OpenAIClient
-	clock          func() time.Time
-	profileStore   ProfileStore
-	conciergeStore ConciergeStore
-	memoryStore    MemoryStore
-	escalation     *EscalationClient
-	orderLookup    OrderStatusLookup
-	recCheck       func(ctx context.Context, subject string, revision int64, id string, until time.Time) error
+	benefitRead        *benefitReader
+	pool               *pgxpool.Pool
+	grants             map[string]Principal
+	lookup             func(string) (Principal, bool)
+	visitPool          *pgxpool.Pool
+	visitTrust         map[string]VisitIssuer
+	content            *vault
+	review             *vault
+	catalog            catalogLoader
+	benefit            *BenefitSigner
+	ranker             *Ranker
+	openAI             *OpenAIClient
+	clock              func() time.Time
+	profileStore       ProfileStore
+	conciergeStore     ConciergeStore
+	memoryStore        MemoryStore
+	escalation         *EscalationClient
+	orderLookup        OrderStatusLookup
+	recCheck           func(ctx context.Context, subject string, revision int64, id string, until time.Time) error
+	nearbyConsentCheck func(ctx context.Context, subject string) error
+	recapConsentCheck  func(ctx context.Context, subject string, revision int64, purpose string) error
 }
 
 func Open(ctx context.Context, database string, grants map[string]Principal) (*Service, error) {
@@ -135,6 +138,75 @@ func (s *Service) Close() {
 // SetRecommendationCheck injects a recommendation consent check hook (primarily for unit tests).
 func (s *Service) SetRecommendationCheck(check func(ctx context.Context, subject string, revision int64, id string, until time.Time) error) {
 	s.recCheck = check
+}
+
+// SetNearbyConsentCheck injects a consent check hook for /v1/private/places/nearby (dev mode / unit tests).
+func (s *Service) SetNearbyConsentCheck(check func(ctx context.Context, subject string) error) {
+	s.nearbyConsentCheck = check
+}
+
+// SetRecapConsentCheck injects a pre-LLM consent check hook for /v1/private/recap/generate.
+func (s *Service) SetRecapConsentCheck(check func(ctx context.Context, subject string, revision int64, purpose string) error) {
+	s.recapConsentCheck = check
+}
+
+func (s *Service) verifyAnyActiveConsent(ctx context.Context, subject string, allowedPurposes ...string) error {
+	if s.pool == nil {
+		return &pgconn.PgError{Code: "42501", Message: "consent scope unavailable"}
+	}
+	rows, err := s.pool.Query(ctx, `SELECT purpose, accepted, expires_at FROM travel_private.current_decisions($1)`, subject)
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	now := s.now()
+	for rows.Next() {
+		var (
+			purpose   string
+			accepted  bool
+			expiresAt time.Time
+		)
+		if scanErr := rows.Scan(&purpose, &accepted, &expiresAt); scanErr != nil {
+			return scanErr
+		}
+		if accepted && expiresAt.After(now) && slices.Contains(allowedPurposes, purpose) {
+			return nil
+		}
+	}
+	if err := rows.Err(); err != nil {
+		return err
+	}
+	return &pgconn.PgError{Code: "42501", Message: "consent scope unavailable"}
+}
+
+func (s *Service) verifyActiveConsentRevision(ctx context.Context, subject, targetPurpose string, revision int64) error {
+	if s.pool == nil {
+		return &pgconn.PgError{Code: "42501", Message: "consent scope unavailable"}
+	}
+	rows, err := s.pool.Query(ctx, `SELECT purpose, revision, accepted, expires_at FROM travel_private.current_decisions($1)`, subject)
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	now := s.now()
+	for rows.Next() {
+		var (
+			purpose   string
+			rev       int64
+			accepted  bool
+			expiresAt time.Time
+		)
+		if scanErr := rows.Scan(&purpose, &rev, &accepted, &expiresAt); scanErr != nil {
+			return scanErr
+		}
+		if purpose == targetPurpose && rev == revision && accepted && expiresAt.After(now) {
+			return nil
+		}
+	}
+	if err := rows.Err(); err != nil {
+		return err
+	}
+	return &pgconn.PgError{Code: "42501", Message: "consent scope unavailable"}
 }
 
 func (s *Service) now() time.Time {

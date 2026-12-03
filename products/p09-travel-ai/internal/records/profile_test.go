@@ -13,6 +13,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -535,5 +536,67 @@ func TestHybridAndNearbyHTTPHandlers(t *testing.T) {
 	})}
 	if _, err := slowRanker.rerankHybrid(cancelCtx, []hybridLLMCandidate{{ID: "seoul-galbi"}}, profilePayload); !errors.Is(err, context.Canceled) && err == nil {
 		t.Fatal("expected error on canceled context")
+	}
+}
+
+func TestHybridAndNearbyConsentEnforcementBeforeLLMAndAnchor(t *testing.T) {
+	at := time.Now().UTC().Truncate(time.Second)
+	svc, mux, ids := newTestServiceHarness(t, at)
+	catalog := sampleKoreaCatalog(at)
+	svc.EnableCatalog(func(context.Context) (places.Catalog, error) { return catalog, nil })
+
+	profileStore := newMemProfileStore()
+	profileStore.SetConsent(ids[0].subject, 1)
+	svc.SetProfileStore(profileStore)
+
+	var openAICalls atomic.Int32
+	mockOpenAI := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		openAICalls.Add(1)
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write(openAIChatSuccessBody(t, `{"recommendations":[{"placeId":"seoul-galbi","reasons":["Great"]}]}`))
+	})
+	oa, err := NewOpenAIClient(OpenAIConfig{
+		APIKey:  "sk-consent-gate-test",
+		BaseURL: "http://127.0.0.1:18080/v1",
+		Client:  &http.Client{Transport: handlerRoundTripper{handler: mockOpenAI}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer oa.Close()
+	svc.EnableOpenAI(oa)
+
+	// 1. Denied recommendation consent -> hybrid recommendation returns 404 and NEVER calls OpenAI!
+	svc.SetRecommendationCheck(func(context.Context, string, int64, string, time.Time) error {
+		return &pgconn.PgError{Code: "42501", Message: "consent scope unavailable"}
+	})
+	if rec := doAuthRequest(t, mux, &ids[0], http.MethodPost, "/v1/private/recommendations/hybrid", HybridRecommendationRequest{
+		ID: "a4aa517d-b258-4f88-bea1-00630c790cd5", Consent: 1, Catalog: 7,
+		Expires: at.Add(48 * time.Hour), Start: at.Add(30 * time.Minute), End: at.Add(5 * time.Hour), Days: 1,
+	}); rec.Code != http.StatusNotFound || !strings.Contains(rec.Body.String(), "private_scope_unavailable") {
+		t.Fatalf("expected 404 private_scope_unavailable on denied recommendation consent, got %d %s", rec.Code, rec.Body.String())
+	}
+	if openAICalls.Load() != 0 {
+		t.Fatalf("P09-H03 violation: OpenAI called %d times despite denied recommendation consent", openAICalls.Load())
+	}
+
+	// 2. Active nearby consent enforcement blocks /places/nearby before anchor/catalog when denied.
+	nearbyAllowed := false
+	svc.SetNearbyConsentCheck(func(context.Context, string) error {
+		if !nearbyAllowed {
+			return &pgconn.PgError{Code: "42501", Message: "nearby scope unavailable"}
+		}
+		return nil
+	})
+	if rec := doAuthRequest(t, mux, &ids[0], http.MethodPost, "/v1/private/places/nearby", map[string]any{
+		"latitude": 37.5715, "longitude": 126.9770, "radiusKm": 3.0,
+	}); rec.Code != http.StatusNotFound || !strings.Contains(rec.Body.String(), "private_scope_unavailable") {
+		t.Fatalf("expected 404 private_scope_unavailable when nearby consent denied, got %d %s", rec.Code, rec.Body.String())
+	}
+	nearbyAllowed = true
+	if rec := doAuthRequest(t, mux, &ids[0], http.MethodPost, "/v1/private/places/nearby", map[string]any{
+		"latitude": 37.5715, "longitude": 126.9770, "radiusKm": 3.0,
+	}); rec.Code != http.StatusOK {
+		t.Fatalf("expected 200 when nearby consent granted, got %d %s", rec.Code, rec.Body.String())
 	}
 }

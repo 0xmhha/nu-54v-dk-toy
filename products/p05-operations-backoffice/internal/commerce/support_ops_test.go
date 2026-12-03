@@ -28,8 +28,14 @@ func TestSupportEscalationHMACAndOperatorWorkflow(t *testing.T) {
 	}
 	origin := "https://ops.nu54.test"
 	operatorID := "22222222-2222-4222-8222-222222222222"
+	branchID := "44444444-4444-4444-8444-444444444444"
 	auth := func(*http.Request) (service.Principal, bool) {
-		return service.Principal{Tenant: "11111111-1111-4111-8111-111111111111", Subject: operatorID, Role: "operator"}, true
+		return service.Principal{
+			Tenant:  "11111111-1111-4111-8111-111111111111",
+			Subject: operatorID,
+			Role:    "operator",
+			Grants:  []service.Grant{{Domain: branchID}},
+		}, true
 	}
 
 	mux := http.NewServeMux()
@@ -37,7 +43,6 @@ func TestSupportEscalationHMACAndOperatorWorkflow(t *testing.T) {
 	ops.RegisterOperator(mux, auth, origin)
 
 	escRef := "33333333-3333-4333-8333-333333333333"
-	branchID := "44444444-4444-4444-8444-444444444444"
 	saleID := "55555555-5555-4555-8555-555555555555"
 	payload, _ := json.Marshal(EscalateSupportRequest{
 		EscalationRef: escRef,
@@ -322,7 +327,12 @@ func TestInternalSupportTicketMessagesReplyPull(t *testing.T) {
 	origin := "https://ops.nu54.test"
 	operatorID := "22222222-2222-4222-8222-222222222222"
 	auth := func(*http.Request) (service.Principal, bool) {
-		return service.Principal{Tenant: "11111111-1111-4111-8111-111111111111", Subject: operatorID, Role: "operator"}, true
+		return service.Principal{
+			Tenant:  "11111111-1111-4111-8111-111111111111",
+			Subject: operatorID,
+			Role:    "operator",
+			Grants:  []service.Grant{{Domain: "44444444-4444-4444-8444-444444444444"}},
+		}, true
 	}
 	mux := http.NewServeMux()
 	ops.RegisterInternal(mux)
@@ -433,5 +443,118 @@ func TestInternalSupportTicketMessagesReplyPull(t *testing.T) {
 	mux.ServeHTTP(missRec, missReq)
 	if missRec.Code != http.StatusNotFound {
 		t.Fatalf("unknown ticket expected 404, got %d", missRec.Code)
+	}
+}
+
+func TestSupportOpsBranchScopedRBAC(t *testing.T) {
+	now := time.Date(2026, 12, 3, 4, 0, 0, 0, time.UTC)
+	store := NewMemorySupportStore(func() time.Time { return now })
+	secret := []byte("support-rbac-hmac-secret-32-bytes")
+	ops := &SupportOps{
+		Store:      store,
+		HMACSecret: secret,
+		Now:        func() time.Time { return now },
+	}
+	origin := "https://ops.nu54.test"
+	branchA := "44444444-4444-4444-8444-444444444441"
+	branchB := "44444444-4444-4444-8444-444444444442"
+	tenant := "11111111-1111-4111-8111-111111111111"
+	opID := "22222222-2222-4222-8222-222222222222"
+
+	// Seed one ticket in branchA and one ticket in branchB.
+	ticketA, _, err := store.Escalate(t.Context(), EscalateSupportRequest{
+		EscalationRef: "11111111-1111-4111-8111-111111111101",
+		SourceProduct: "p09",
+		BranchID:      branchA,
+		SubjectAlias:  "trv_a",
+		Category:      "general",
+		Severity:      "low",
+		Message:       "Branch A ticket",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ticketB, _, err := store.Escalate(t.Context(), EscalateSupportRequest{
+		EscalationRef: "11111111-1111-4111-8111-111111111102",
+		SourceProduct: "p09",
+		BranchID:      branchB,
+		SubjectAlias:  "trv_b",
+		Category:      "general",
+		Severity:      "low",
+		Message:       "Branch B ticket",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	var activePrincipal service.Principal
+	auth := func(*http.Request) (service.Principal, bool) {
+		return activePrincipal, true
+	}
+	mux := http.NewServeMux()
+	ops.RegisterOperator(mux, auth, origin)
+
+	// 1. Operator with zero branch grants is rejected fail-closed (404) on list and action.
+	activePrincipal = service.Principal{Tenant: tenant, Subject: opID, Role: "operator"}
+	recListEmpty := httptest.NewRecorder()
+	mux.ServeHTTP(recListEmpty, httptest.NewRequest(http.MethodGet, "/v2/operations/support/tickets", nil))
+	if recListEmpty.Code != http.StatusNotFound {
+		t.Fatalf("expected 404 for 0-grant operator list, got %d", recListEmpty.Code)
+	}
+	replyBody, _ := json.Marshal(SupportTicketActionRequest{Action: "reply", Body: "hi"})
+	actNoGrant := httptest.NewRequest(http.MethodPost, "/v2/operations/support/tickets/"+ticketA.ID+"/action", bytes.NewReader(replyBody))
+	actNoGrant.Header.Set("Origin", origin)
+	actNoGrant.Header.Set("Content-Type", "application/json")
+	recActNoGrant := httptest.NewRecorder()
+	mux.ServeHTTP(recActNoGrant, actNoGrant)
+	if recActNoGrant.Code != http.StatusNotFound {
+		t.Fatalf("expected 404 for 0-grant operator action, got %d", recActNoGrant.Code)
+	}
+
+	// 2. Operator granted ONLY branchA cannot query branchB, sees only branchA in unfiltered list,
+	//    cannot act on branchB ticket, and CAN act on branchA ticket.
+	activePrincipal = service.Principal{
+		Tenant:  tenant,
+		Subject: opID,
+		Role:    "operator",
+		Grants:  []service.Grant{{Domain: branchA}},
+	}
+	recCrossFilter := httptest.NewRecorder()
+	mux.ServeHTTP(recCrossFilter, httptest.NewRequest(http.MethodGet, "/v2/operations/support/tickets?branchId="+branchB, nil))
+	if recCrossFilter.Code != http.StatusNotFound {
+		t.Fatalf("expected 404 on cross-branch filter, got %d", recCrossFilter.Code)
+	}
+
+	recFiltered := httptest.NewRecorder()
+	mux.ServeHTTP(recFiltered, httptest.NewRequest(http.MethodGet, "/v2/operations/support/tickets", nil))
+	if recFiltered.Code != http.StatusOK {
+		t.Fatalf("expected 200 on branchA list, got %d", recFiltered.Code)
+	}
+	var listed struct {
+		Tickets []SupportTicket `json:"tickets"`
+	}
+	if err := json.Unmarshal(recFiltered.Body.Bytes(), &listed); err != nil {
+		t.Fatal(err)
+	}
+	if len(listed.Tickets) != 1 || listed.Tickets[0].ID != ticketA.ID {
+		t.Fatalf("expected only branchA ticket (%s), got %+v", ticketA.ID, listed.Tickets)
+	}
+
+	actCross := httptest.NewRequest(http.MethodPost, "/v2/operations/support/tickets/"+ticketB.ID+"/action", bytes.NewReader(replyBody))
+	actCross.Header.Set("Origin", origin)
+	actCross.Header.Set("Content-Type", "application/json")
+	recActCross := httptest.NewRecorder()
+	mux.ServeHTTP(recActCross, actCross)
+	if recActCross.Code != http.StatusNotFound {
+		t.Fatalf("expected 404 on cross-branch ticket action, got %d", recActCross.Code)
+	}
+
+	actOwn := httptest.NewRequest(http.MethodPost, "/v2/operations/support/tickets/"+ticketA.ID+"/action", bytes.NewReader(replyBody))
+	actOwn.Header.Set("Origin", origin)
+	actOwn.Header.Set("Content-Type", "application/json")
+	recActOwn := httptest.NewRecorder()
+	mux.ServeHTTP(recActOwn, actOwn)
+	if recActOwn.Code != http.StatusOK {
+		t.Fatalf("expected 200 on authorized branchA ticket action, got %d: %s", recActOwn.Code, recActOwn.Body.String())
 	}
 }

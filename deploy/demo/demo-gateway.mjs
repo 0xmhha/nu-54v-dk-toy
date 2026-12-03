@@ -95,13 +95,18 @@ function printUsage() {
       "  --sim <url>              P01 simulator origin (default: http://127.0.0.1:8092)",
       "  --v1-indexer <url>       Optional P07 v1 receipts origin (e.g. http://127.0.0.1:8082)",
       "  --required-services <cs> Comma-separated required health services (default: opsd,indexer,recordsd,p01-sim)",
-      "  --allow-non-loopback     Explicitly permit non-loopback bind (use behind trusted firewall only)",
+      "  --allow-non-loopback     Explicitly permit non-loopback bind (requires DEMO_GATEWAY_AUTH_TOKEN)",
+      "  --public-ingress         Treat all traffic as public ingress (requires auth token, blocks admin/sim routes)",
+      "  --auth-token <token>     Bearer token (>= 24 chars) required on protected routes",
+      "  --expose-admin           Allow /v2/operations/*, /v2/internal/*, /sim/* on public ingress",
+      "  --cors-origins <csv>     Comma-separated allowed origins for places CORS (default: loopback only)",
       "  -h, --help               Show this help",
       "",
       "Environment overrides: DEMO_GATEWAY_HOST, DEMO_GATEWAY_PORT, DEMO_OPS_URL,",
       "DEMO_EXPLORER_URL, DEMO_TRAVEL_URL, PLACESD_URL, DEMO_PLACES_URL,",
       "DEMO_MARKET_URL, DEMO_SIM_URL, DEMO_INDEXER_V1_URL, DEMO_REQUIRED_SERVICES,",
-      "DEMO_GATEWAY_ALLOW_NON_LOOPBACK=1",
+      "DEMO_GATEWAY_ALLOW_NON_LOOPBACK=1, DEMO_GATEWAY_PUBLIC_INGRESS=1, DEMO_GATEWAY_REQUIRE_AUTH=1,",
+      "DEMO_GATEWAY_AUTH_TOKEN, DEMO_PUBLIC_ADMIN_ROUTES=1, DEMO_GATEWAY_CORS_ORIGINS",
       "Set any upstream URL env var to \"\" / \"disabled\" / \"none\" to mark that service optional/disabled.",
       "",
     ].join("\n"),
@@ -159,6 +164,31 @@ function isLoopbackHost(host) {
   return LOOPBACK_HOSTS.has(normalized) || normalized.startsWith("127.");
 }
 
+function parseCorsOrigins(raw) {
+  if (raw === undefined || raw === null || String(raw).trim() === "") {
+    return { ok: true, value: null };
+  }
+  const allowed = new Set();
+  for (const item of String(raw).split(",")) {
+    const trimmed = item.trim();
+    if (!trimmed) continue;
+    if (trimmed === "*") {
+      return { ok: false, error: "wildcard * is forbidden in DEMO_GATEWAY_CORS_ORIGINS" };
+    }
+    const parsedRes = parseOrigin(trimmed, "DEMO_GATEWAY_CORS_ORIGINS");
+    if (!parsedRes.ok) return parsedRes;
+    const u = parsedRes.value;
+    if (u.pathname !== "/" || u.search !== "" || u.hash !== "" || u.username !== "" || u.password !== "") {
+      return { ok: false, error: `CORS origin must not contain path, query, hash, or credentials: ${trimmed}` };
+    }
+    allowed.add(u.origin);
+  }
+  if (allowed.size === 0) {
+    return { ok: true, value: null };
+  }
+  return { ok: true, value: allowed };
+}
+
 export function buildConfig(argv = process.argv.slice(2)) {
   const parsed = parseArgs({
     args: argv,
@@ -174,6 +204,10 @@ export function buildConfig(argv = process.argv.slice(2)) {
       "v1-indexer": { type: "string" },
       "required-services": { type: "string" },
       "allow-non-loopback": { type: "boolean", default: false },
+      "public-ingress": { type: "boolean", default: false },
+      "auth-token": { type: "string" },
+      "expose-admin": { type: "boolean", default: false },
+      "cors-origins": { type: "string" },
       help: { type: "boolean", short: "h", default: false },
     },
     strict: true,
@@ -191,14 +225,44 @@ export function buildConfig(argv = process.argv.slice(2)) {
     return { ok: false, error: `invalid gateway port: ${portRaw}` };
   }
 
+  const hostIsLoopback = isLoopbackHost(host);
   const allowNonLoopback =
     parsed.values["allow-non-loopback"] || process.env.DEMO_GATEWAY_ALLOW_NON_LOOPBACK === "1";
-  if (!allowNonLoopback && !isLoopbackHost(host)) {
+  if (!allowNonLoopback && !hostIsLoopback) {
     return {
       ok: false,
       error: `refusing non-loopback bind "${host}" without --allow-non-loopback (use a tunnel/reverse proxy in front of 127.0.0.1)`,
     };
   }
+
+  const publicIngress =
+    Boolean(parsed.values["public-ingress"]) ||
+    process.env.DEMO_GATEWAY_PUBLIC_INGRESS === "1" ||
+    allowNonLoopback ||
+    !hostIsLoopback;
+  const requireAuth = publicIngress || process.env.DEMO_GATEWAY_REQUIRE_AUTH === "1";
+  const authToken = (parsed.values["auth-token"] ?? process.env.DEMO_GATEWAY_AUTH_TOKEN ?? "").trim();
+
+  if (requireAuth && (authToken.length < 24 || /[\r\n\s]/.test(authToken))) {
+    return {
+      ok: false,
+      error: "DEMO_GATEWAY_AUTH_TOKEN (>= 24 non-whitespace chars) is required for non-loopback or public-ingress mode",
+    };
+  }
+  if (authToken !== "" && (authToken.length < 24 || /[\r\n\s]/.test(authToken))) {
+    return {
+      ok: false,
+      error: "DEMO_GATEWAY_AUTH_TOKEN must be at least 24 non-whitespace characters",
+    };
+  }
+
+  const exposeAdmin =
+    Boolean(parsed.values["expose-admin"]) ||
+    process.env.DEMO_PUBLIC_ADMIN_ROUTES === "1" ||
+    process.env.DEMO_GATEWAY_EXPOSE_ADMIN === "1";
+
+  const corsRes = parseCorsOrigins(parsed.values["cors-origins"] ?? process.env.DEMO_GATEWAY_CORS_ORIGINS);
+  if (!corsRes.ok) return corsRes;
 
   const targets = {};
   const specs = [
@@ -231,7 +295,21 @@ export function buildConfig(argv = process.argv.slice(2)) {
   const reqServicesRes = parseRequiredServices(reqServicesRaw, disabledServices);
   if (!reqServicesRes.ok) return reqServicesRes;
 
-  return { ok: true, value: { host, port, targets, requiredServices: reqServicesRes.value } };
+  return {
+    ok: true,
+    value: {
+      host,
+      port,
+      targets,
+      requiredServices: reqServicesRes.value,
+      allowNonLoopback,
+      publicIngress,
+      enforceAuth: requireAuth || authToken !== "",
+      authToken,
+      exposeAdmin,
+      corsAllowedOrigins: corsRes.value,
+    },
+  };
 }
 
 function stripPrefix(pathname, prefix) {
@@ -813,14 +891,148 @@ function buildUpstreamHeaders(reqHeaders, targetHost, clientAddr, proto) {
   return out;
 }
 
-function forwardHttp(req, res, route, proxyTimeoutMs = PROXY_TIMEOUT_MS) {
+export function resolvePlacesCorsOrigin(originHeader, corsAllowedOrigins = null) {
+  if (typeof originHeader !== "string" || originHeader.trim() === "") {
+    return null;
+  }
+  let parsed;
+  try {
+    parsed = new URL(originHeader.trim());
+  } catch {
+    return null;
+  }
+  if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
+    return null;
+  }
+  if (
+    parsed.username !== "" ||
+    parsed.password !== "" ||
+    parsed.pathname !== "/" ||
+    parsed.search !== "" ||
+    parsed.hash !== ""
+  ) {
+    return null;
+  }
+  if (corsAllowedOrigins instanceof Set) {
+    return corsAllowedOrigins.has(parsed.origin) ? parsed.origin : null;
+  }
+  const hostname = parsed.hostname.toLowerCase().replace(/^\[|\]$/g, "");
+  if (hostname === "localhost" || hostname === "127.0.0.1" || hostname === "::1") {
+    return parsed.origin;
+  }
+  return null;
+}
+
+function normalizePathname(rawPathname) {
+  if (typeof rawPathname !== "string" || rawPathname.includes("\\")) {
+    return null;
+  }
+  let decoded;
+  try {
+    decoded = decodeURIComponent(rawPathname);
+  } catch {
+    return null;
+  }
+  if (decoded.includes("\0") || decoded.includes("\\")) {
+    return null;
+  }
+  const normalized = path.posix.normalize(decoded.startsWith("/") ? decoded : `/${decoded}`);
+  return normalized.startsWith("/") ? normalized : `/${normalized}`;
+}
+
+export function isSensitiveAdminOrSimPath(rawPathname) {
+  const normalized = normalizePathname(rawPathname);
+  if (!normalized) return true;
+  const prefixes = [
+    "/v2/operations",
+    "/ops-api/v2/operations",
+    "/v2/internal",
+    "/ops-api/v2/internal",
+    "/sim",
+    "/v2/sim",
+    "/v1/nus",
+  ];
+  return prefixes.some((prefix) => normalized === prefix || normalized.startsWith(`${prefix}/`));
+}
+
+function parseHostnameFromHeader(rawHeader) {
+  if (typeof rawHeader !== "string") return "";
+  const first = rawHeader.split(",")[0].trim();
+  if (!first) return "";
+  try {
+    return new URL(`http://${first}`).hostname;
+  } catch {
+    return "";
+  }
+}
+
+function isRequestNonLoopback(req) {
+  const remoteAddr = req.socket?.remoteAddress;
+  if (remoteAddr && !isLoopbackHost(remoteAddr)) {
+    return true;
+  }
+  if (req.headers["cf-connecting-ip"]) {
+    return true;
+  }
+  const xffHost = parseHostnameFromHeader(req.headers["x-forwarded-host"]);
+  if (xffHost && !isLoopbackHost(xffHost)) {
+    return true;
+  }
+  const hostHeader = parseHostnameFromHeader(req.headers.host);
+  if (hostHeader && !isLoopbackHost(hostHeader)) {
+    return true;
+  }
+  return false;
+}
+
+function constantTimeEqual(a, b) {
+  const ha = crypto.createHash("sha256").update(String(a), "utf8").digest();
+  const hb = crypto.createHash("sha256").update(String(b), "utf8").digest();
+  return crypto.timingSafeEqual(ha, hb);
+}
+
+function isAuthorizedRequest(req, authToken) {
+  if (!authToken) return false;
+  const authHeader = req.headers.authorization;
+  if (typeof authHeader === "string") {
+    const spaceIdx = authHeader.indexOf(" ");
+    if (spaceIdx > 0 && authHeader.slice(0, spaceIdx).toLowerCase() === "bearer") {
+      const candidate = authHeader.slice(spaceIdx + 1).trim();
+      if (candidate.length > 0 && constantTimeEqual(candidate, authToken)) {
+        return true;
+      }
+    }
+  }
+  const altToken = req.headers["x-demo-gateway-token"];
+  if (typeof altToken === "string" && altToken.trim().length > 0) {
+    return constantTimeEqual(altToken.trim(), authToken);
+  }
+  return false;
+}
+
+function forwardHttp(req, res, route, proxyTimeoutMs = PROXY_TIMEOUT_MS, corsAllowedOrigins = null) {
   if (route.service === "places" && req.method === "OPTIONS") {
-    res.writeHead(204, {
-      "Access-Control-Allow-Origin": "*",
+    const allowedOrigin = resolvePlacesCorsOrigin(req.headers.origin, corsAllowedOrigins);
+    if (req.headers.origin && !allowedOrigin) {
+      res.writeHead(403, {
+        "Content-Type": "application/json; charset=utf-8",
+        "Cache-Control": "no-store",
+        "X-Content-Type-Options": "nosniff",
+        Vary: "Origin",
+      });
+      res.end(JSON.stringify({ ok: false, error: "CORS_ORIGIN_FORBIDDEN" }));
+      return;
+    }
+    const headers = {
+      Vary: "Origin",
       "Access-Control-Allow-Methods": "GET, HEAD, OPTIONS",
       "Access-Control-Allow-Headers": "Content-Type, If-None-Match, If-Modified-Since, Range",
       "Access-Control-Max-Age": "600",
-    });
+    };
+    if (allowedOrigin) {
+      headers["Access-Control-Allow-Origin"] = allowedOrigin;
+    }
+    res.writeHead(204, headers);
     res.end();
     return;
   }
@@ -866,10 +1078,22 @@ function forwardHttp(req, res, route, proxyTimeoutMs = PROXY_TIMEOUT_MS) {
         replyHeaders[k] = v;
       }
       if (route.service === "places") {
-        if (!("access-control-allow-origin" in Object.fromEntries(
-          Object.entries(replyHeaders).map(([k, v]) => [k.toLowerCase(), v]),
-        ))) {
-          replyHeaders["Access-Control-Allow-Origin"] = "*";
+        for (const k of Object.keys(replyHeaders)) {
+          const lower = k.toLowerCase();
+          if (
+            lower === "access-control-allow-origin" ||
+            lower === "access-control-allow-methods" ||
+            lower === "access-control-allow-headers" ||
+            lower === "access-control-allow-credentials" ||
+            lower === "access-control-expose-headers"
+          ) {
+            delete replyHeaders[k];
+          }
+        }
+        replyHeaders.Vary = "Origin";
+        const allowedOrigin = resolvePlacesCorsOrigin(req.headers.origin, corsAllowedOrigins);
+        if (allowedOrigin) {
+          replyHeaders["Access-Control-Allow-Origin"] = allowedOrigin;
           replyHeaders["Access-Control-Expose-Headers"] = "X-NU54-Tile-Source, ETag, Cache-Control";
         }
       }
@@ -958,16 +1182,45 @@ function forwardHttp(req, res, route, proxyTimeoutMs = PROXY_TIMEOUT_MS) {
   req.pipe(upstreamReq);
 }
 
-function forwardWebSocketUpgrade(req, clientSocket, head, route, activeSockets) {
-  if (!route || !route.wsAllowed || !route.target) {
-    clientSocket.write("HTTP/1.1 404 Not Found\r\nConnection: close\r\n\r\n");
+function writeSocketErrorResponse(clientSocket, statusCode, statusText, payload) {
+  if (!clientSocket || clientSocket.destroyed) return;
+  const body = payload ? JSON.stringify(payload) : "";
+  const headers = [
+    `HTTP/1.1 ${statusCode} ${statusText}`,
+    "Connection: close",
+    "Cache-Control: no-store",
+    "X-Content-Type-Options: nosniff",
+  ];
+  if (body) {
+    headers.push("Content-Type: application/json; charset=utf-8");
+    headers.push(`Content-Length: ${Buffer.byteLength(body)}`);
+  }
+  const raw = `${headers.join("\r\n")}\r\n\r\n${body}`;
+  if (clientSocket.writable) {
+    clientSocket.end(raw, () => {
+      if (!clientSocket.destroyed) clientSocket.destroy();
+    });
+  } else {
     clientSocket.destroy();
+  }
+}
+
+export function forwardWebSocketUpgrade(req, clientSocket, head, route, activeSockets) {
+  if (!route || !route.wsAllowed) {
+    writeSocketErrorResponse(clientSocket, 404, "Not Found", {
+      ok: false,
+      error: "NO_MATCHING_WS_ROUTE",
+    });
     return;
   }
 
   const target = route.target;
   if (!target) {
-    sendJson(res, 503, { ok: false, error: "SERVICE_DISABLED", service: route.service });
+    writeSocketErrorResponse(clientSocket, 503, "Service Unavailable", {
+      ok: false,
+      error: "SERVICE_DISABLED",
+      service: route.service,
+    });
     return;
   }
   const isHttps = target.protocol === "https:";
@@ -1029,13 +1282,36 @@ function forwardWebSocketUpgrade(req, clientSocket, head, route, activeSockets) 
   upstreamSocket.on("close", cleanup);
 }
 
-export function createGatewayServer({ targets, requiredServices, proxyTimeoutMs = PROXY_TIMEOUT_MS }) {
+export function createGatewayServer({
+  targets,
+  requiredServices,
+  proxyTimeoutMs = PROXY_TIMEOUT_MS,
+  publicIngress = false,
+  enforceAuth = false,
+  authToken = "",
+  exposeAdmin = false,
+  corsAllowedOrigins = null,
+}) {
   const activeSockets = new Set();
 
   const server = http.createServer((req, res) => {
     const { pathname, search } = splitUrlPathAndSearch(req.url ?? "/");
+    const normalizedPath = normalizePathname(pathname);
+    if (!normalizedPath) {
+      sendJson(res, 400, { ok: false, error: "INVALID_PATH" });
+      return;
+    }
 
-    if (pathname === "/demo/healthz") {
+    const isPublicRequest = publicIngress || isRequestNonLoopback(req);
+    if (isPublicRequest && !exposeAdmin && isSensitiveAdminOrSimPath(normalizedPath)) {
+      sendJson(res, 403, { ok: false, error: "FORBIDDEN_ON_PUBLIC_INGRESS", path: normalizedPath });
+      return;
+    }
+
+    const requiresAuth = enforceAuth || (isPublicRequest && authToken !== "");
+    const authorized = !requiresAuth || isAuthorizedRequest(req, authToken);
+
+    if (normalizedPath === "/demo/healthz") {
       if (req.method === "OPTIONS") {
         res.writeHead(204, { "Access-Control-Allow-Methods": "GET, OPTIONS" });
         res.end();
@@ -1049,6 +1325,14 @@ export function createGatewayServer({ targets, requiredServices, proxyTimeoutMs 
       void collectHealth(targets, requiredServices)
         .then((report) => {
           const healthy = strict ? report.allOk : report.ok;
+          if (!authorized) {
+            sendJson(res, healthy ? 200 : 503, {
+              ok: healthy,
+              gateway: report.gateway,
+              checkedAt: report.checkedAt,
+            });
+            return;
+          }
           sendJson(res, healthy ? 200 : 503, report);
         })
         .catch((err) => {
@@ -1057,7 +1341,18 @@ export function createGatewayServer({ targets, requiredServices, proxyTimeoutMs 
       return;
     }
 
-    if (pathname === "/" && req.method === "GET") {
+    if (!authorized) {
+      res.writeHead(401, {
+        "Content-Type": "application/json; charset=utf-8",
+        "Cache-Control": "no-store",
+        "X-Content-Type-Options": "nosniff",
+        "WWW-Authenticate": "Bearer",
+      });
+      res.end(JSON.stringify({ ok: false, error: "UNAUTHORIZED" }));
+      return;
+    }
+
+    if (normalizedPath === "/" && req.method === "GET") {
       const accept = String(req.headers.accept ?? "");
       if (accept.includes("application/json")) {
         sendJson(res, 200, {
@@ -1088,10 +1383,10 @@ export function createGatewayServer({ targets, requiredServices, proxyTimeoutMs 
 
     const route = resolveRoute(req.url ?? "/", targets);
     if (!route) {
-      sendJson(res, 404, { ok: false, error: "NO_MATCHING_GATEWAY_ROUTE", path: pathname });
+      sendJson(res, 404, { ok: false, error: "NO_MATCHING_GATEWAY_ROUTE", path: normalizedPath });
       return;
     }
-    forwardHttp(req, res, route, proxyTimeoutMs);
+    forwardHttp(req, res, route, proxyTimeoutMs, corsAllowedOrigins);
   });
 
   server.on("connection", (socket) => {
@@ -1100,6 +1395,25 @@ export function createGatewayServer({ targets, requiredServices, proxyTimeoutMs 
   });
 
   server.on("upgrade", (req, socket, head) => {
+    const { pathname } = splitUrlPathAndSearch(req.url ?? "/");
+    const normalizedPath = normalizePathname(pathname);
+    if (!normalizedPath) {
+      writeSocketErrorResponse(socket, 400, "Bad Request", { ok: false, error: "INVALID_PATH" });
+      return;
+    }
+    const isPublicRequest = publicIngress || isRequestNonLoopback(req);
+    if (isPublicRequest && !exposeAdmin && isSensitiveAdminOrSimPath(normalizedPath)) {
+      writeSocketErrorResponse(socket, 403, "Forbidden", {
+        ok: false,
+        error: "FORBIDDEN_ON_PUBLIC_INGRESS",
+      });
+      return;
+    }
+    const requiresAuth = enforceAuth || (isPublicRequest && authToken !== "");
+    if (requiresAuth && !isAuthorizedRequest(req, authToken)) {
+      writeSocketErrorResponse(socket, 401, "Unauthorized", { ok: false, error: "UNAUTHORIZED" });
+      return;
+    }
     const route = resolveRoute(req.url ?? "/", targets);
     forwardWebSocketUpgrade(req, socket, head, route, activeSockets);
   });
@@ -1113,8 +1427,26 @@ function main() {
     process.stderr.write(`ERROR: ${cfgResult.error}\n`);
     process.exit(1);
   }
-  const { host, port, targets, requiredServices } = cfgResult.value;
-  const { server, activeSockets } = createGatewayServer({ targets, requiredServices });
+  const {
+    host,
+    port,
+    targets,
+    requiredServices,
+    publicIngress,
+    enforceAuth,
+    authToken,
+    exposeAdmin,
+    corsAllowedOrigins,
+  } = cfgResult.value;
+  const { server, activeSockets } = createGatewayServer({
+    targets,
+    requiredServices,
+    publicIngress,
+    enforceAuth,
+    authToken,
+    exposeAdmin,
+    corsAllowedOrigins,
+  });
 
   server.on("error", (err) => {
     process.stderr.write(`ERROR: gateway listener failed: ${err.message}\n`);

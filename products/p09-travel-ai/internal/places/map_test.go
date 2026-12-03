@@ -566,3 +566,249 @@ func TestMapProxyRejectsWatermarkETagAndFallsBack(t *testing.T) {
 		}
 	})
 }
+
+func TestMapProxyBoundedDiskCacheLRUEviction(t *testing.T) {
+	tilePNG := makeTestPNG(t, 256, 256, color.RGBA{R: 120, G: 160, B: 200, A: 255})
+	tileSize := int64(len(tilePNG))
+
+	t.Run("evicts_oldest_by_max_files_and_respects_lru_touch", func(t *testing.T) {
+		cacheDir := t.TempDir()
+		root, err := os.OpenRoot(cacheDir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer root.Close()
+
+		now := time.Date(2026, 12, 3, 0, 0, 0, 0, time.UTC)
+		client := &http.Client{
+			Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
+				return makeHTTPResponse(http.StatusOK, "image/png", tilePNG, nil), nil
+			}),
+		}
+
+		mux := http.NewServeMux()
+		if err := RegisterMapProxy(mux, MapProxyConfig{
+			CacheRoot:       root,
+			PrimaryUpstream: DefaultMapPrimaryUpstream,
+			HTTPClient:      client,
+			MaxCacheFiles:   2,
+			MaxCacheBytes:   tileSize * 10,
+			Clock:           func() time.Time { now = now.Add(time.Second); return now },
+		}); err != nil {
+			t.Fatal(err)
+		}
+
+		// Write tile 1 and tile 2.
+		for _, path := range []string{"/v1/map/14/1/1.png", "/v1/map/14/1/2.png"} {
+			rec := httptest.NewRecorder()
+			mux.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, path, nil))
+			if rec.Code != http.StatusOK {
+				t.Fatalf("GET %s failed: %d", path, rec.Code)
+			}
+		}
+		// Touch tile 1 via cache hit so tile 2 becomes the least recently used.
+		hit := httptest.NewRecorder()
+		mux.ServeHTTP(hit, httptest.NewRequest(http.MethodGet, "/v1/map/14/1/1.png", nil))
+		if hit.Code != http.StatusOK || hit.Header().Get("X-NU54-Tile-Source") != "cache" {
+			t.Fatalf("expected cache hit for tile 1, got code=%d source=%q", hit.Code, hit.Header().Get("X-NU54-Tile-Source"))
+		}
+
+		// Fetch tile 3 -> must evict tile 2, keeping tile 1 and tile 3 on disk!
+		rec3 := httptest.NewRecorder()
+		mux.ServeHTTP(rec3, httptest.NewRequest(http.MethodGet, "/v1/map/14/1/3.png", nil))
+		if rec3.Code != http.StatusOK {
+			t.Fatalf("GET tile 3 failed: %d", rec3.Code)
+		}
+
+		if _, err := os.Stat(filepath.Join(cacheDir, "14", "1", "1.png")); err != nil {
+			t.Fatalf("tile 1 should be retained after LRU touch: %v", err)
+		}
+		if _, err := os.Stat(filepath.Join(cacheDir, "14", "1", "2.png")); !os.IsNotExist(err) {
+			t.Fatalf("tile 2 should have been LRU evicted: err=%v", err)
+		}
+		if _, err := os.Stat(filepath.Join(cacheDir, "14", "1", "3.png")); err != nil {
+			t.Fatalf("tile 3 should be cached: %v", err)
+		}
+	})
+
+	t.Run("evicts_by_max_bytes", func(t *testing.T) {
+		cacheDir := t.TempDir()
+		root, err := os.OpenRoot(cacheDir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer root.Close()
+
+		client := &http.Client{
+			Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
+				return makeHTTPResponse(http.StatusOK, "image/png", tilePNG, nil), nil
+			}),
+		}
+		mux := http.NewServeMux()
+		if err := RegisterMapProxy(mux, MapProxyConfig{
+			CacheRoot:       root,
+			PrimaryUpstream: DefaultMapPrimaryUpstream,
+			HTTPClient:      client,
+			MaxCacheFiles:   100,
+			MaxCacheBytes:   tileSize + tileSize/2, // Fits at most 1 tile!
+		}); err != nil {
+			t.Fatal(err)
+		}
+
+		for _, path := range []string{"/v1/map/14/2/1.png", "/v1/map/14/2/2.png"} {
+			rec := httptest.NewRecorder()
+			mux.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, path, nil))
+			if rec.Code != http.StatusOK {
+				t.Fatalf("GET %s failed: %d", path, rec.Code)
+			}
+		}
+		if _, err := os.Stat(filepath.Join(cacheDir, "14", "2", "1.png")); !os.IsNotExist(err) {
+			t.Fatalf("tile 1 should have been evicted by MaxCacheBytes: err=%v", err)
+		}
+		if _, err := os.Stat(filepath.Join(cacheDir, "14", "2", "2.png")); err != nil {
+			t.Fatalf("tile 2 should remain cached: %v", err)
+		}
+	})
+}
+
+func TestMapProxyOutboundConcurrencySemaphoreAndPerIPRateLimit(t *testing.T) {
+	tilePNG := makeTestPNG(t, 256, 256, color.RGBA{R: 150, G: 200, B: 150, A: 255})
+
+	t.Run("outbound_semaphore_bounds_concurrency", func(t *testing.T) {
+		cacheDir := t.TempDir()
+		root, err := os.OpenRoot(cacheDir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer root.Close()
+
+		var inFlight, maxObserved atomic.Int32
+		client := &http.Client{
+			Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
+				cur := inFlight.Add(1)
+				for {
+					prev := maxObserved.Load()
+					if cur <= prev || maxObserved.CompareAndSwap(prev, cur) {
+						break
+					}
+				}
+				time.Sleep(25 * time.Millisecond)
+				inFlight.Add(-1)
+				return makeHTTPResponse(http.StatusOK, "image/png", tilePNG, nil), nil
+			}),
+		}
+
+		mux := http.NewServeMux()
+		if err := RegisterMapProxy(mux, MapProxyConfig{
+			CacheRoot:              root,
+			PrimaryUpstream:        DefaultMapPrimaryUpstream,
+			HTTPClient:             client,
+			MaxOutboundConcurrency: 4,
+			MissRateLimitPerMin:    100,
+		}); err != nil {
+			t.Fatal(err)
+		}
+
+		var wg sync.WaitGroup
+		for i := 0; i < 16; i++ {
+			wg.Add(1)
+			go func(idx int) {
+				defer wg.Done()
+				req := httptest.NewRequest(http.MethodGet, "/v1/map/14/3/"+string(rune('0'+idx%10))+".png", nil)
+				if idx >= 10 {
+					req = httptest.NewRequest(http.MethodGet, "/v1/map/14/4/"+string(rune('0'+idx%10))+".png", nil)
+				}
+				req.RemoteAddr = "198.51.100.5:1234"
+				rec := httptest.NewRecorder()
+				mux.ServeHTTP(rec, req)
+				if rec.Code != http.StatusOK {
+					t.Errorf("concurrent tile fetch failed: %d", rec.Code)
+				}
+			}(i)
+		}
+		wg.Wait()
+		if maxObserved.Load() > 4 || maxObserved.Load() == 0 {
+			t.Fatalf("expected max concurrent upstream fetches in 1..4, observed %d", maxObserved.Load())
+		}
+	})
+
+	t.Run("per_ip_miss_rate_limit_blocks_abuse_while_cache_hits_bypass", func(t *testing.T) {
+		cacheDir := t.TempDir()
+		root, err := os.OpenRoot(cacheDir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer root.Close()
+
+		var upstreamCalls atomic.Int32
+		client := &http.Client{
+			Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
+				upstreamCalls.Add(1)
+				return makeHTTPResponse(http.StatusOK, "image/png", tilePNG, nil), nil
+			}),
+		}
+
+		mux := http.NewServeMux()
+		if err := RegisterMapProxy(mux, MapProxyConfig{
+			CacheRoot:           root,
+			PrimaryUpstream:     DefaultMapPrimaryUpstream,
+			HTTPClient:          client,
+			MissRateLimitPerMin: 2,
+		}); err != nil {
+			t.Fatal(err)
+		}
+
+		// IP A: 2 cache misses succeed, 3rd miss is rate-limited 429 without hitting upstream.
+		for _, p := range []string{"/v1/map/14/5/1.png", "/v1/map/14/5/2.png"} {
+			req := httptest.NewRequest(http.MethodGet, p, nil)
+			req.RemoteAddr = "198.51.100.10:1111"
+			rec := httptest.NewRecorder()
+			mux.ServeHTTP(rec, req)
+			if rec.Code != http.StatusOK {
+				t.Fatalf("miss %s failed: %d", p, rec.Code)
+			}
+		}
+		req3 := httptest.NewRequest(http.MethodGet, "/v1/map/14/5/3.png", nil)
+		req3.RemoteAddr = "198.51.100.10:2222"
+		rec3 := httptest.NewRecorder()
+		mux.ServeHTTP(rec3, req3)
+		if rec3.Code != http.StatusTooManyRequests {
+			t.Fatalf("expected 429 on 3rd cache miss from same IP, got %d", rec3.Code)
+		}
+		if upstreamCalls.Load() != 2 {
+			t.Fatalf("rate-limited request hit upstream: calls=%d", upstreamCalls.Load())
+		}
+
+		// Cached tile hit from IP A still succeeds 200!
+		reqHit := httptest.NewRequest(http.MethodGet, "/v1/map/14/5/1.png", nil)
+		reqHit.RemoteAddr = "198.51.100.10:3333"
+		recHit := httptest.NewRecorder()
+		mux.ServeHTTP(recHit, reqHit)
+		if recHit.Code != http.StatusOK || recHit.Header().Get("X-NU54-Tile-Source") != "cache" {
+			t.Fatalf("cached tile hit should bypass miss rate limit: code=%d source=%q", recHit.Code, recHit.Header().Get("X-NU54-Tile-Source"))
+		}
+
+		// Distinct IP B succeeds on miss!
+		reqB := httptest.NewRequest(http.MethodGet, "/v1/map/14/5/3.png", nil)
+		reqB.RemoteAddr = "198.51.100.20:1111"
+		recB := httptest.NewRecorder()
+		mux.ServeHTTP(recB, reqB)
+		if recB.Code != http.StatusOK {
+			t.Fatalf("distinct IP B should succeed: %d", recB.Code)
+		}
+	})
+
+	t.Run("offline_fallback_lru_cache_memoizes_and_bounds_entries", func(t *testing.T) {
+		lru := newOfflineTileLRUCache(2)
+		b1 := lru.getOrRender(14, 10, 10)
+		b1Again := lru.getOrRender(14, 10, 10)
+		if !bytes.Equal(b1, b1Again) || len(b1) < 100 {
+			t.Fatal("offline fallback LRU cache returned inconsistent bytes")
+		}
+		_ = lru.getOrRender(14, 10, 11)
+		_ = lru.getOrRender(14, 10, 12)
+		if len(lru.entries) != 2 {
+			t.Fatalf("expected offline LRU cache bounded to 2, got %d", len(lru.entries))
+		}
+	})
+}

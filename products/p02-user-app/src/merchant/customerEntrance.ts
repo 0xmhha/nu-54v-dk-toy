@@ -12,7 +12,8 @@ import {approvedCustomerEntrance, type CustomerEntranceAnchor} from './customerE
 /** `retryAfter`: the seconds the server asked to wait before the next request (its Retry-After), when it said so. */
 export type EntranceReply = {status: number; body: unknown; retryAfter?: number};
 export type EntrancePath = '/v2/customer/challenge' | '/v2/customer/proof' | '/v2/customer/commerce' | '/v2/customer/checkout/cancel'
-  | '/v2/customer/stores' | `/v2/customer/stores?after=${string}` | `/v2/customer/stores/${string}`;
+  | '/v2/customer/stores' | `/v2/customer/stores?after=${string}` | `/v2/customer/stores/${string}`
+  | `/v2/customer/travel/${string}/options`;
 /**
  * One request to the entrance. An empty body is a read; `session` goes only with `/v2/customer/commerce` and
  * `/v2/customer/checkout/cancel`.
@@ -194,6 +195,17 @@ export class CustomerEntrance {
     if (challenge.length !== 32 || !account.test(proof.account) || !signature.test(proof.signature)) throw new EntranceError('REFUSED');
     return readOpenOrders(await this.post('/v2/customer/proof',
       JSON.stringify({challenge: bytesToHex(challenge, false), account: proof.account, signature: proof.signature})));
+  }
+
+  /** Public read-only booking options for a travel branch (no customer enrollment or PII). */
+  async travelOptions(branch: string): Promise<Record<string, unknown>> {
+    if (!uuid.test(branch)) throw new EntranceError('REFUSED');
+    const reply = await this.post(`/v2/customer/travel/${branch}/options`, '');
+    if (reply.status !== 200) throw entranceRefusal(reply);
+    if (!reply.body || typeof reply.body !== 'object' || Array.isArray(reply.body)) {
+      throw new EntranceError('UNAVAILABLE');
+    }
+    return reply.body as Record<string, unknown>;
   }
 }
 

@@ -59,3 +59,63 @@ func TestTravelLegRequestsBindExistingBookingOnly(t *testing.T) {
 		t.Fatal("caller supplied an amount for an already accepted booking")
 	}
 }
+
+func TestPublicTravelOptionsRouteValidationAndRateLimit(t *testing.T) {
+	mux := http.NewServeMux()
+	now := time.Date(2026, 12, 3, 5, 0, 0, 0, time.UTC)
+	h := HTTP{
+		Customer: &CustomerEntrance{
+			ReadLimiter: NewRateLimiter(2, 2, func() time.Time { return now }),
+		},
+	}
+	h.RegisterCustomer(mux)
+
+	validBranch := "d6d10219-1c27-492c-9bdf-ec14d7d092bd"
+
+	// 1. Invalid branch UUID returns 404.
+	reqBadUUID := httptest.NewRequest(http.MethodGet, "/v2/customer/travel/not-a-uuid/options", nil)
+	reqBadUUID.RemoteAddr = "198.51.100.10:1234"
+	recBadUUID := httptest.NewRecorder()
+	mux.ServeHTTP(recBadUUID, reqBadUUID)
+	if recBadUUID.Code != http.StatusNotFound {
+		t.Fatalf("expected 404 on invalid branch UUID, got %d", recBadUUID.Code)
+	}
+
+	// 2. Query parameters are strictly rejected (404).
+	reqQuery := httptest.NewRequest(http.MethodGet, "/v2/customer/travel/"+validBranch+"/options?foo=bar", nil)
+	reqQuery.RemoteAddr = "198.51.100.11:1234"
+	recQuery := httptest.NewRecorder()
+	mux.ServeHTTP(recQuery, reqQuery)
+	if recQuery.Code != http.StatusNotFound {
+		t.Fatalf("expected 404 on non-empty query string, got %d", recQuery.Code)
+	}
+
+	// 3. Valid UUID without store returns 503 and consumes ReadLimiter tokens until 429.
+	for i := 0; i < 2; i++ {
+		req := httptest.NewRequest(http.MethodGet, "/v2/customer/travel/"+validBranch+"/options", nil)
+		req.RemoteAddr = "198.51.100.12:1234"
+		rec := httptest.NewRecorder()
+		mux.ServeHTTP(rec, req)
+		if rec.Code != http.StatusServiceUnavailable {
+			t.Fatalf("attempt %d: expected 503 with nil store, got %d", i+1, rec.Code)
+		}
+	}
+	reqLimited := httptest.NewRequest(http.MethodGet, "/v2/customer/travel/"+validBranch+"/options", nil)
+	reqLimited.RemoteAddr = "198.51.100.12:1234"
+	recLimited := httptest.NewRecorder()
+	mux.ServeHTTP(recLimited, reqLimited)
+	if recLimited.Code != http.StatusTooManyRequests {
+		t.Fatalf("expected 429 once ReadLimiter exhausted, got %d", recLimited.Code)
+	}
+
+	// 4. BookingWindow helper computes earliest/latest UTC bounds cleanly.
+	t1 := time.Date(2026, 12, 10, 9, 0, 0, 0, time.UTC)
+	t2 := time.Date(2026, 12, 10, 14, 0, 0, 0, time.UTC)
+	win := BuildPublicTravelBookingWindow([]TravelSlot{
+		{ID: "slot-2", Starts: t2},
+		{ID: "slot-1", Starts: t1},
+	})
+	if win.SlotCount != 2 || win.EarliestStartsAt == nil || !win.EarliestStartsAt.Equal(t1) || win.LatestStartsAt == nil || !win.LatestStartsAt.Equal(t2) {
+		t.Fatalf("unexpected booking window summary: %+v", win)
+	}
+}

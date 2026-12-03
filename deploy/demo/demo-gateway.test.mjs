@@ -1,6 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import http from "node:http";
+import net from "node:net";
 import { once } from "node:events";
 
 import {
@@ -8,10 +9,13 @@ import {
   createGatewayServer,
   deriveKstStoreStatus,
   deterministicUuidV4,
+  forwardWebSocketUpgrade,
   isCustomerMenuPath,
   isCustomerStoresPath,
+  isSensitiveAdminOrSimPath,
   normalizeCustomerMenuPayload,
   normalizeCustomerStoresPayload,
+  resolvePlacesCorsOrigin,
   resolveRoute,
 } from "./demo-gateway.mjs";
 
@@ -450,12 +454,13 @@ test("gateway streams PNG tiles with CORS and normalizes dev stores over HTTP", 
   const gwPort = server.address().port;
   const baseUrl = `http://127.0.0.1:${gwPort}`;
 
-  // 1. PNG tile streaming + CORS + conditional 304
+  // 1. PNG tile streaming + restricted loopback CORS + conditional 304
   const tileRes = await fetch(`${baseUrl}/v1/map/14/13972/6343.png`);
   assert.equal(tileRes.status, 200);
   assert.equal(tileRes.headers.get("content-type"), "image/png");
   assert.equal(tileRes.headers.get("x-nu54-tile-source"), "cache");
-  assert.equal(tileRes.headers.get("access-control-allow-origin"), "*");
+  assert.equal(tileRes.headers.get("access-control-allow-origin"), null);
+  assert.equal(tileRes.headers.get("vary"), "Origin");
   const gotBytes = Buffer.from(await tileRes.arrayBuffer());
   assert.deepEqual(gotBytes, pngBytes);
 
@@ -469,7 +474,15 @@ test("gateway streams PNG tiles with CORS and normalizes dev stores over HTTP", 
     headers: { Origin: "http://localhost:3000" },
   });
   assert.equal(preflight.status, 204);
-  assert.equal(preflight.headers.get("access-control-allow-origin"), "*");
+  assert.equal(preflight.headers.get("access-control-allow-origin"), "http://localhost:3000");
+  assert.equal(preflight.headers.get("vary"), "Origin");
+
+  const evilPreflight = await fetch(`${baseUrl}/v1/map/14/13972/6343.png`, {
+    method: "OPTIONS",
+    headers: { Origin: "https://evil.example" },
+  });
+  assert.equal(evilPreflight.status, 403);
+  assert.equal(evilPreflight.headers.get("access-control-allow-origin"), null);
 
   // 2. Store normalization over HTTP
   const storesRes = await fetch(`${baseUrl}/v2/customer/stores`);
@@ -776,4 +789,289 @@ test("/demo/healthz returns 200 when optional indexer is not running and 503 whe
       else process.env[k] = v;
     }
   }
+});
+
+test("forwardWebSocketUpgrade writes HTTP 503 onto socket when target service is disabled", async (t) => {
+  const receivedChunks = [];
+  let clientClosed = false;
+
+  const tcpServer = net.createServer((serverSideSocket) => {
+    forwardWebSocketUpgrade(
+      { method: "GET", rawHeaders: ["Host", "127.0.0.1:8080"] },
+      serverSideSocket,
+      Buffer.alloc(0),
+      { service: "sim", target: null, targetPath: "/v2/sim", wsAllowed: true, mode: "prefix" },
+      new Set(),
+    );
+  });
+
+  t.after(async () => {
+    await new Promise((resolve) => tcpServer.close(() => resolve()));
+  });
+
+  await new Promise((resolve, reject) => {
+    tcpServer.once("error", reject);
+    tcpServer.listen(0, "127.0.0.1", () => {
+      tcpServer.removeListener("error", reject);
+      resolve();
+    });
+  });
+
+  const client = net.connect({ host: "127.0.0.1", port: tcpServer.address().port });
+  await new Promise((resolve, reject) => {
+    client.on("data", (chunk) => receivedChunks.push(chunk));
+    client.on("error", reject);
+    client.on("close", () => {
+      clientClosed = true;
+      resolve();
+    });
+  });
+
+  const rawResp = Buffer.concat(receivedChunks).toString("utf8");
+  assert.equal(clientClosed, true);
+  assert.match(rawResp, /^HTTP\/1\.1 503 Service Unavailable\r\n/);
+  assert.match(rawResp, /"error":"SERVICE_DISABLED"/);
+  assert.match(rawResp, /"service":"sim"/);
+});
+
+test("buildConfig fails closed on non-loopback or public-ingress without strong auth token and rejects wildcard CORS", () => {
+  const saved = {
+    DEMO_GATEWAY_AUTH_TOKEN: process.env.DEMO_GATEWAY_AUTH_TOKEN,
+    DEMO_GATEWAY_ALLOW_NON_LOOPBACK: process.env.DEMO_GATEWAY_ALLOW_NON_LOOPBACK,
+    DEMO_GATEWAY_PUBLIC_INGRESS: process.env.DEMO_GATEWAY_PUBLIC_INGRESS,
+    DEMO_GATEWAY_REQUIRE_AUTH: process.env.DEMO_GATEWAY_REQUIRE_AUTH,
+    DEMO_GATEWAY_CORS_ORIGINS: process.env.DEMO_GATEWAY_CORS_ORIGINS,
+  };
+  try {
+    delete process.env.DEMO_GATEWAY_AUTH_TOKEN;
+    delete process.env.DEMO_GATEWAY_ALLOW_NON_LOOPBACK;
+    delete process.env.DEMO_GATEWAY_PUBLIC_INGRESS;
+    delete process.env.DEMO_GATEWAY_REQUIRE_AUTH;
+    delete process.env.DEMO_GATEWAY_CORS_ORIGINS;
+
+    const noTokenNonLoopback = buildConfig(["--allow-non-loopback", "--host", "0.0.0.0"]);
+    assert.equal(noTokenNonLoopback.ok, false);
+    assert.match(noTokenNonLoopback.error, /DEMO_GATEWAY_AUTH_TOKEN/);
+
+    const shortToken = buildConfig(["--allow-non-loopback", "--host", "0.0.0.0", "--auth-token", "too-short"]);
+    assert.equal(shortToken.ok, false);
+
+    const noTokenPublicIngress = buildConfig(["--public-ingress"]);
+    assert.equal(noTokenPublicIngress.ok, false);
+
+    const wildcardCors = buildConfig(["--cors-origins", "*"]);
+    assert.equal(wildcardCors.ok, false);
+    assert.match(wildcardCors.error, /wildcard/);
+
+    const validNonLoopback = buildConfig([
+      "--allow-non-loopback",
+      "--host",
+      "0.0.0.0",
+      "--auth-token",
+      "a1b2c3d4e5f6g7h8i9j0k1l2m3n4o5p6",
+      "--cors-origins",
+      "https://demo.example.com",
+    ]);
+    assert.equal(validNonLoopback.ok, true);
+    assert.equal(validNonLoopback.value.publicIngress, true);
+    assert.equal(validNonLoopback.value.enforceAuth, true);
+    assert.equal(validNonLoopback.value.exposeAdmin, false);
+    assert.equal(validNonLoopback.value.corsAllowedOrigins.has("https://demo.example.com"), true);
+  } finally {
+    for (const [k, v] of Object.entries(saved)) {
+      if (v === undefined) delete process.env[k];
+      else process.env[k] = v;
+    }
+  }
+});
+
+test("non-loopback public ingress enforces bearer auth, blocks admin/sim routes, and enforces CORS allowlist", async (t) => {
+  const token = "nu54-test-gateway-token-0123456789abcdef";
+
+  const mockOps = http.createServer((req, res) => {
+    if (req.url === "/healthz") {
+      res.writeHead(200, { "Content-Type": "application/json" });
+      res.end(JSON.stringify({ ok: true }));
+      return;
+    }
+    if (req.url === "/v2/customer/stores") {
+      res.writeHead(200, { "Content-Type": "application/json" });
+      res.end(
+        JSON.stringify({
+          stores: [
+            {
+              branchRef: "11111111-1111-4111-8111-111111111111",
+              name: "Public Store",
+              status: { mode: "open", orderable: true, weekday: 3, time: "12:00" },
+            },
+          ],
+        }),
+      );
+      return;
+    }
+    if (req.url === "/v2/operations/scopes") {
+      res.writeHead(200, { "Content-Type": "application/json" });
+      res.end(JSON.stringify({ ok: true, scopes: ["admin"] }));
+      return;
+    }
+    res.writeHead(404);
+    res.end();
+  });
+
+  const mockPlaces = http.createServer((req, res) => {
+    if (req.url === "/v1/regions") {
+      res.writeHead(200, {
+        "Content-Type": "application/json",
+        // Ensure upstream wildcard is stripped by gateway
+        "Access-Control-Allow-Origin": "*",
+      });
+      res.end(JSON.stringify(["seoul"]));
+      return;
+    }
+    res.writeHead(404);
+    res.end();
+  });
+
+  const mockSim = http.createServer((req, res) => {
+    res.writeHead(200, { "Content-Type": "application/json" });
+    res.end(JSON.stringify({ ok: true }));
+  });
+
+  const listenLoopback = (srv) =>
+    new Promise((resolve, reject) => {
+      srv.once("error", reject);
+      srv.listen(0, "127.0.0.1", () => {
+        srv.removeListener("error", reject);
+        resolve();
+      });
+    });
+  const closeServer = (srv) =>
+    new Promise((resolve) => {
+      if (!srv || !srv.listening) {
+        resolve();
+        return;
+      }
+      if (typeof srv.closeAllConnections === "function") srv.closeAllConnections();
+      srv.close(() => resolve());
+    });
+
+  await Promise.all([listenLoopback(mockOps), listenLoopback(mockPlaces), listenLoopback(mockSim)]);
+  const servers = [mockOps, mockPlaces, mockSim];
+  t.after(async () => {
+    await Promise.all(servers.map((s) => closeServer(s)));
+  });
+
+  const cfg = buildConfig([
+    "--host",
+    "127.0.0.1",
+    "--public-ingress",
+    "--auth-token",
+    token,
+    "--cors-origins",
+    "https://travel.nu54.example",
+    "--ops",
+    `http://127.0.0.1:${mockOps.address().port}`,
+    "--places",
+    `http://127.0.0.1:${mockPlaces.address().port}`,
+    "--sim",
+    `http://127.0.0.1:${mockSim.address().port}`,
+    "--explorer",
+    "disabled",
+    "--travel",
+    "disabled",
+    "--market",
+    "disabled",
+    "--required-services",
+    "opsd",
+  ]);
+  assert.equal(cfg.ok, true);
+
+  const gw = createGatewayServer({ ...cfg.value });
+  servers.push(gw.server);
+  await listenLoopback(gw.server);
+  const gwPort = gw.server.address().port;
+  const base = `http://127.0.0.1:${gwPort}`;
+
+  // 1. Unauthenticated request to protected route returns 401.
+  const noAuth = await fetch(`${base}/v2/customer/stores`);
+  assert.equal(noAuth.status, 401);
+
+  const wrongAuth = await fetch(`${base}/v2/customer/stores`, {
+    headers: { Authorization: "Bearer wrong-token-value-1234567890" },
+  });
+  assert.equal(wrongAuth.status, 401);
+
+  // 2. Authenticated request to customer route succeeds 200.
+  const okAuth = await fetch(`${base}/v2/customer/stores`, {
+    headers: { Authorization: `Bearer ${token}` },
+  });
+  assert.equal(okAuth.status, 200);
+
+  // 3. Sensitive admin & simulator routes are blocked (403) even with valid bearer token.
+  for (const blockedPath of [
+    "/v2/operations/scopes",
+    "/ops-api/v2/operations/scopes",
+    "/v2/internal/status",
+    "/ops-api/v2/internal/status",
+    "/sim/",
+    "/sim/v2/sim",
+    "/v2/sim",
+    "/ops-api/v2/foo/../operations/scopes",
+  ]) {
+    const blockedRes = await fetch(`${base}${blockedPath}`, {
+      headers: { Authorization: `Bearer ${token}` },
+    });
+    assert.equal(blockedRes.status, 403, `expected 403 for ${blockedPath}, got ${blockedRes.status}`);
+  }
+
+  // 4. WS upgrade to blocked /sim/v2/sim on public ingress returns 403.
+  const wsResp = await new Promise((resolve, reject) => {
+    const sock = net.connect({ host: "127.0.0.1", port: gwPort }, () => {
+      sock.write(
+        `GET /sim/v2/sim HTTP/1.1\r\nHost: 127.0.0.1:${gwPort}\r\nConnection: Upgrade\r\nUpgrade: websocket\r\nAuthorization: Bearer ${token}\r\n\r\n`,
+      );
+    });
+    const chunks = [];
+    sock.on("data", (c) => chunks.push(c));
+    sock.on("error", reject);
+    sock.on("close", () => resolve(Buffer.concat(chunks).toString("utf8")));
+  });
+  assert.match(wsResp, /^HTTP\/1\.1 403 Forbidden\r\n/);
+
+  // 5. Places CORS reflects ONLY configured allowlisted origin (strips upstream * and rejects loopback/evil).
+  const allowedCors = await fetch(`${base}/v1/regions`, {
+    headers: {
+      Authorization: `Bearer ${token}`,
+      Origin: "https://travel.nu54.example",
+    },
+  });
+  assert.equal(allowedCors.status, 200);
+  assert.equal(allowedCors.headers.get("access-control-allow-origin"), "https://travel.nu54.example");
+  assert.equal(allowedCors.headers.get("vary"), "Origin");
+
+  const rejectedCors = await fetch(`${base}/v1/regions`, {
+    headers: {
+      Authorization: `Bearer ${token}`,
+      Origin: "https://evil.example",
+    },
+  });
+  assert.equal(rejectedCors.status, 200);
+  assert.equal(rejectedCors.headers.get("access-control-allow-origin"), null);
+
+  // 6. When exposeAdmin is explicitly enabled (--expose-admin / DEMO_PUBLIC_ADMIN_ROUTES=1), admin route works with auth.
+  const gwAdmin = createGatewayServer({ ...cfg.value, exposeAdmin: true });
+  servers.push(gwAdmin.server);
+  await listenLoopback(gwAdmin.server);
+  const adminBase = `http://127.0.0.1:${gwAdmin.server.address().port}`;
+  const adminOk = await fetch(`${adminBase}/v2/operations/scopes`, {
+    headers: { Authorization: `Bearer ${token}` },
+  });
+  assert.equal(adminOk.status, 200);
+
+  // 7. Helper unit checks for prefix normalization & loopback CORS spoofing.
+  assert.equal(isSensitiveAdminOrSimPath("/ops-api/v2/customer/../operations/scopes"), true);
+  assert.equal(isSensitiveAdminOrSimPath("/v2/customer/stores"), false);
+  assert.equal(resolvePlacesCorsOrigin("http://localhost:8080.evil.com"), null);
+  assert.equal(resolvePlacesCorsOrigin("http://127.0.0.1:5173"), "http://127.0.0.1:5173");
+  assert.equal(resolvePlacesCorsOrigin("http://[::1]:5173"), "http://[::1]:5173");
 });

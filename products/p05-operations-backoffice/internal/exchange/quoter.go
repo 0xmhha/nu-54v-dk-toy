@@ -14,7 +14,6 @@ import (
 
 	"github.com/0xmhha/nu-54v-dk-toy/packages/protocol/go/charge"
 	"github.com/ethereum/go-ethereum/common"
-	"github.com/ethereum/go-ethereum/crypto"
 )
 
 const (
@@ -56,31 +55,41 @@ type LiquidityReader interface {
 
 // DeploymentConfig identifies the paired Sepolia (11155111) and StableNet (8283) contracts.
 type DeploymentConfig struct {
-	SourceChainID     uint64
-	WonChainID        uint64
-	ChargeDepositAddr common.Address
-	SepoliaUSDCAddr   common.Address
-	WonPoolAddr       common.Address
-	WonAssetAddr      common.Address
-	WonAssetDecimals  uint8
-	ReturnVaultAddr   common.Address
-	WonRedeemAddr     common.Address
-	RateProviderAddr  common.Address
+	SourceChainID           uint64
+	WonChainID              uint64
+	ChargeDepositAddr       common.Address
+	SepoliaUSDCAddr         common.Address
+	SepoliaUSDCTokenName    string
+	SepoliaUSDCTokenVersion string
+	SepoliaUSDCDecimals     uint8
+	WonPoolAddr             common.Address
+	WonAssetAddr            common.Address
+	WonAssetTokenName       string
+	WonAssetTokenVersion    string
+	WonAssetDecimals        uint8
+	ReturnVaultAddr         common.Address
+	WonRedeemAddr           common.Address
+	RateProviderAddr        common.Address
 }
 
 // DefaultDeploymentConfig returns the deployed Sepolia + StableNet addresses from redeem-8283-v2.json.
 func DefaultDeploymentConfig() DeploymentConfig {
 	return DeploymentConfig{
-		SourceChainID:     DefaultSourceChainID,
-		WonChainID:        DefaultWonChainID,
-		ChargeDepositAddr: common.HexToAddress("0x5987011531B99084b1ff099Be55fC53833bF704b"),
-		SepoliaUSDCAddr:   common.HexToAddress("0x406c5df7d2470ff148e457fabeb083bc401ec7c0"),
-		WonPoolAddr:       common.HexToAddress("0xfEe0cc1e688F06707810915FC7F946375F5bB0F9"),
-		WonAssetAddr:      common.HexToAddress("0x6cc9a40694b62D37708C498F4f767F13807765eA"),
-		WonAssetDecimals:  2,
-		ReturnVaultAddr:   common.HexToAddress("0x105d94e2690E5d672Fbff63C2fc11117527885Ba"),
-		WonRedeemAddr:     common.HexToAddress("0x8270890C8F2B84785F42a41cCdD695aaC3fb1053"),
-		RateProviderAddr:  common.HexToAddress("0x6930b628b2dff1181c74b8378038627a9c44d866"),
+		SourceChainID:           DefaultSourceChainID,
+		WonChainID:              DefaultWonChainID,
+		ChargeDepositAddr:       common.HexToAddress("0x5987011531B99084b1ff099Be55fC53833bF704b"),
+		SepoliaUSDCAddr:         common.HexToAddress("0x406c5df7d2470ff148e457fabeb083bc401ec7c0"),
+		SepoliaUSDCTokenName:    defaultUSDCTokenName,
+		SepoliaUSDCTokenVersion: defaultUSDCTokenVersion,
+		SepoliaUSDCDecimals:     defaultUSDCDecimals,
+		WonPoolAddr:             common.HexToAddress("0xfEe0cc1e688F06707810915FC7F946375F5bB0F9"),
+		WonAssetAddr:            common.HexToAddress("0x6cc9a40694b62D37708C498F4f767F13807765eA"),
+		WonAssetTokenName:       defaultKRWCTokenName,
+		WonAssetTokenVersion:    defaultKRWCTokenVersion,
+		WonAssetDecimals:        2,
+		ReturnVaultAddr:         common.HexToAddress("0x105d94e2690E5d672Fbff63C2fc11117527885Ba"),
+		WonRedeemAddr:           common.HexToAddress("0x8270890C8F2B84785F42a41cCdD695aaC3fb1053"),
+		RateProviderAddr:        common.HexToAddress("0x6930b628b2dff1181c74b8378038627a9c44d866"),
 	}
 }
 
@@ -111,13 +120,14 @@ func ValidateProductionDeploymentConfig(cfg DeploymentConfig) error {
 
 // LimitsConfig defines forward and reverse risk limits.
 type LimitsConfig struct {
-	MinWon            *big.Int // in 0.01 won
-	MaxWon            *big.Int // in 0.01 won
-	FirstPairMaxWon   *big.Int // 50,000 KRW = 5,000,000 (0.01 won)
-	AccountDailyWon   *big.Int
-	TotalDailyWon     *big.Int
-	RedeemPerTxMaxUSD *big.Int // in 1e-6 USDC
-	QuoteTTL          time.Duration
+	MinWon                  *big.Int // in 0.01 won
+	MaxWon                  *big.Int // in 0.01 won
+	FirstPairMaxWon         *big.Int // 50,000 KRW = 5,000,000 (0.01 won)
+	AccountDailyWon         *big.Int
+	TotalDailyWon           *big.Int
+	RedeemPerTxMaxUSD       *big.Int // in 1e-6 USDC
+	QuoteTTL                time.Duration
+	MaxActiveQuotesPerBoard int
 }
 
 func (l LimitsConfig) withDefaults() LimitsConfig {
@@ -142,12 +152,15 @@ func (l LimitsConfig) withDefaults() LimitsConfig {
 	if l.QuoteTTL <= 0 || l.QuoteTTL > 9*time.Minute {
 		l.QuoteTTL = DefaultQuoteTTL
 	}
+	if l.MaxActiveQuotesPerBoard <= 0 {
+		l.MaxActiveQuotesPerBoard = defaultMaxQuotesPerBoard
+	}
 	return l
 }
 
-// Quoter holds ONLY K_EXCH_QUOTER and signs forward & reverse EIP-712 quotes.
+// Quoter holds ONLY K_EXCH_QUOTER (behind DigestSigner) and signs forward & reverse EIP-712 quotes.
 type Quoter struct {
-	key        *ecdsa.PrivateKey
+	signer     DigestSigner
 	address    common.Address
 	deployment DeploymentConfig
 	limits     LimitsConfig
@@ -159,7 +172,7 @@ type Quoter struct {
 	clock      func() time.Time
 }
 
-// NewQuoter constructs an isolated Quoter component.
+// NewQuoter constructs an isolated Quoter component from an ECDSA private key.
 func NewQuoter(
 	quoterKey *ecdsa.PrivateKey,
 	deployment DeploymentConfig,
@@ -171,15 +184,34 @@ func NewQuoter(
 	store Store,
 	clock func() time.Time,
 ) (*Quoter, error) {
-	if quoterKey == nil || primary == nil || breaker == nil || store == nil {
+	signer, err := SignerFromECDSA(quoterKey)
+	if err != nil {
+		return nil, err
+	}
+	return NewQuoterWithSigner(signer, deployment, limits, primary, secondary, breaker, liquidity, store, clock)
+}
+
+// NewQuoterWithSigner constructs an isolated Quoter component backed by an arbitrary DigestSigner.
+func NewQuoterWithSigner(
+	quoterSigner DigestSigner,
+	deployment DeploymentConfig,
+	limits LimitsConfig,
+	primary RateProvider,
+	secondary RateProvider,
+	breaker *CircuitBreaker,
+	liquidity LiquidityReader,
+	store Store,
+	clock func() time.Time,
+) (*Quoter, error) {
+	if quoterSigner == nil || quoterSigner.Address() == (common.Address{}) || primary == nil || breaker == nil || store == nil {
 		return nil, ErrInvalidExchangeInput
 	}
 	if clock == nil {
 		clock = time.Now
 	}
 	return &Quoter{
-		key:        quoterKey,
-		address:    crypto.PubkeyToAddress(quoterKey.PublicKey),
+		signer:     quoterSigner,
+		address:    quoterSigner.Address(),
 		deployment: deployment,
 		limits:     limits.withDefaults(),
 		primary:    primary,
@@ -189,6 +221,40 @@ func NewQuoter(
 		store:      store,
 		clock:      clock,
 	}, nil
+}
+
+func (q *Quoter) resolveTokenMetadata(ctx context.Context) TokenMetadata {
+	meta := defaultTokenMetadata(q.deployment)
+	if reader, ok := q.liquidity.(TokenMetadataReader); ok {
+		got := reader.ReadTokenMetadata(ctx)
+		if isSafeDomainMetaString(got.USDCName) {
+			meta.USDCName = got.USDCName
+		}
+		if isSafeDomainMetaString(got.USDCVersion) {
+			meta.USDCVersion = got.USDCVersion
+		}
+		if got.USDCDecimals <= 18 && got.USDCDecimals > 0 {
+			meta.USDCDecimals = got.USDCDecimals
+		}
+		if isSafeDomainMetaString(got.KRWCName) {
+			meta.KRWCName = got.KRWCName
+		}
+		if isSafeDomainMetaString(got.KRWCVersion) {
+			meta.KRWCVersion = got.KRWCVersion
+		}
+		if got.KRWCDecimals <= 18 && got.KRWCDecimals > 0 {
+			meta.KRWCDecimals = got.KRWCDecimals
+		}
+		if got.KRWCUnitScale != nil && got.KRWCUnitScale.Sign() > 0 {
+			meta.KRWCUnitScale = new(big.Int).Set(got.KRWCUnitScale)
+		} else {
+			meta.KRWCUnitScale = fallbackUnitScale(meta.KRWCDecimals)
+		}
+	}
+	if meta.KRWCUnitScale == nil || meta.KRWCUnitScale.Sign() <= 0 {
+		meta.KRWCUnitScale = big.NewInt(1)
+	}
+	return meta
 }
 
 // Address returns the quoter signer address.
@@ -265,7 +331,7 @@ func wireToForwardQuote(w ForwardQuoteWire) (charge.Quote, error) {
 	}, nil
 }
 
-// ForwardQuoteResponse matches Design v3 Section 9.2 contract.
+// ForwardQuoteResponse matches Design v3 Section 9.2 and Phase 1 Contract B (H-06).
 type ForwardQuoteResponse struct {
 	DepositID         string           `json:"depositId"`
 	Quote             ForwardQuoteWire `json:"quote"`
@@ -275,6 +341,9 @@ type ForwardQuoteResponse struct {
 	USDCAddr          string           `json:"usdcAddr"`
 	Rate              string           `json:"rate"`
 	ExpiresAt         uint64           `json:"expiresAt"`
+	USDCTokenName     string           `json:"usdcTokenName"`
+	USDCTokenVersion  string           `json:"usdcTokenVersion"`
+	USDCDecimals      uint8            `json:"usdcDecimals"`
 }
 
 func randomHash32() common.Hash {
@@ -363,6 +432,15 @@ func (q *Quoter) QuoteForward(ctx context.Context, req ForwardQuoteRequest) (*Fo
 	}
 
 	now := q.clock().UTC()
+	if counter, ok := q.store.(ActiveQuoteCounter); ok && q.limits.MaxActiveQuotesPerBoard > 0 {
+		active, cErr := counter.CountActiveQuotesForBoard(ctx, board, now)
+		if cErr != nil {
+			return nil, cErr
+		}
+		if active >= q.limits.MaxActiveQuotesPerBoard {
+			return nil, ErrTooManyActiveQuotes
+		}
+	}
 	usage, err := q.store.DailyForwardUsage(ctx, board, payer, now)
 	if err != nil {
 		return nil, err
@@ -408,7 +486,7 @@ func (q *Quoter) QuoteForward(ctx context.Context, req ForwardQuoteRequest) (*Fo
 	if err != nil {
 		return nil, err
 	}
-	sig, err := charge.SignDigest(q.key, depositID)
+	sig, err := q.signer.SignDigest(ctx, depositID)
 	if err != nil {
 		return nil, err
 	}
@@ -434,6 +512,7 @@ func (q *Quoter) QuoteForward(ctx context.Context, req ForwardQuoteRequest) (*Fo
 		return nil, err
 	}
 
+	meta := q.resolveTokenMetadata(ctx)
 	return &ForwardQuoteResponse{
 		DepositID:         order.DepositID,
 		Quote:             wire,
@@ -443,6 +522,9 @@ func (q *Quoter) QuoteForward(ctx context.Context, req ForwardQuoteRequest) (*Fo
 		USDCAddr:          strings.ToLower(q.deployment.SepoliaUSDCAddr.Hex()),
 		Rate:              snap.Rate.String(),
 		ExpiresAt:         expiresAt,
+		USDCTokenName:     meta.USDCName,
+		USDCTokenVersion:  meta.USDCVersion,
+		USDCDecimals:      meta.USDCDecimals,
 	}, nil
 }
 
@@ -498,7 +580,7 @@ func wireToReverseQuote(w ReverseQuoteWire) (charge.RedeemOrderQuote, error) {
 	}, nil
 }
 
-// ReverseQuoteResponse matches Design v3 Section 9.2 contract.
+// ReverseQuoteResponse matches Design v3 Section 9.2 and Phase 1 Contract B (H-06).
 type ReverseQuoteResponse struct {
 	RedeemID          string           `json:"redeemId"`
 	Quote             ReverseQuoteWire `json:"quote"`
@@ -509,6 +591,10 @@ type ReverseQuoteResponse struct {
 	WonRedeemAddr     string           `json:"wonRedeemAddr"`
 	Rate              string           `json:"rate"`
 	ExpiresAt         uint64           `json:"expiresAt"`
+	KRWCTokenName     string           `json:"krwcTokenName"`
+	KRWCTokenVersion  string           `json:"krwcTokenVersion"`
+	KRWCDecimals      uint8            `json:"krwcDecimals"`
+	KRWCUnitScale     string           `json:"krwcUnitScale"`
 }
 
 // QuoteReverse signs a RedeemOrderQuote under the StableNet WonReturnVault ("NU54 Redeem") domain.
@@ -561,6 +647,15 @@ func (q *Quoter) QuoteReverse(ctx context.Context, req ReverseQuoteRequest) (*Re
 	}
 
 	now := q.clock().UTC()
+	if counter, ok := q.store.(ActiveQuoteCounter); ok && q.limits.MaxActiveQuotesPerBoard > 0 {
+		active, cErr := counter.CountActiveQuotesForBoard(ctx, board, now)
+		if cErr != nil {
+			return nil, cErr
+		}
+		if active >= q.limits.MaxActiveQuotesPerBoard {
+			return nil, ErrTooManyActiveQuotes
+		}
+	}
 	expiry := uint64(now.Add(q.limits.QuoteTTL).Unix())
 	rq := charge.RedeemOrderQuote{
 		OriginDepositID: originID,
@@ -580,7 +675,7 @@ func (q *Quoter) QuoteReverse(ctx context.Context, req ReverseQuoteRequest) (*Re
 	if err != nil {
 		return nil, err
 	}
-	sig, err := charge.SignDigest(q.key, redeemID)
+	sig, err := q.signer.SignDigest(ctx, redeemID)
 	if err != nil {
 		return nil, err
 	}
@@ -611,6 +706,7 @@ func (q *Quoter) QuoteReverse(ctx context.Context, req ReverseQuoteRequest) (*Re
 		return nil, err
 	}
 
+	meta := q.resolveTokenMetadata(ctx)
 	return &ReverseQuoteResponse{
 		RedeemID:          order.RedeemID,
 		Quote:             wire,
@@ -621,6 +717,10 @@ func (q *Quoter) QuoteReverse(ctx context.Context, req ReverseQuoteRequest) (*Re
 		WonRedeemAddr:     strings.ToLower(q.deployment.WonRedeemAddr.Hex()),
 		Rate:              snap.Rate.String(),
 		ExpiresAt:         expiry,
+		KRWCTokenName:     meta.KRWCName,
+		KRWCTokenVersion:  meta.KRWCVersion,
+		KRWCDecimals:      meta.KRWCDecimals,
+		KRWCUnitScale:     meta.KRWCUnitScale.String(),
 	}, nil
 }
 

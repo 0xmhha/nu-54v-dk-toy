@@ -49,6 +49,7 @@ import {
   PIN_LOCKED_STATE,
   PIN_WAIT_LOCKED,
   PIN_WAIT_LOCKED_RETURNED,
+  RECEIVE_WITH_AUTH_TYPEHASH,
   RETURN_BTC_PSBT_MAX,
   returnV2Preimage,
   SPEND_CAPS,
@@ -325,7 +326,11 @@ test("0x7f 75B status, OrderEscrow EIP-3009 payment & multi-account returns (0x7
   // Over per-payment cap refused
   assert.throws(() => device.signOrderEscrowPayment(makeQuote(600_000n), confirmer), /OVER_PER_PAYMENT_CAP/);
 
-  // 0x87 multi-account EIP-3009 return: StableNet index 1 uint256 (>2^64) to WonReturnVault
+  // 0x87 multi-account EIP-3009 return: StableNet index 1 uint256 (>2^64) to WonReturnVault -> ReceiveWithAuthorization (H-01)
+  assert.equal(
+    bytesToHex(RECEIVE_WITH_AUTH_TYPEHASH, true),
+    "0xd099cc98ef71107a616c4f0f941f04c322d8e254fe26b3c6668db87aae413de8",
+  );
   const bigKrwc = 500_000n * 10n ** 18n; // > uint64 max!
   const retV2Req = {
     chainCode: 1 as const,
@@ -342,8 +347,94 @@ test("0x7f 75B status, OrderEscrow EIP-3009 payment & multi-account returns (0x7
   };
   const retV2Reply = decodeReturnV2Reply(device.handleOpcode(encodeReturnV2Request(retV2Req)));
   assert.equal(retV2Reply.status, 0);
-  const pre = returnV2Preimage(retV2Req, FIRMWARE_EVM1);
-  assert.equal(recoverSigner(keccak_256(pre), retV2Reply.signature), FIRMWARE_EVM1);
+  const preVault = returnV2Preimage(retV2Req, FIRMWARE_EVM1, true);
+  assert.equal(recoverSigner(keccak_256(preVault), retV2Reply.signature), FIRMWARE_EVM1);
+  const preVaultWrongType = returnV2Preimage(retV2Req, FIRMWARE_EVM1, false);
+  assert.notEqual(recoverSigner(keccak_256(preVaultWrongType), retV2Reply.signature), FIRMWARE_EVM1);
+
+  // 0x87 to non-vault registered EVM EOA return address -> TransferWithAuthorization (H-01)
+  const retV2EoaReq = {
+    ...retV2Req,
+    toAddress: REG_EVM_RETURN,
+    nonce: new Uint8Array(32).fill(0x78),
+  };
+  const retV2EoaReply = decodeReturnV2Reply(device.handleOpcode(encodeReturnV2Request(retV2EoaReq)));
+  assert.equal(retV2EoaReply.status, 0);
+  const preEoa = returnV2Preimage(retV2EoaReq, FIRMWARE_EVM1, false);
+  assert.equal(recoverSigner(keccak_256(preEoa), retV2EoaReply.signature), FIRMWARE_EVM1);
+  const preEoaWrongType = returnV2Preimage(retV2EoaReq, FIRMWARE_EVM1, true);
+  assert.notEqual(recoverSigner(keccak_256(preEoaWrongType), retV2EoaReply.signature), FIRMWARE_EVM1);
+
+  // 0x87 on Sepolia to registered EVM EOA -> TransferWithAuthorization
+  const retV2SepoliaReq = {
+    ...retV2Req,
+    chainCode: 2 as const,
+    chainId: 11155111n,
+    tokenContract: USDC_TOKEN,
+    toAddress: REG_EVM_RETURN,
+    nonce: new Uint8Array(32).fill(0x79),
+    tokenName: "TestUSDC",
+    tokenVersion: "1",
+  };
+  const retV2SepoliaReply = decodeReturnV2Reply(device.handleOpcode(encodeReturnV2Request(retV2SepoliaReq)));
+  assert.equal(retV2SepoliaReply.status, 0);
+  assert.equal(
+    recoverSigner(keccak_256(returnV2Preimage(retV2SepoliaReq, FIRMWARE_EVM1, false)), retV2SepoliaReply.signature),
+    FIRMWARE_EVM1,
+  );
+
+  // H-01 precedence edge case: when authorizedReturnVault === registeredEvmReturn on StableNet,
+  // ReceiveWithAuthorization takes precedence; on Sepolia, TransferWithAuthorization is still used!
+  const overlapNow = nowSec();
+  const overlapDev = new SpendingDeviceV2({
+    authorizedReturnVault: REG_EVM_RETURN,
+    nowSec: () => overlapNow,
+    nowMs: () => overlapNow * 1000,
+    random: (n) => (n === 32 ? new Uint8Array(32) : Uint8Array.from({ length: n }, (_, i) => i + 1)),
+    promptPin: () => "1593",
+  });
+  overlapDev.handleOpcode(encodeModeLifecycleRequest(MODE_SUBOP.ENTER_PERSONAL_OWNER, OWNER_HASH_A));
+  overlapDev.handleOpcode(concat(Uint8Array.of(HW_V2_OPCODES.ACCOUNT_ADD, 2), bigToBytes(0n, 4)));
+  overlapDev.handleOpcode(concat(Uint8Array.of(HW_V2_OPCODES.SET_RETURN), hexToBytes(REG_EVM_RETURN)));
+  const overlapStabReq = {
+    chainCode: 1 as const,
+    accountIndex: 0,
+    chainId: 8283n,
+    tokenContract: KRWC_TOKEN,
+    toAddress: REG_EVM_RETURN,
+    amount: 50_000n,
+    validAfter: BigInt(overlapNow - 5),
+    validBefore: BigInt(overlapNow + 300),
+    nonce: new Uint8Array(32).fill(0x61),
+    tokenName: "TestKRW3009",
+    tokenVersion: "1",
+  };
+  const overlapStabReply = decodeReturnV2Reply(overlapDev.handleOpcode(encodeReturnV2Request(overlapStabReq)));
+  assert.equal(
+    recoverSigner(keccak_256(returnV2Preimage(overlapStabReq, FIRMWARE_EVM0, true)), overlapStabReply.signature),
+    FIRMWARE_EVM0,
+  );
+  assert.notEqual(
+    recoverSigner(keccak_256(returnV2Preimage(overlapStabReq, FIRMWARE_EVM0, false)), overlapStabReply.signature),
+    FIRMWARE_EVM0,
+  );
+  const overlapSepReq = {
+    ...overlapStabReq,
+    chainCode: 2 as const,
+    chainId: 11155111n,
+    tokenContract: USDC_TOKEN,
+    nonce: new Uint8Array(32).fill(0x62),
+    tokenName: "TestUSDC",
+  };
+  const overlapSepReply = decodeReturnV2Reply(overlapDev.handleOpcode(encodeReturnV2Request(overlapSepReq)));
+  assert.equal(
+    recoverSigner(keccak_256(returnV2Preimage(overlapSepReq, FIRMWARE_EVM0, false)), overlapSepReply.signature),
+    FIRMWARE_EVM0,
+  );
+  assert.notEqual(
+    recoverSigner(keccak_256(returnV2Preimage(overlapSepReq, FIRMWARE_EVM0, true)), overlapSepReply.signature),
+    FIRMWARE_EVM0,
+  );
 
   // 0x87 rejects attacker destination AND rejects WonReturnVault on Sepolia
   assert.throws(

@@ -762,7 +762,50 @@ test('MerchantScreen sends touristTaxRefund on order.create and renders net paya
     expect(viewText(tree)).toContain('외국인 즉시 세금 환급 영수증 · 지정번호 123-45-67890-001');
     expect(viewText(tree)).toContain('즉시 Tax Refund 차감 · -2,000원');
     expect(viewText(tree)).toContain('최종 결제 금액 · 20,000원');
+
+    // P04-02: passportDigest MUST NOT use publicly stored originRef as its salt
+    const cartOriginRef =
+      (envelope as { cart?: { originRef?: string } }).cart?.originRef ?? '';
+    expect(cartOriginRef).not.toBe('');
+    const digestFromOriginRef = hashPassportDigest('PASS-RAW-9999', 'US', cartOriginRef);
+    expect((envelope.touristTaxRefund as TouristTaxDeclaration).passportDigest).not.toBe(digestFromOriginRef);
   } finally {
     await Renderer.act(async () => tree.unmount());
+  }
+});
+
+test('TaxRefundBanner generates CSPRNG fallback salt when sessionSalt prop is empty and MerchantScreen rotates salt per session', async () => {
+  let latestDecl: TouristTaxDeclaration | undefined;
+  function EmptySaltHarness() {
+    const [decl, setDecl] = useState<TouristTaxDeclaration | undefined>();
+    return (
+      <TaxRefundBanner
+        selection={makeSelection('2200000')}
+        profile={mockWonProfile}
+        orderState={mockOrderState}
+        locale="ko"
+        sessionSalt=""
+        declaration={decl}
+        onDeclarationChange={(next) => {
+          latestDecl = next;
+          setDecl(next);
+        }}
+      />
+    );
+  }
+  let bannerTree!: Renderer.ReactTestRenderer;
+  await Renderer.act(async () => {
+    bannerTree = Renderer.create(<EmptySaltHarness />);
+  });
+  try {
+    const toggleBtn = bannerTree.root.findByProps({ accessibilityLabel: '즉시 세금 환급 적용하기' });
+    await Renderer.act(async () => toggleBtn.props.onPress());
+    const passportField = bannerTree.root.findByProps({ accessibilityLabel: '여권 번호 확인' });
+    await Renderer.act(async () => passportField.props.onChangeText('M88776655'));
+    expect(latestDecl).toBeDefined();
+    expect(latestDecl?.passportDigest).toMatch(/^0x[0-9a-f]{64}$/);
+    expect(latestDecl?.passportDigest).not.toBe(hashPassportDigest('M88776655', 'US', ''));
+  } finally {
+    await Renderer.act(async () => bannerTree.unmount());
   }
 });

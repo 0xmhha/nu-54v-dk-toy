@@ -795,6 +795,10 @@ int ble_links_send_epoch(int i, uint64_t expected_epoch, const uint8_t *body, si
 	memcpy(&env[NU54_ENVELOPE_HEADER_LEN], body, len);
 	size_t total = NU54_ENVELOPE_HEADER_LEN + len;
 	size_t chunk = nu54_fragment_payload(bt_gatt_get_mtu(c));
+	if (chunk == 0u) {
+		rc = -EINVAL;
+		goto out;
+	}
 	if (chunk > FRAGMENT_MAX - NU54_FRAGMENT_HEADER_LEN) {
 		chunk = FRAGMENT_MAX - NU54_FRAGMENT_HEADER_LEN;
 	}
@@ -804,7 +808,9 @@ int ble_links_send_epoch(int i, uint64_t expected_epoch, const uint8_t *body, si
 		frag[0] = sequence;
 		frag[1] = index;
 		memcpy(&frag[2], &env[off], n);
-		while ((rc = bt_gatt_notify(c, &pay_svc.attrs[4], frag, n + 2)) == -ENOMEM) {
+		unsigned attempts = 0;
+		while ((rc = bt_gatt_notify(c, &pay_svc.attrs[4], frag, n + 2)) == -ENOMEM && attempts < 40u) {
+			++attempts;
 			k_sleep(K_MSEC(5)); /* wait for a TX buffer */
 		}
 		if (rc) {

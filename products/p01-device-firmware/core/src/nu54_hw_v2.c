@@ -25,6 +25,8 @@ _Static_assert(NU54_MODE_ATTEST_PREIMAGE_SIZE == 120u, "0x8d v2 attestation prei
 	"EIP712Domain(string name,string version,uint256 chainId,address verifyingContract)"
 #define TRANSFER_WITH_AUTH_TYPE \
 	"TransferWithAuthorization(address from,address to,uint256 value,uint256 validAfter,uint256 validBefore,bytes32 nonce)"
+#define RECEIVE_WITH_AUTH_TYPE \
+	"ReceiveWithAuthorization(address from,address to,uint256 value,uint256 validAfter,uint256 validBefore,bytes32 nonce)"
 
 static bool is_zero(const uint8_t *data, size_t len)
 {
@@ -238,6 +240,14 @@ int nu54_hw_v2_return_v2_decode(const uint8_t *raw, size_t len, nu54_hw_v2_retur
 	return 0;
 }
 
+bool nu54_hw_v2_return_v2_is_vault(const nu54_hw_v2_return_v2_req *req, const uint8_t authorized_return_vault[20],
+				   bool vault_set)
+{
+	return req && vault_set && authorized_return_vault && !is_zero(authorized_return_vault, 20) &&
+	       req->chain_code == NU54_SPEND_CHAIN_STABLENET &&
+	       memcmp(req->to_address, authorized_return_vault, 20) == 0;
+}
+
 int nu54_hw_v2_return_v2_policy_check(const nu54_hw_v2_return_v2_req *req, const nu54_spend_accounts *accounts,
 				      const uint8_t registered_evm_return[20], bool evm_return_set,
 				      const uint8_t authorized_return_vault[20], bool vault_set, bool pin_locked,
@@ -257,20 +267,17 @@ int nu54_hw_v2_return_v2_policy_check(const nu54_hw_v2_return_v2_req *req, const
 			return -1;
 	}
 
+	bool to_matches_vault = nu54_hw_v2_return_v2_is_vault(req, authorized_return_vault, vault_set);
 	bool to_matches_registered =
 		evm_return_set && registered_evm_return && !is_zero(registered_evm_return, 20) &&
 		memcmp(req->to_address, registered_evm_return, 20) == 0;
-	bool to_matches_vault =
-		vault_set && authorized_return_vault && !is_zero(authorized_return_vault, 20) &&
-		req->chain_code == NU54_SPEND_CHAIN_STABLENET &&
-		memcmp(req->to_address, authorized_return_vault, 20) == 0;
 
-	if (!to_matches_registered && !to_matches_vault) return -1;
+	if (!to_matches_vault && !to_matches_registered) return -1;
 	return 0;
 }
 
-int nu54_hw_v2_return_v2_preimage(const nu54_hw_v2_return_v2_req *req, const uint8_t from[20],
-				  uint8_t out[NU54_LOCAL_PREIMAGE_SIZE])
+int nu54_hw_v2_return_v2_preimage_for(const nu54_hw_v2_return_v2_req *req, const uint8_t from[20],
+				      bool is_receive_auth, uint8_t out[NU54_LOCAL_PREIMAGE_SIZE])
 {
 	if (!req || !from || !out || is_zero(from, 20) || is_zero(req->to_address, 20) ||
 	    is_zero(req->token_contract, 20) || is_zero(req->amount, 32) || is_zero(req->nonce, 32) ||
@@ -289,7 +296,8 @@ int nu54_hw_v2_return_v2_preimage(const nu54_hw_v2_return_v2_req *req, const uin
 	out[1] = 0x01;
 	nu54_keccak256(fields, 160, out + 2);
 
-	nu54_keccak256((const uint8_t *)TRANSFER_WITH_AUTH_TYPE, strlen(TRANSFER_WITH_AUTH_TYPE), fields);
+	const char *auth_type = is_receive_auth ? RECEIVE_WITH_AUTH_TYPE : TRANSFER_WITH_AUTH_TYPE;
+	nu54_keccak256((const uint8_t *)auth_type, strlen(auth_type), fields);
 	word_address(fields + 32, from);
 	word_address(fields + 64, req->to_address);
 	memcpy(fields + 96, req->amount, 32);
@@ -298,6 +306,12 @@ int nu54_hw_v2_return_v2_preimage(const nu54_hw_v2_return_v2_req *req, const uin
 	memcpy(fields + 192, req->nonce, 32);
 	nu54_keccak256(fields, 224, out + 34);
 	return 0;
+}
+
+int nu54_hw_v2_return_v2_preimage(const nu54_hw_v2_return_v2_req *req, const uint8_t from[20],
+				  uint8_t out[NU54_LOCAL_PREIMAGE_SIZE])
+{
+	return nu54_hw_v2_return_v2_preimage_for(req, from, false, out);
 }
 
 int nu54_hw_v2_return_v2_encode_reply(uint8_t status, const uint8_t sig65[65],

@@ -89,7 +89,19 @@ import {
   type TouristTaxDeclaration,
 } from '@nu54/protocol';
 import Http from '../specs/NativeCommerceHttp.ts';
+import Vault from '../specs/NativeKioskVault.ts';
 import Nearby from '../specs/NativeNearby.ts';
+import {
+  STAFF_IDLE_MS,
+  STAFF_PIN_MAX_LENGTH,
+  StaffPinAttemptTracker,
+  createPinStorage,
+  generateTaxSessionSalt,
+  hashStaffPin,
+  isValidStaffPinFormat,
+  isValidStaffPinHash,
+  verifyStaffPinHash,
+} from './staffAuth.ts';
 import { NearbyJournals } from './nearbyJournals.ts';
 import { NearbyRelay } from './nearbyRelay.ts';
 import { PickupKitchen } from './PickupKitchen.tsx';
@@ -263,6 +275,19 @@ export function MerchantScreen({ legacy }: { legacy?: () => void }) {
   const [printView, setPrintView] = useState<{ sale?: string }>();
   const closePrint = useCallback(() => setPrintView(undefined), []);
   const [staffView, setStaffView] = useState<StaffView>('public');
+  const staffViewRef = useRef<StaffView>('public');
+  staffViewRef.current = staffView;
+  const mountedRef = useRef(true);
+  const [staffPinEnrolled, setStaffPinEnrolled] = useState<boolean>();
+  const [staffPinInput, setStaffPinInput] = useState('');
+  const [newStaffPin, setNewStaffPin] = useState('');
+  const [confirmStaffPin, setConfirmStaffPin] = useState('');
+  const [staffPinLocked, setStaffPinLocked] = useState(false);
+  const [refundStepUpOpen, setRefundStepUpOpen] = useState(false);
+  const [refundStepUpPin, setRefundStepUpPin] = useState('');
+  const staffPinTrackerRef = useRef(new StaffPinAttemptTracker());
+  const staffPinLockTimerRef = useRef<ReturnType<typeof setTimeout>>(undefined);
+  const staffIdleTimerRef = useRef<ReturnType<typeof setTimeout>>(undefined);
   const [registration, setRegistration] = useState<{
     slot: Slot;
     digest: string;
@@ -327,6 +352,7 @@ export function MerchantScreen({ legacy }: { legacy?: () => void }) {
   const [cartReview, setCartReview] = useState<CommerceCartReview>();
   // Ephemeral non-resident tourist declaration (only salted digest, never raw passport); cleared on every session end.
   const [touristTax, setTouristTax] = useState<TouristTaxDeclaration>();
+  const [taxSessionSalt, setTaxSessionSalt] = useState('');
   const pendingOrderTaxRef = useRef<TouristTaxDeclaration | undefined>(undefined);
   const [submittedTaxSummary, setSubmittedTaxSummary] = useState<ScopedReceiptTaxSummary>();
   const saleTaxSummariesRef = useRef(new Map<string, ScopedReceiptTaxSummary>());
@@ -382,6 +408,7 @@ export function MerchantScreen({ legacy }: { legacy?: () => void }) {
     setCartReplacement(undefined);
     setCartReview(undefined);
     setTouristTax(undefined);
+    setTaxSessionSalt('');
     pendingOrderTaxRef.current = undefined;
     setSubmittedTaxSummary(undefined);
     setPos('');
@@ -394,14 +421,27 @@ export function MerchantScreen({ legacy }: { legacy?: () => void }) {
     show(undefined);
   }, [retirePublicOrder, show]);
 
+  const clearStaffPinInputs = useCallback(() => {
+    setStaffPinInput('');
+    setNewStaffPin('');
+    setConfirmStaffPin('');
+    setRefundStepUpOpen(false);
+    setRefundStepUpPin('');
+  }, []);
+
   const closeStaff = useCallback(
     (next: StaffView = 'public') => {
       staffEpoch.current++;
       staffChecking.current = false;
+      if (staffIdleTimerRef.current) {
+        clearTimeout(staffIdleTimerRef.current);
+        staffIdleTimerRef.current = undefined;
+      }
       latest.current = undefined;
       setBusy(false);
       setStaff(undefined);
       setStaffView(next);
+      clearStaffPinInputs();
       setPickupOpen(false);
       setSettingsOpen(false);
       closePrint();
@@ -417,10 +457,150 @@ export function MerchantScreen({ legacy }: { legacy?: () => void }) {
       setMenuBranchLabel(undefined);
       clearPublic();
     },
-    [clearPublic, closePrint],
+    [clearPublic, clearStaffPinInputs, closePrint],
   );
 
-  async function checkStaff() {
+  const closeStaffRef = useRef(closeStaff);
+  closeStaffRef.current = closeStaff;
+
+  const touchStaff = useCallback(() => {
+    if (staffViewRef.current !== 'work') return;
+    if (staffIdleTimerRef.current) clearTimeout(staffIdleTimerRef.current);
+    staffIdleTimerRef.current = setTimeout(() => {
+      staffIdleTimerRef.current = undefined;
+      if (mountedRef.current) closeStaffRef.current('public');
+    }, STAFF_IDLE_MS);
+  }, []);
+
+  const scheduleLockoutExpiry = useCallback((remainingMs: number) => {
+    setStaffPinLocked(true);
+    if (staffPinLockTimerRef.current) clearTimeout(staffPinLockTimerRef.current);
+    staffPinLockTimerRef.current = setTimeout(() => {
+      staffPinLockTimerRef.current = undefined;
+      if (!mountedRef.current) return;
+      setStaffPinLocked(staffPinTrackerRef.current.isLocked());
+    }, remainingMs);
+  }, []);
+
+  useEffect(() => {
+    if (staffView !== 'work') {
+      if (staffIdleTimerRef.current) {
+        clearTimeout(staffIdleTimerRef.current);
+        staffIdleTimerRef.current = undefined;
+      }
+      return;
+    }
+    touchStaff();
+    return () => {
+      if (staffIdleTimerRef.current) {
+        clearTimeout(staffIdleTimerRef.current);
+        staffIdleTimerRef.current = undefined;
+      }
+    };
+  }, [staffView, touchStaff]);
+
+  useEffect(() => {
+    if (staffView !== 'login') return;
+    let activeCheck = true;
+    setStaffPinLocked(staffPinTrackerRef.current.isLocked());
+    if (staffPinTrackerRef.current.isLocked()) {
+      scheduleLockoutExpiry(staffPinTrackerRef.current.remainingLockoutMs());
+    }
+    if (!Vault && !Http) {
+      setStaffPinEnrolled(false);
+      return;
+    }
+    try {
+      const storage = createPinStorage(Vault, Http);
+      storage
+        .getPinHash()
+        .then(
+          hash => {
+            if (activeCheck && mountedRef.current) {
+              setStaffPinEnrolled(Boolean(hash && isValidStaffPinHash(hash)));
+            }
+          },
+          () => {
+            if (activeCheck && mountedRef.current) setStaffPinEnrolled(false);
+          },
+        );
+    } catch {
+      if (activeCheck && mountedRef.current) setStaffPinEnrolled(false);
+    }
+    return () => {
+      activeCheck = false;
+    };
+  }, [staffView, setup, scheduleLockoutExpiry]);
+
+  async function enrollAndCheckStaff() {
+    if (staffChecking.current || busy) return;
+    if (!isValidStaffPinFormat(newStaffPin)) {
+      setMessage('직원 PIN은 숫자 6자리 이상이어야 합니다.');
+      return;
+    }
+    if (newStaffPin !== confirmStaffPin) {
+      setMessage('새 직원 PIN과 확인 PIN이 일치하지 않습니다.');
+      return;
+    }
+    try {
+      const storage = createPinStorage(Vault, Http);
+      const hash = await hashStaffPin(newStaffPin, storage.randomBytes);
+      await storage.putPinHash(hash);
+      staffPinTrackerRef.current.recordSuccess();
+      setStaffPinLocked(false);
+      setStaffPinEnrolled(true);
+      setNewStaffPin('');
+      setConfirmStaffPin('');
+      setMessage('');
+      await checkStaff(true);
+    } catch {
+      if (mountedRef.current) setMessage('직원 PIN을 안전하게 저장할 수 없습니다.');
+    }
+  }
+
+  async function verifyAndCheckStaff() {
+    if (staffChecking.current || busy) return;
+    if (staffPinTrackerRef.current.isLocked()) {
+      scheduleLockoutExpiry(staffPinTrackerRef.current.remainingLockoutMs());
+      setMessage('직원 PIN 입력 오류가 5회 누적되어 30초 동안 잠겼습니다. 잠시 후 다시 시도하세요.');
+      return;
+    }
+    if (!staffPinInput) {
+      setMessage('직원 PIN을 입력하세요.');
+      return;
+    }
+    let verified = false;
+    if (isValidStaffPinFormat(staffPinInput)) {
+      try {
+        const storage = createPinStorage(Vault, Http);
+        const stored = await storage.getPinHash();
+        verified = Boolean(stored && verifyStaffPinHash(staffPinInput, stored));
+      } catch {
+        verified = false;
+      }
+    }
+    setStaffPinInput('');
+    if (!verified) {
+      const status = staffPinTrackerRef.current.recordFailure();
+      if (status.locked) {
+        scheduleLockoutExpiry(status.remainingMs);
+        setMessage('직원 PIN 입력 오류가 5회 누적되어 30초 동안 잠겼습니다. 잠시 후 다시 시도하세요.');
+      } else {
+        setMessage('직원 PIN이 올바르지 않습니다.');
+      }
+      return;
+    }
+    staffPinTrackerRef.current.recordSuccess();
+    setStaffPinLocked(false);
+    setMessage('');
+    await checkStaff(true);
+  }
+
+  async function checkStaff(pinVerified = false) {
+    if (!pinVerified) {
+      closeStaff('login');
+      return;
+    }
     if (!client || !Http || !registration || staffChecking.current) return;
     const generation = ++staffEpoch.current;
     staffChecking.current = true;
@@ -657,12 +837,26 @@ export function MerchantScreen({ legacy }: { legacy?: () => void }) {
       setSetup('blocked');
     });
   }, []);
-  useEffect(
-    () => () => {
-      staffEpoch.current++;
-    },
-    [],
-  );
+  useEffect(() => () => {
+    staffEpoch.current++;
+  }, []);
+  useEffect(() => {
+    const mounted = mountedRef;
+    const lockRef = staffPinLockTimerRef;
+    const idleRef = staffIdleTimerRef;
+    mounted.current = true;
+    return () => {
+      mounted.current = false;
+      if (lockRef.current) {
+        clearTimeout(lockRef.current);
+        lockRef.current = undefined;
+      }
+      if (idleRef.current) {
+        clearTimeout(idleRef.current);
+        idleRef.current = undefined;
+      }
+    };
+  }, []);
   useEffect(() => {
     const sub = AppState.addEventListener('change', state => {
       if (state !== 'active') closeStaff();
@@ -818,6 +1012,7 @@ export function MerchantScreen({ legacy }: { legacy?: () => void }) {
 
   function work(run: () => Promise<void>, failure: string) {
     if (latest.current) return;
+    if (staffViewRef.current === 'work') touchStaff();
     const flight = Symbol();
     latest.current = flight;
     setMessage('');
@@ -947,12 +1142,16 @@ export function MerchantScreen({ legacy }: { legacy?: () => void }) {
       return;
     }
     readDevice(client);
-    const handle = await id();
+    const [handle, nextTaxSalt] = await Promise.all([
+      id(),
+      generateTaxSessionSalt({ vault: Vault, http: Http }),
+    ]);
     if (
       generation !== staffEpoch.current ||
       AppState.currentState === 'background'
     )
       return;
+    setTaxSessionSalt(nextTaxSalt);
     setEntrance(undefined);
     inbox.openPublic(handle);
     setMode(current);
@@ -1309,6 +1508,10 @@ export function MerchantScreen({ legacy }: { legacy?: () => void }) {
       rememberSaleTaxSummary(latestSale.id, serverSummary);
     }
     if (!locator) relayRef.current?.clearPublic();
+    if (finished) {
+      setTouristTax(undefined);
+      setTaxSessionSalt('');
+    }
     setOnlinePairs([]);
     show({
       session,
@@ -1933,6 +2136,40 @@ export function MerchantScreen({ legacy }: { legacy?: () => void }) {
     await Linking.openURL(access.console);
   }
 
+  async function openRefundConsoleWithStepUp() {
+    touchStaff();
+    if (staffPinTrackerRef.current.isLocked()) {
+      scheduleLockoutExpiry(staffPinTrackerRef.current.remainingLockoutMs());
+      setMessage('직원 PIN 입력 오류가 5회 누적되어 30초 동안 잠겼습니다. 잠시 후 다시 시도하세요.');
+      return;
+    }
+    let verified = false;
+    if (isValidStaffPinFormat(refundStepUpPin)) {
+      try {
+        const storage = createPinStorage(Vault, Http);
+        const stored = await storage.getPinHash();
+        verified = Boolean(stored && verifyStaffPinHash(refundStepUpPin, stored));
+      } catch {
+        verified = false;
+      }
+    }
+    setRefundStepUpPin('');
+    if (!verified) {
+      const status = staffPinTrackerRef.current.recordFailure();
+      if (status.locked) {
+        scheduleLockoutExpiry(status.remainingMs);
+        setMessage('직원 PIN 입력 오류가 5회 누적되어 30초 동안 잠겼습니다. 잠시 후 다시 시도하세요.');
+      } else {
+        setMessage('직원 PIN이 올바르지 않습니다.');
+      }
+      return;
+    }
+    staffPinTrackerRef.current.recordSuccess();
+    setStaffPinLocked(false);
+    setRefundStepUpOpen(false);
+    await openRefundConsole();
+  }
+
   function showBasket(open: boolean) {
     keepPublicActive();
     publicScroll.current?.scrollTo({ y: 0, animated: false });
@@ -2128,7 +2365,7 @@ export function MerchantScreen({ legacy }: { legacy?: () => void }) {
             profile={policy}
             orderState={orderState.state}
             locale={menuLocale}
-            sessionSalt={screen?.session ?? ''}
+            sessionSalt={taxSessionSalt}
             declaration={touristTax}
             onDeclarationChange={setTouristTax}
             disabled={busy}
@@ -2188,13 +2425,20 @@ export function MerchantScreen({ legacy }: { legacy?: () => void }) {
         target={target.trim()}
         locale={setup === 'terminal' ? device.language : 'ko'}
         requestId={id}
+        onActivity={staffView === 'work' ? touchStaff : undefined}
         close={closeSettings}
       />
     );
 
   return (
     <SafeAreaView style={s.root}>
-      <View style={s.body}>
+      <View
+        style={s.body}
+        onStartShouldSetResponderCapture={() => {
+          if (staffViewRef.current === 'work') touchStaff();
+          return false;
+        }}
+      >
       <ScrollView
         ref={publicScroll}
         style={s.viewport}
@@ -2357,10 +2601,68 @@ export function MerchantScreen({ legacy }: { legacy?: () => void }) {
           <>
             {staffView === 'login' && (
               <>
-                <Label>
-                  등록된 인증서로 소속 지점과 운영 권한을 확인합니다.
-                </Label>
-                <Button label="직원 권한 확인" run={checkStaff} />
+                {staffPinEnrolled === undefined ? (
+                  <Label>직원 보안 설정을 확인하고 있습니다.</Label>
+                ) : staffPinEnrolled ? (
+                  <>
+                    <Label>
+                      등록된 인증서와 직원 PIN으로 소속 지점과 운영 권한을 확인합니다.
+                    </Label>
+                    <TextInput
+                      accessibilityLabel="직원 PIN"
+                      placeholder="직원 PIN (숫자 6자리 이상)"
+                      secureTextEntry
+                      keyboardType="number-pad"
+                      maxLength={STAFF_PIN_MAX_LENGTH}
+                      style={s.input}
+                      editable={!busy && !staffPinLocked}
+                      value={staffPinInput}
+                      onChangeText={setStaffPinInput}
+                    />
+                    <Button
+                      label="직원 권한 확인"
+                      disabled={busy || staffPinLocked}
+                      run={() => {
+                        verifyAndCheckStaff().catch(() => undefined);
+                      }}
+                    />
+                  </>
+                ) : (
+                  <>
+                    <Label>
+                      처음 직원 화면을 열기 전에 이 단말에서 사용할 직원 PIN(숫자 6자리 이상)을 등록하세요.
+                    </Label>
+                    <TextInput
+                      accessibilityLabel="새 직원 PIN"
+                      placeholder="새 직원 PIN (숫자 6자리 이상)"
+                      secureTextEntry
+                      keyboardType="number-pad"
+                      maxLength={STAFF_PIN_MAX_LENGTH}
+                      style={s.input}
+                      editable={!busy}
+                      value={newStaffPin}
+                      onChangeText={setNewStaffPin}
+                    />
+                    <TextInput
+                      accessibilityLabel="직원 PIN 확인"
+                      placeholder="직원 PIN 확인"
+                      secureTextEntry
+                      keyboardType="number-pad"
+                      maxLength={STAFF_PIN_MAX_LENGTH}
+                      style={s.input}
+                      editable={!busy}
+                      value={confirmStaffPin}
+                      onChangeText={setConfirmStaffPin}
+                    />
+                    <Button
+                      label="직원 PIN 등록"
+                      disabled={busy}
+                      run={() => {
+                        enrollAndCheckStaff().catch(() => undefined);
+                      }}
+                    />
+                  </>
+                )}
               </>
             )}
             {staffView === 'checking' && (
@@ -2391,16 +2693,57 @@ export function MerchantScreen({ legacy }: { legacy?: () => void }) {
                 환불 업무는 P05 운영 콘솔에서 등록된 재무 인증서로 확인합니다.
               </Label>
               {staff.console ? (
-                <Button
-                  label="P05 환불 운영 화면"
-                  disabled={busy}
-                  run={() =>
-                    work(
-                      openRefundConsole,
-                      '지점의 재무 권한이나 운영 콘솔을 확인할 수 없습니다.',
-                    )
-                  }
-                />
+                refundStepUpOpen ? (
+                  <>
+                    <Label>
+                      환불 운영 화면을 열려면 현재 직원 PIN을 다시 입력하세요.
+                    </Label>
+                    <TextInput
+                      accessibilityLabel="환불 확인 PIN"
+                      placeholder="직원 PIN 입력"
+                      secureTextEntry
+                      keyboardType="number-pad"
+                      maxLength={STAFF_PIN_MAX_LENGTH}
+                      style={s.input}
+                      editable={!busy && !staffPinLocked}
+                      value={refundStepUpPin}
+                      onChangeText={value => {
+                        touchStaff();
+                        setRefundStepUpPin(value);
+                      }}
+                    />
+                    <Button
+                      label="PIN 확인 후 환불 화면 열기"
+                      disabled={busy || staffPinLocked}
+                      run={() =>
+                        work(
+                          openRefundConsoleWithStepUp,
+                          '지점의 재무 권한이나 운영 콘솔을 확인할 수 없습니다.',
+                        )
+                      }
+                    />
+                    <Button
+                      label="환불 열기 취소"
+                      disabled={busy}
+                      run={() => {
+                        touchStaff();
+                        setRefundStepUpOpen(false);
+                        setRefundStepUpPin('');
+                      }}
+                    />
+                  </>
+                ) : (
+                  <Button
+                    label="P05 환불 운영 화면"
+                    disabled={busy}
+                    run={() => {
+                      touchStaff();
+                      setMessage('');
+                      setRefundStepUpPin('');
+                      setRefundStepUpOpen(true);
+                    }}
+                  />
+                )
               ) : (
                 <Label>P05 운영 콘솔 주소를 확인할 수 없습니다.</Label>
               )}
@@ -2424,6 +2767,7 @@ export function MerchantScreen({ legacy }: { legacy?: () => void }) {
                 value={target}
                 editable={!busy && !pendingMode && !modeReview}
                 onChangeText={value => {
+                  touchStaff();
                   setTarget(value);
                   setMode(undefined);
                   setModeReview(undefined);
@@ -2454,12 +2798,18 @@ export function MerchantScreen({ legacy }: { legacy?: () => void }) {
                   <>
                     <Button
                       label="메뉴 주문 모드로 전환"
-                      run={() => setModeReview('menu')}
+                      run={() => {
+                        touchStaff();
+                        setModeReview('menu');
+                      }}
                       disabled={busy || mode.mode === 'menu'}
                     />
                     <Button
                       label="결제 전용 모드로 전환"
-                      run={() => setModeReview('pos')}
+                      run={() => {
+                        touchStaff();
+                        setModeReview('pos');
+                      }}
                       disabled={
                         busy ||
                         mode.mode === 'pos' ||
@@ -2499,7 +2849,10 @@ export function MerchantScreen({ legacy }: { legacy?: () => void }) {
                   <Button
                     label="기존 모드로 돌아가기"
                     disabled={busy}
-                    run={() => setModeReview(undefined)}
+                    run={() => {
+                      touchStaff();
+                      setModeReview(undefined);
+                    }}
                   />
                 </>
               )}
@@ -2562,26 +2915,33 @@ export function MerchantScreen({ legacy }: { legacy?: () => void }) {
               branch={staff.branchRef}
               sale={printView.sale}
               taxSummary={printTaxSummary}
-              transport={(operation, reference, body) =>
-                Http!.exchangePrint(
+              transport={(operation, reference, body) => {
+                touchStaff();
+                return Http!.exchangePrint(
                   operation,
                   registration.digest,
                   reference,
                   body,
-                )
-              }
+                );
+              }}
               formatAmount={
                 policy
                   ? units => commerceAmount(units, policy.asset, policy, menuLocale)
                   : undefined
               }
               locale={menuLocale}
-              close={closePrint}
+              close={() => {
+                touchStaff();
+                closePrint();
+              }}
             />
           ) : (
             <Button
               label="직원 영수증과 출력"
-              run={() => setPrintView({})}
+              run={() => {
+                touchStaff();
+                setPrintView({});
+              }}
               disabled={busy}
             />
           ))}
@@ -2594,30 +2954,40 @@ export function MerchantScreen({ legacy }: { legacy?: () => void }) {
             <PickupKitchen
               key={pickupJournal}
               journal={pickupJournal}
-              transport={body =>
-                Http!.exchangeScoped(
+              transport={body => {
+                touchStaff();
+                return Http!.exchangeScoped(
                   registration.slot,
                   registration.digest,
                   body,
-                )
-              }
+                );
+              }}
               branch={staff.branchRef}
               actor={staff.actorRef}
               allowCafe={registration.slot === 'operator'}
               paymentProfile={policy}
               openReceipt={
                 staff.permissions.includes('print_receipts')
-                  ? sale => setPrintView({ sale })
+                  ? sale => {
+                      touchStaff();
+                      setPrintView({ sale });
+                    }
                   : undefined
               }
-              close={() => setPickupOpen(false)}
+              close={() => {
+                touchStaff();
+                setPickupOpen(false);
+              }}
               lock={() => closeStaff()}
             />
           ) : (
             <Button
               label="지점 픽업 대기열"
               disabled={busy}
-              run={() => setPickupOpen(true)}
+              run={() => {
+                touchStaff();
+                setPickupOpen(true);
+              }}
             />
           ))}
         {setup === 'terminal' &&
@@ -2691,7 +3061,14 @@ export function MerchantScreen({ legacy }: { legacy?: () => void }) {
             />
           )}
         {settingsAllowed && !kitchenOpen && !printView && (
-          <Button label="설정" disabled={busy} run={() => setSettingsOpen(true)} />
+          <Button
+            label="설정"
+            disabled={busy}
+            run={() => {
+              if (staffViewRef.current === 'work') touchStaff();
+              setSettingsOpen(true);
+            }}
+          />
         )}
         {setup==='terminal' && staffView==='public' && offlineMenu && (
           <OfflineMenu cached={offlineMenu} policy={policy} busy={busy}

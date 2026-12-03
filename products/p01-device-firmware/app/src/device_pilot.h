@@ -8,6 +8,8 @@
 #define NU54_PILOT_PROMPT_MASK UINT32_C(0x80000000)
 
 void device_pilot_init(void);
+/* True once device_pilot_init() finished NVS/install/TLS initialization (even before an owner enrolls). */
+bool device_pilot_initialized(void);
 void device_pilot_enrollment_window(void);
 int device_pilot_install_pins(uint8_t output[64]);
 bool device_pilot_recovery_window(void);

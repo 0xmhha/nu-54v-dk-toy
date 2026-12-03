@@ -1200,3 +1200,35 @@ func TestPostgresChargeExchangeContestResolution(t *testing.T) {
 		t.Fatalf("unexpected depRej state in PostgreSQL: %+v", rejResp.Deposits[0])
 	}
 }
+
+func TestValidateWatermarkTransition(t *testing.T) {
+	const (
+		hashA = "0xaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+		hashB = "0xbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+	)
+	if err := ValidateWatermarkTransition(nil, 100, hashA); err != nil {
+		t.Fatalf("nil prev should pass: %v", err)
+	}
+	prev := &ChainWatermark{
+		ChainID:         ChainIDStableNet,
+		RPCTag:          "stablenet-8283",
+		FinalizedHeight: 100,
+		FinalizedHash:   hashA,
+	}
+	if err := ValidateWatermarkTransition(prev, 100, strings.ToUpper(hashA)); err != nil {
+		t.Fatalf("same height & hash (case-insensitive) should pass: %v", err)
+	}
+	if err := ValidateWatermarkTransition(prev, 101, hashB); err != nil {
+		t.Fatalf("advancing height should pass: %v", err)
+	}
+	if err := ValidateWatermarkTransition(prev, 99, hashA); err == nil {
+		t.Fatal("expected ErrFinalityRegression on lower height")
+	} else if !strings.Contains(err.Error(), ErrFinalityRegression.Error()) {
+		t.Fatalf("unexpected regression error: %v", err)
+	}
+	if err := ValidateWatermarkTransition(prev, 100, hashB); err == nil {
+		t.Fatal("expected ErrFinalityConflict on same-height hash mismatch")
+	} else if !strings.Contains(err.Error(), ErrFinalityConflict.Error()) {
+		t.Fatalf("unexpected conflict error: %v", err)
+	}
+}

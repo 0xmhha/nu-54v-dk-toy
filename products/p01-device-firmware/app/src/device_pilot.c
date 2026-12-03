@@ -441,7 +441,10 @@ static int pull(void *context, unsigned char *data, size_t length)
 static int push(void *context, const unsigned char *data, size_t length)
 {
 	(void)context;
-	size_t capacity = bt_gatt_get_mtu(connection) - 3u;
+	if (!connection || !data) return MBEDTLS_ERR_SSL_INTERNAL_ERROR;
+	uint16_t mtu = bt_gatt_get_mtu(connection);
+	if (mtu <= 3u) return MBEDTLS_ERR_SSL_INTERNAL_ERROR;
+	size_t capacity = (size_t)(mtu - 3u);
 	if (length > capacity) length = capacity;
 	int result = bt_gatt_notify(connection, &pilot_service.attrs[4], data, length);
 	return result == 0 ? (int)length : (result == -ENOMEM ? MBEDTLS_ERR_SSL_WANT_WRITE : MBEDTLS_ERR_SSL_INTERNAL_ERROR);
@@ -450,9 +453,34 @@ static int push(void *context, const unsigned char *data, size_t length)
 static int send_frame(void *context, const uint8_t *frame, size_t length)
 {
 	(void)context;
+	if (!frame || !length || length > NU54_V2_FRAME_MAX) return -1;
 	uint8_t packet[NU54_V2_FRAME_MAX + 2] = {(uint8_t)(length >> 8), (uint8_t)length};
 	memcpy(packet + 2, frame, length);
-	return mbedtls_ssl_write(&tls, packet, length + 2) == (int)(length + 2) ? 0 : -1;
+	const size_t total = length + 2u;
+	size_t sent = 0;
+	int stall_retries = 0;
+	const int max_want_write_retries = 40;
+	while (sent < total) {
+		int rc = mbedtls_ssl_write(&tls, packet + sent, total - sent);
+		if (rc > 0) {
+			if ((size_t)rc > total - sent) return -1;
+			sent += (size_t)rc;
+			stall_retries = 0;
+			continue;
+		}
+#if defined(MBEDTLS_ERR_SSL_WANT_WRITE) && defined(MBEDTLS_ERR_SSL_WANT_READ)
+		if (rc == MBEDTLS_ERR_SSL_WANT_WRITE || rc == MBEDTLS_ERR_SSL_WANT_READ) {
+			if (++stall_retries > max_want_write_retries) return -1;
+			k_msleep(5);
+			continue;
+		}
+#else
+		(void)stall_retries;
+		(void)max_want_write_retries;
+#endif
+		return -1;
+	}
+	return 0;
 }
 
 #if defined(CONFIG_NU54_SPENDING_PROFILE)
@@ -1492,11 +1520,12 @@ static int spending_button(uint32_t prompt, bool approved)
 		memcpy(v2_req.version, action.token_ver, action.token_ver_len);
 		const bool evm_return_set = device_spending_return_address(reg_return);
 		const bool vault_set = hw_v2_commissioned_vault(vault_addr);
+		const bool to_vault = nu54_hw_v2_return_v2_is_vault(&v2_req, vault_addr, vault_set);
 		if (hw_v2_load_accounts(&accounts) ||
 		    nu54_hw_v2_return_v2_policy_check(&v2_req, &accounts, reg_return, evm_return_set, vault_addr,
 						      vault_set, locked, trusted_now(), device_install_earliest()) ||
 		    device_spending_hd_derive_account(action.chain, action.index, pubkey, from) ||
-		    nu54_hw_v2_return_v2_preimage(&v2_req, from, preimage))
+		    nu54_hw_v2_return_v2_preimage_for(&v2_req, from, to_vault, preimage))
 			return -1;
 		nu54_keccak256(preimage, sizeof(preimage), digest);
 		if (device_spending_hd_sign_account(action.chain, action.index, digest, pubkey, from, raw) ||
@@ -3257,6 +3286,14 @@ int device_pilot_device_id(uint8_t out[32])
 	 * may ask while it holds its own. */
 	const nu54_vault *vault = device_vault_owner();
 	return vault->enabled ? hash(vault->record.identity, sizeof(vault->record.identity), out) : -1;
+}
+
+bool device_pilot_initialized(void)
+{
+	k_mutex_lock(&pilot_lock, K_FOREVER);
+	bool ok = initialized;
+	k_mutex_unlock(&pilot_lock);
+	return ok;
 }
 
 bool device_pilot_owner_absent(void)
