@@ -52,12 +52,20 @@ func TestOpsdRentalAuthorityReadAudience(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer db.Close(context.Background())
+	t.Cleanup(func() { _ = db.Close(context.Background()) })
 	execSQL := func(statement string, args ...any) {
 		t.Helper()
 		if _, err := db.Exec(ctx, statement, args...); err != nil {
 			t.Fatal(err)
 		}
+	}
+	id := func() string {
+		t.Helper()
+		var value string
+		if err := db.QueryRow(ctx, "SELECT gen_random_uuid()::text").Scan(&value); err != nil {
+			t.Fatal(err)
+		}
+		return value
 	}
 
 	operator, err := crypto.GenerateKey()
@@ -85,21 +93,25 @@ func TestOpsdRentalAuthorityReadAudience(t *testing.T) {
 	pemFile := func(file, kind string, body []byte) string {
 		return write(file, pem.EncodeToMemory(&pem.Block{Type: kind, Bytes: body}))
 	}
+	suffix := strings.ReplaceAll(id(), "-", "")[:12]
+	unique32 := func(tag string) []byte {
+		sum := sha256.Sum256([]byte(suffix + ":" + tag))
+		return sum[:]
+	}
+	uniqueAddr := func(tag string) string {
+		sum := sha256.Sum256([]byte(suffix + ":" + tag))
+		return strings.ToLower(common.BytesToAddress(sum[:20]).Hex())
+	}
+	branch, board, tenant, actor, stream, streamEpoch := id(), id(), id(), id(), id(), id()
+	account := uniqueAddr("account")
 	const (
-		branch       = "adff5449-60f5-4d36-9dd2-267682faffd3"
-		board        = "bdfc5449-60f5-4d36-9dd2-267682faffd3"
-		tenant       = "ff435449-60f5-4d36-9dd2-267682faffd3"
-		actor        = "aff65449-60f5-4d36-9dd2-267682faffd3"
-		stream       = "f425ed7e-2365-4fbe-a6fe-c7dbacaef051"
-		streamEpoch  = "8455ed7e-2365-4fbe-a6fe-c7dbacaef051"
-		account      = "0x7171717171717171717171717171717171717171"
-		settlement   = "0x7272727272727272727272727272727272727272"
-		payout       = "0x7373737373737373737373737373737373737373"
-		signer       = "0x7474747474747474747474747474747474747474"
-		reader       = "rental_074_fixture_reader"
-		writer       = "rental_074_fixture_writer"
-		commerceRole = "rental_074_fixture_commerce"
+		settlement = "0x7272727272727272727272727272727272727272"
+		payout     = "0x7373737373737373737373737373737373737373"
+		signer     = "0x7474747474747474747474747474747474747474"
 	)
+	reader := "rental_074_fixture_reader_" + suffix
+	writer := "rental_074_fixture_writer_" + suffix
+	commerceRole := "rental_074_fixture_commerce_" + suffix
 	manifest, err := json.Marshal(map[string]any{"chainId": 8283, "contracts": map[string]any{
 		"PaymentSettlement": map[string]any{"address": settlement, "block": 1},
 		"MerchantRegistry":  map[string]any{"address": payout}, "TestUSDC": map[string]any{"address": signer},
@@ -109,13 +121,18 @@ func TestOpsdRentalAuthorityReadAudience(t *testing.T) {
 	}
 	manifestDigest := sha256.Sum256(manifest)
 	fill := func(b byte) []byte { return bytes.Repeat([]byte{b}, 32) }
-	challenge, registration, measurement, boardID, collector := fill(0x74), fill(0x41), fill(0x42), fill(0x43), fill(0x44)
+	challenge, registration, measurement, boardID, collector := unique32("challenge"), fill(0x41), fill(0x42), unique32("board"), fill(0x44)
 	first, peer := make([]byte, 32), []byte{1, 2, 3, 4, 5, 6, 7}
 	now := time.Now().Truncate(time.Second)
 	registeredAt, expires := now.Add(-time.Minute), now.Add(time.Minute)
 	for login, role := range map[string]string{reader: "nu54_p05_rental_authority_read", writer: "nu54_p05_rental_evidence", commerceRole: "nu54_p05_commerce"} {
-		execSQL("CREATE ROLE " + login + " LOGIN IN ROLE " + role)
-		defer db.Exec(context.Background(), "DROP ROLE "+login)
+		quoted := pgx.Identifier{login}.Sanitize()
+		execSQL("CREATE ROLE " + quoted + " LOGIN IN ROLE " + pgx.Identifier{role}.Sanitize())
+		t.Cleanup(func() {
+			if _, err := db.Exec(context.Background(), "DROP ROLE IF EXISTS "+quoted); err != nil {
+				t.Logf("cleanup drop role %s: %v", login, err)
+			}
+		})
 	}
 
 	fixtureCert := func(serial int64, usage x509.ExtKeyUsage, issuer *x509.Certificate, issuerKey *ecdsa.PrivateKey) (tls.Certificate, *x509.Certificate) {
@@ -175,7 +192,7 @@ func TestOpsdRentalAuthorityReadAudience(t *testing.T) {
 		FreezeSigner: common.HexToAddress(signer), CollectorCert: [32]byte(collector), CollectorPeer: [7]byte(peer), ExpiresAt: uint64(expires.Unix())}
 	confirmation := sha256.Sum256(append(registered.Body(), installation...))
 	execSQL("INSERT INTO ledger.branch VALUES($1,$2,'Asia/Seoul','04:00')", branch, tenant)
-	execSQL("INSERT INTO ledger.login_subject VALUES('rental_074_fixture',$1)", actor)
+	execSQL("INSERT INTO ledger.login_subject VALUES($1,$2)", "rental_074_fixture_"+suffix, actor)
 	execSQL("INSERT INTO ledger.finance_grant VALUES($1,$2,'rental_manage',now()+interval '3 minutes')", branch, actor)
 	execSQL(`INSERT INTO ledger.rental_enrollment(branch_id,device_ref,generation,account_ref,withdraw_ref,revision,enrollment_digest,attested_until,attested_at)
 		VALUES($1,$2,1,$3,$4,'qualified',$5,now()+interval '2 minutes',$6)`, branch, board, account, payout, registration, registeredAt)
@@ -344,12 +361,13 @@ func TestOpsdRentalAuthorityReadAudience(t *testing.T) {
 		mutate(&changed)
 		check(good, changed, 404)
 	}
-	execSQL("REVOKE nu54_p05_rental_evidence FROM " + writer)
+	quotedWriter := pgx.Identifier{writer}.Sanitize()
+	execSQL("REVOKE nu54_p05_rental_evidence FROM " + quotedWriter)
 	check(good, scope, 404)
-	execSQL("GRANT nu54_p05_rental_evidence TO " + writer)
-	execSQL("GRANT nu54_p05_rental_authority_read TO " + writer)
+	execSQL("GRANT nu54_p05_rental_evidence TO " + quotedWriter)
+	execSQL("GRANT nu54_p05_rental_authority_read TO " + quotedWriter)
 	check(good, scope, 404)
-	execSQL("REVOKE nu54_p05_rental_authority_read FROM " + writer)
+	execSQL("REVOKE nu54_p05_rental_authority_read FROM " + quotedWriter)
 	execSQL("UPDATE ledger.firmware_member SET withdrawn=true WHERE branch_id=$1", branch)
 	check(good, scope, 404)
 	execSQL("UPDATE ledger.firmware_member SET withdrawn=false WHERE branch_id=$1", branch)

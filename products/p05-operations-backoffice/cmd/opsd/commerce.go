@@ -19,12 +19,15 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"time"
 
 	"github.com/ethereum/go-ethereum/common"
 
+	"github.com/0xmhha/nu-54v-dk-toy/packages/protocol/go/deploymentconfig"
 	"github.com/0xmhha/nu-54v-dk-toy/packages/protocol/go/service"
+	"github.com/0xmhha/nu-54v-dk-toy/products/p05-operations-backoffice/internal/authority"
 	"github.com/0xmhha/nu-54v-dk-toy/products/p05-operations-backoffice/internal/commerce"
 	"github.com/0xmhha/nu-54v-dk-toy/products/p05-operations-backoffice/internal/settlement"
 )
@@ -196,6 +199,128 @@ func loadNetworkList() (*commerce.NetworkList, error) {
 		log.Printf("network list withheld until a valid one is published: %v", err)
 	}
 	return list, nil
+}
+
+// deploymentConfigSource reads the operator-signed deployment config file on every request.
+// Publish updates with an atomic rename so opsd picks them up without restarting.
+type deploymentConfigSource struct {
+	Path     string
+	Operator common.Address
+	Now      func() time.Time
+}
+
+// Read opens and verifies the current deployment config publication on disk.
+func (s deploymentConfigSource) Read(now time.Time) (deploymentconfig.Envelope, error) {
+	if s.Path == "" || s.Operator == (common.Address{}) {
+		return deploymentconfig.Envelope{}, deploymentconfig.ErrShape
+	}
+	file, err := os.Open(s.Path)
+	if err != nil {
+		return deploymentconfig.Envelope{}, err
+	}
+	defer file.Close()
+	raw, err := io.ReadAll(io.LimitReader(file, deploymentconfig.Limit+1))
+	if err != nil {
+		return deploymentconfig.Envelope{}, err
+	}
+	envelope, _, err := deploymentconfig.Read(raw, s.Operator, now, 0)
+	return envelope, err
+}
+
+// loadDeploymentConfig enrolls the signed order payment deployment config. Without the settings,
+// deployment.config responds with UNSUPPORTED_CAPABILITY.
+func loadDeploymentConfig() (*deploymentConfigSource, error) {
+	path := os.Getenv("P05_DEPLOYMENT_CONFIG_FILE")
+	operator := os.Getenv("P05_DEPLOYMENT_CONFIG_OPERATOR")
+	if path == "" && operator == "" {
+		return nil, nil
+	}
+	if operator == "" && path != "" {
+		operator = os.Getenv("P05_NETWORK_LIST_OPERATOR")
+	}
+	source := &deploymentConfigSource{Path: path, Operator: common.HexToAddress(operator)}
+	if !filepath.IsAbs(path) || !common.IsHexAddress(operator) || source.Operator == (common.Address{}) {
+		return nil, errors.New("set P05_DEPLOYMENT_CONFIG_FILE to an absolute path and P05_DEPLOYMENT_CONFIG_OPERATOR (or P05_NETWORK_LIST_OPERATOR) to its signer")
+	}
+	if _, err := source.Read(time.Now()); err != nil {
+		log.Printf("deployment config withheld until a valid one is published: %v", err)
+	}
+	return source, nil
+}
+
+type deploymentConfigReply struct {
+	Status           string                    `json:"status"`
+	DeploymentConfig deploymentconfig.Envelope `json:"deploymentConfig"`
+}
+
+func writeDeploymentConfigJSON(w http.ResponseWriter, status int, payload any) {
+	w.Header().Set("Content-Type", "application/json")
+	w.Header().Set("Cache-Control", "no-store")
+	w.WriteHeader(status)
+	_ = json.NewEncoder(w).Encode(payload)
+}
+
+func deploymentConfigHandler(source *deploymentConfigSource) http.HandlerFunc {
+	return func(w http.ResponseWriter, _ *http.Request) {
+		if source == nil {
+			writeDeploymentConfigJSON(w, http.StatusBadRequest, service.Reply{Status: "error", Error: service.Capability})
+			return
+		}
+		now := time.Now()
+		if source.Now != nil {
+			now = source.Now()
+		}
+		envelope, err := source.Read(now)
+		if err != nil {
+			writeDeploymentConfigJSON(w, http.StatusBadRequest, service.Reply{Status: "error", Error: service.Capability})
+			return
+		}
+		writeDeploymentConfigJSON(w, http.StatusOK, deploymentConfigReply{
+			Status:           "ok",
+			DeploymentConfig: envelope,
+		})
+	}
+}
+
+func registerDeploymentConfig(
+	mux *http.ServeMux,
+	entrance *http.ServeMux,
+	credentials map[string]service.Principal,
+	customer *commerce.CustomerEntrance,
+	source *deploymentConfigSource,
+) {
+	handler := deploymentConfigHandler(source)
+	if mux != nil {
+		if credentials != nil {
+			protected := authority.Protect(credentials, handler)
+			mux.Handle("GET /v2/deployment-config", protected)
+			mux.Handle("GET /v2/deployment.config", protected)
+		} else {
+			mux.Handle("GET /v2/deployment-config", handler)
+			mux.Handle("GET /v2/deployment.config", handler)
+		}
+	}
+	if entrance != nil {
+		limited := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if customer != nil {
+				limiter := customer.ReadLimiter
+				if limiter == nil {
+					limiter = customer.Limiter
+				}
+				if limiter != nil {
+					if allowed, wait := limiter.Take(commerce.ClientAddressKey(r.RemoteAddr)); !allowed {
+						w.Header().Set("Retry-After", strconv.Itoa(max(1, int((wait+time.Second-1)/time.Second))))
+						writeDeploymentConfigJSON(w, http.StatusTooManyRequests, service.Reply{Status: "error", Error: service.Busy})
+						return
+					}
+				}
+			}
+			handler.ServeHTTP(w, r)
+		})
+		entrance.Handle("GET /v2/customer/deployment-config", limited)
+		entrance.Handle("GET /v2/deployment-config", limited)
+		entrance.Handle("GET /v2/deployment.config", limited)
+	}
 }
 
 func keyFile(key string) ([32]byte, error) {
@@ -505,6 +630,10 @@ func serveCommerce(lifetime context.Context, addr, database string, mux *http.Se
 	if err != nil {
 		return err
 	}
+	deploymentCfg, err := loadDeploymentConfig()
+	if err != nil {
+		return err
+	}
 	// P05_CUSTOMER_ADDR opens the customer entrance: no client certificate, an account proof from the paying board,
 	// and a per-client request limit. Without it opsd serves only the mutual TLS routes, as before.
 	customerAddr := os.Getenv("P05_CUSTOMER_ADDR")
@@ -535,6 +664,7 @@ func serveCommerce(lifetime context.Context, addr, database string, mux *http.Se
 		entrance = http.NewServeMux()
 		handlers.RegisterCustomer(entrance)
 	}
+	registerDeploymentConfig(mux, entrance, credentials, customer, deploymentCfg)
 	closeExchange, err := installExchangeAndRentalRedeem(ctx, poll, database, credentials, origin, mux, entrance)
 	if err != nil {
 		return err

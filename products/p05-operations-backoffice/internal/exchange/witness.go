@@ -6,9 +6,12 @@ import (
 	"errors"
 	"fmt"
 	"math/big"
+	"strings"
 	"time"
 
 	"github.com/0xmhha/nu-54v-dk-toy/packages/protocol/go/charge"
+	"github.com/ethereum/go-ethereum"
+	"github.com/ethereum/go-ethereum/accounts/abi"
 	"github.com/ethereum/go-ethereum/common"
 	"github.com/ethereum/go-ethereum/core/types"
 	"github.com/ethereum/go-ethereum/crypto"
@@ -20,10 +23,56 @@ var (
 	ErrReceiptNotFinal = errors.New("exchange: source receipt not finalized or safe")
 	ErrReceiptMismatch = errors.New("exchange: on-chain receipt does not match expected swap")
 
-	// Event topic0 signatures matching ChargeDeposit.sol, WonPool.sol, and WonReturnVault.sol.
+	// Event topic0 signatures matching ChargeDeposit.sol, WonPool.sol, WonReturnVault.sol, and WonRedeem.sol.
 	topicDeposited = crypto.Keccak256Hash([]byte("Deposited(bytes32,address,address,uint256,uint256,uint256,uint8,uint64,uint64,bytes32)"))
 	topicPaid      = crypto.Keccak256Hash([]byte("Paid(bytes32,address,address,uint256,uint256,uint256,bool,uint256,address,bytes32)"))
 	topicRedeemIn  = crypto.Keccak256Hash([]byte("RedeemInitiated(bytes32,bytes32,address,address,uint256,uint256,uint256,uint64)"))
+	topicRedeemed  = crypto.Keccak256Hash([]byte("Redeemed(bytes32,bytes32,address,uint256,uint256,bytes32)"))
+
+	witnessEventsABI, _ = abi.JSON(strings.NewReader(`[
+		{"anonymous":false,"inputs":[
+			{"indexed":true,"name":"id","type":"bytes32"},
+			{"indexed":true,"name":"payer","type":"address"},
+			{"indexed":true,"name":"board","type":"address"},
+			{"indexed":false,"name":"usdcAmount","type":"uint256"},
+			{"indexed":false,"name":"wonAmount","type":"uint256"},
+			{"indexed":false,"name":"rate","type":"uint256"},
+			{"indexed":false,"name":"method","type":"uint8"},
+			{"indexed":false,"name":"expiresAt","type":"uint64"},
+			{"indexed":false,"name":"payBy","type":"uint64"},
+			{"indexed":false,"name":"number","type":"bytes32"}
+		],"name":"Deposited","type":"event"},
+		{"anonymous":false,"inputs":[
+			{"indexed":true,"name":"id","type":"bytes32"},
+			{"indexed":true,"name":"board","type":"address"},
+			{"indexed":true,"name":"payer","type":"address"},
+			{"indexed":false,"name":"wonAmount","type":"uint256"},
+			{"indexed":false,"name":"assetAmount","type":"uint256"},
+			{"indexed":false,"name":"rate","type":"uint256"},
+			{"indexed":false,"name":"fast","type":"bool"},
+			{"indexed":false,"name":"sourceChainId","type":"uint256"},
+			{"indexed":false,"name":"sourceDeposit","type":"address"},
+			{"indexed":false,"name":"sourceBlockHash","type":"bytes32"}
+		],"name":"Paid","type":"event"},
+		{"anonymous":false,"inputs":[
+			{"indexed":true,"name":"redeemId","type":"bytes32"},
+			{"indexed":true,"name":"originDepositId","type":"bytes32"},
+			{"indexed":true,"name":"board","type":"address"},
+			{"indexed":false,"name":"beneficiary","type":"address"},
+			{"indexed":false,"name":"wonAmount","type":"uint256"},
+			{"indexed":false,"name":"usdcAmount","type":"uint256"},
+			{"indexed":false,"name":"rate","type":"uint256"},
+			{"indexed":false,"name":"quoteExpiry","type":"uint64"}
+		],"name":"RedeemInitiated","type":"event"},
+		{"anonymous":false,"inputs":[
+			{"indexed":true,"name":"redeemId","type":"bytes32"},
+			{"indexed":true,"name":"originDepositId","type":"bytes32"},
+			{"indexed":true,"name":"beneficiary","type":"address"},
+			{"indexed":false,"name":"wonAmount","type":"uint256"},
+			{"indexed":false,"name":"usdcAmount","type":"uint256"},
+			{"indexed":false,"name":"sourceBlockHash","type":"bytes32"}
+		],"name":"Redeemed","type":"event"}
+	]`))
 )
 
 // FinalizedEvidence is independently observed from the source chain before Witness signs.
@@ -33,6 +82,7 @@ type FinalizedEvidence struct {
 	BlockNumber uint64
 	Finalized   bool
 	Safe        bool
+	Fast        bool
 }
 
 // ChainVerifier independently inspects source/destination chain receipts and finality headers.
@@ -40,6 +90,7 @@ type ChainVerifier interface {
 	VerifyDepositReceipt(ctx context.Context, depositID, txHash common.Hash, payer, board common.Address, usdcAmt *big.Int, allowSafe bool) (FinalizedEvidence, error)
 	VerifyWonPaidReceipt(ctx context.Context, depositID, txHash common.Hash, board common.Address, wonAmt *big.Int) (FinalizedEvidence, error)
 	VerifyRedeemInitiatedReceipt(ctx context.Context, redeemID, txHash common.Hash, board, beneficiary common.Address, wonAmt, usdcAmt *big.Int) (FinalizedEvidence, error)
+	VerifyWonRedeemedReceipt(ctx context.Context, redeemID, txHash common.Hash, beneficiary common.Address, wonAmt, usdcAmt *big.Int) (FinalizedEvidence, error)
 }
 
 // ForwardConfirmation is signed by K_EXCH_WITNESS for WonPool.pay().
@@ -62,6 +113,15 @@ type PaidAttestation struct {
 type ReverseAttestation struct {
 	Attestation charge.WitnessAttestation
 	Signature   []byte
+}
+
+// ReverseCompleteAttestation is signed by K_EXCH_WITNESS for WonReturnVault.completeRedeem().
+type ReverseCompleteAttestation struct {
+	RedeemID         common.Hash
+	SepoliaBlockHash common.Hash
+	Round            *big.Int
+	ValidUntil       *big.Int
+	Signature        []byte
 }
 
 // Witness holds ONLY K_EXCH_WITNESS and independently verifies on-chain finality before attesting.
@@ -199,11 +259,80 @@ func (w *Witness) AttestReverseRedeem(ctx context.Context, rq charge.RedeemOrder
 	}, nil
 }
 
-// RPCChainVerifier performs real EVM JSON-RPC receipt, log-topic, and finalized/safe block verification.
+// AttestReverseComplete signs the exact EIP-712 RedeemCompleteDigest (round=0) verified by
+// WonReturnVault.completeRedeem(redeemId, sepoliaBlockHash, validUntil, witnessSignature) on StableNet (8283).
+func (w *Witness) AttestReverseComplete(ctx context.Context, redeemID, sepoliaBlockHash common.Hash, validUntil *big.Int) ([]byte, error) {
+	return w.AttestReverseCompleteWithRound(ctx, redeemID, sepoliaBlockHash, big.NewInt(0), validUntil)
+}
+
+// SignRedeemCompleted is an alias for AttestReverseComplete matching Design v3.1 Section 3.1 naming.
+func (w *Witness) SignRedeemCompleted(ctx context.Context, redeemID, sepoliaBlockHash common.Hash, validUntil *big.Int) ([]byte, error) {
+	return w.AttestReverseComplete(ctx, redeemID, sepoliaBlockHash, validUntil)
+}
+
+// AttestReverseCompleteWithRound signs RedeemCompleteDigest for an explicit vault round.
+func (w *Witness) AttestReverseCompleteWithRound(_ context.Context, redeemID, sepoliaBlockHash common.Hash, round, validUntil *big.Int) ([]byte, error) {
+	if redeemID == (common.Hash{}) || sepoliaBlockHash == (common.Hash{}) {
+		return nil, ErrInvalidExchangeInput
+	}
+	if round == nil {
+		round = big.NewInt(0)
+	}
+	if validUntil == nil {
+		validUntil = big.NewInt(w.clock().UTC().Add(w.attestationTTL).Unix())
+	}
+	vaultDomain, err := charge.RedeemDomain(new(big.Int).SetUint64(w.deployment.WonChainID), w.deployment.ReturnVaultAddr)
+	if err != nil {
+		return nil, err
+	}
+	digest, err := charge.RedeemCompleteDigest(vaultDomain, redeemID, sepoliaBlockHash, round, validUntil)
+	if err != nil {
+		return nil, err
+	}
+	return charge.SignDigest(w.key, digest)
+}
+
+// AttestReverseCompleteVerified independently verifies the finalized Sepolia WonRedeem.Redeemed receipt
+// and signs the EIP-712 RedeemCompleteDigest so WonReturnVault.completeRedeem sweeps locked KRWC to WonPool.
+func (w *Witness) AttestReverseCompleteVerified(ctx context.Context, rq charge.RedeemOrderQuote, redeemID, txHash11155111 common.Hash, round uint64) (*ReverseCompleteAttestation, error) {
+	ev, err := w.verifier.VerifyWonRedeemedReceipt(ctx, redeemID, txHash11155111, rq.Beneficiary, rq.WonAmount, rq.USDCAmount)
+	if err != nil {
+		return nil, err
+	}
+	if !ev.Finalized {
+		return nil, ErrReceiptNotFinal
+	}
+	validUntil := big.NewInt(w.clock().UTC().Add(w.attestationTTL).Unix())
+	roundBig := new(big.Int).SetUint64(round)
+	sig, err := w.AttestReverseCompleteWithRound(ctx, redeemID, ev.BlockHash, roundBig, validUntil)
+	if err != nil {
+		return nil, err
+	}
+	return &ReverseCompleteAttestation{
+		RedeemID:         redeemID,
+		SepoliaBlockHash: ev.BlockHash,
+		Round:            roundBig,
+		ValidUntil:       validUntil,
+		Signature:        sig,
+	}, nil
+}
+
+// RPCChainVerifier performs real EVM JSON-RPC receipt, log-topic, event-data, and finalized/safe block verification.
 type RPCChainVerifier struct {
 	Sepolia    *ethclient.Client
 	StableNet  *ethclient.Client
 	Deployment DeploymentConfig
+}
+
+func isNotFoundErr(err error) bool {
+	if err == nil {
+		return false
+	}
+	if errors.Is(err, ethereum.NotFound) {
+		return true
+	}
+	msg := strings.ToLower(err.Error())
+	return strings.Contains(msg, "not found") || strings.Contains(msg, "unknown transaction")
 }
 
 func verifyLogAndFinality(ctx context.Context, client *ethclient.Client, txHash common.Hash, contract common.Address, topic0, topic1 common.Hash, allowSafe bool) (FinalizedEvidence, *types.Log, error) {
@@ -211,8 +340,17 @@ func verifyLogAndFinality(ctx context.Context, client *ethclient.Client, txHash 
 		return FinalizedEvidence{}, nil, ErrReceiptMismatch
 	}
 	receipt, err := client.TransactionReceipt(ctx, txHash)
-	if err != nil || receipt == nil || receipt.Status != types.ReceiptStatusSuccessful || receipt.BlockNumber == nil {
-		return FinalizedEvidence{}, nil, fmt.Errorf("%w: tx receipt invalid or reverted", ErrReceiptMismatch)
+	if err != nil {
+		if isNotFoundErr(err) {
+			return FinalizedEvidence{}, nil, ErrReceiptNotFinal
+		}
+		return FinalizedEvidence{}, nil, fmt.Errorf("%w: %v", ErrReceiptNotFinal, err)
+	}
+	if receipt == nil || receipt.BlockNumber == nil {
+		return FinalizedEvidence{}, nil, ErrReceiptNotFinal
+	}
+	if receipt.Status != types.ReceiptStatusSuccessful {
+		return FinalizedEvidence{}, nil, fmt.Errorf("%w: tx receipt reverted", ErrReceiptMismatch)
 	}
 	var matched *types.Log
 	for _, lg := range receipt.Logs {
@@ -248,7 +386,7 @@ func verifyLogAndFinality(ctx context.Context, client *ethclient.Client, txHash 
 	}, matched, nil
 }
 
-func (v *RPCChainVerifier) VerifyDepositReceipt(ctx context.Context, depositID, txHash common.Hash, payer, board common.Address, _ *big.Int, allowSafe bool) (FinalizedEvidence, error) {
+func (v *RPCChainVerifier) VerifyDepositReceipt(ctx context.Context, depositID, txHash common.Hash, payer, board common.Address, usdcAmt *big.Int, allowSafe bool) (FinalizedEvidence, error) {
 	ev, lg, err := verifyLogAndFinality(ctx, v.Sepolia, txHash, v.Deployment.ChargeDepositAddr, topicDeposited, depositID, allowSafe)
 	if err != nil {
 		return FinalizedEvidence{}, err
@@ -256,10 +394,21 @@ func (v *RPCChainVerifier) VerifyDepositReceipt(ctx context.Context, depositID, 
 	if len(lg.Topics) < 4 || common.BytesToAddress(lg.Topics[2].Bytes()) != payer || common.BytesToAddress(lg.Topics[3].Bytes()) != board {
 		return FinalizedEvidence{}, ErrReceiptMismatch
 	}
+	vals, err := witnessEventsABI.Unpack("Deposited", lg.Data)
+	if err != nil || len(vals) < 7 {
+		return FinalizedEvidence{}, fmt.Errorf("%w: Deposited event data decode failed", ErrReceiptMismatch)
+	}
+	loggedUsdc, ok := vals[0].(*big.Int)
+	if !ok || loggedUsdc == nil {
+		return FinalizedEvidence{}, ErrReceiptMismatch
+	}
+	if usdcAmt != nil && usdcAmt.Sign() > 0 && loggedUsdc.Cmp(usdcAmt) != 0 {
+		return FinalizedEvidence{}, fmt.Errorf("%w: Deposited usdcAmount mismatch (%s != %s)", ErrReceiptMismatch, loggedUsdc, usdcAmt)
+	}
 	return ev, nil
 }
 
-func (v *RPCChainVerifier) VerifyWonPaidReceipt(ctx context.Context, depositID, txHash common.Hash, board common.Address, _ *big.Int) (FinalizedEvidence, error) {
+func (v *RPCChainVerifier) VerifyWonPaidReceipt(ctx context.Context, depositID, txHash common.Hash, board common.Address, wonAmt *big.Int) (FinalizedEvidence, error) {
 	ev, lg, err := verifyLogAndFinality(ctx, v.StableNet, txHash, v.Deployment.WonPoolAddr, topicPaid, depositID, false)
 	if err != nil {
 		return FinalizedEvidence{}, err
@@ -267,16 +416,78 @@ func (v *RPCChainVerifier) VerifyWonPaidReceipt(ctx context.Context, depositID, 
 	if len(lg.Topics) < 3 || common.BytesToAddress(lg.Topics[2].Bytes()) != board {
 		return FinalizedEvidence{}, ErrReceiptMismatch
 	}
+	vals, err := witnessEventsABI.Unpack("Paid", lg.Data)
+	if err != nil || len(vals) < 7 {
+		return FinalizedEvidence{}, fmt.Errorf("%w: Paid event data decode failed", ErrReceiptMismatch)
+	}
+	loggedWon, okWon := vals[0].(*big.Int)
+	fastFlag, okFast := vals[3].(bool)
+	sourceDeposit, okDep := vals[5].(common.Address)
+	if !okWon || loggedWon == nil || !okFast || !okDep {
+		return FinalizedEvidence{}, ErrReceiptMismatch
+	}
+	if wonAmt != nil && wonAmt.Sign() > 0 && loggedWon.Cmp(wonAmt) != 0 {
+		return FinalizedEvidence{}, fmt.Errorf("%w: Paid wonAmount mismatch (%s != %s)", ErrReceiptMismatch, loggedWon, wonAmt)
+	}
+	if v.Deployment.ChargeDepositAddr != (common.Address{}) && sourceDeposit != v.Deployment.ChargeDepositAddr {
+		return FinalizedEvidence{}, fmt.Errorf("%w: Paid sourceDeposit mismatch", ErrReceiptMismatch)
+	}
+	ev.Fast = fastFlag
 	return ev, nil
 }
 
-func (v *RPCChainVerifier) VerifyRedeemInitiatedReceipt(ctx context.Context, redeemID, txHash common.Hash, board, _ common.Address, _, _ *big.Int) (FinalizedEvidence, error) {
+func (v *RPCChainVerifier) VerifyRedeemInitiatedReceipt(ctx context.Context, redeemID, txHash common.Hash, board, beneficiary common.Address, wonAmt, usdcAmt *big.Int) (FinalizedEvidence, error) {
 	ev, lg, err := verifyLogAndFinality(ctx, v.StableNet, txHash, v.Deployment.ReturnVaultAddr, topicRedeemIn, redeemID, false)
 	if err != nil {
 		return FinalizedEvidence{}, err
 	}
 	if len(lg.Topics) < 4 || common.BytesToAddress(lg.Topics[3].Bytes()) != board {
 		return FinalizedEvidence{}, ErrReceiptMismatch
+	}
+	vals, err := witnessEventsABI.Unpack("RedeemInitiated", lg.Data)
+	if err != nil || len(vals) < 5 {
+		return FinalizedEvidence{}, fmt.Errorf("%w: RedeemInitiated event data decode failed", ErrReceiptMismatch)
+	}
+	loggedBeneficiary, okBen := vals[0].(common.Address)
+	loggedWon, okWon := vals[1].(*big.Int)
+	loggedUsdc, okUsdc := vals[2].(*big.Int)
+	if !okBen || !okWon || !okUsdc || loggedWon == nil || loggedUsdc == nil {
+		return FinalizedEvidence{}, ErrReceiptMismatch
+	}
+	if beneficiary != (common.Address{}) && loggedBeneficiary != beneficiary {
+		return FinalizedEvidence{}, fmt.Errorf("%w: RedeemInitiated beneficiary mismatch", ErrReceiptMismatch)
+	}
+	if wonAmt != nil && wonAmt.Sign() > 0 && loggedWon.Cmp(wonAmt) != 0 {
+		return FinalizedEvidence{}, fmt.Errorf("%w: RedeemInitiated wonAmount mismatch", ErrReceiptMismatch)
+	}
+	if usdcAmt != nil && usdcAmt.Sign() > 0 && loggedUsdc.Cmp(usdcAmt) != 0 {
+		return FinalizedEvidence{}, fmt.Errorf("%w: RedeemInitiated usdcAmount mismatch", ErrReceiptMismatch)
+	}
+	return ev, nil
+}
+
+func (v *RPCChainVerifier) VerifyWonRedeemedReceipt(ctx context.Context, redeemID, txHash common.Hash, beneficiary common.Address, wonAmt, usdcAmt *big.Int) (FinalizedEvidence, error) {
+	ev, lg, err := verifyLogAndFinality(ctx, v.Sepolia, txHash, v.Deployment.WonRedeemAddr, topicRedeemed, redeemID, false)
+	if err != nil {
+		return FinalizedEvidence{}, err
+	}
+	if len(lg.Topics) < 4 || (beneficiary != (common.Address{}) && common.BytesToAddress(lg.Topics[3].Bytes()) != beneficiary) {
+		return FinalizedEvidence{}, ErrReceiptMismatch
+	}
+	vals, err := witnessEventsABI.Unpack("Redeemed", lg.Data)
+	if err != nil || len(vals) < 3 {
+		return FinalizedEvidence{}, fmt.Errorf("%w: Redeemed event data decode failed", ErrReceiptMismatch)
+	}
+	loggedWon, okWon := vals[0].(*big.Int)
+	loggedUsdc, okUsdc := vals[1].(*big.Int)
+	if !okWon || !okUsdc || loggedWon == nil || loggedUsdc == nil {
+		return FinalizedEvidence{}, ErrReceiptMismatch
+	}
+	if wonAmt != nil && wonAmt.Sign() > 0 && loggedWon.Cmp(wonAmt) != 0 {
+		return FinalizedEvidence{}, fmt.Errorf("%w: Redeemed wonAmount mismatch", ErrReceiptMismatch)
+	}
+	if usdcAmt != nil && usdcAmt.Sign() > 0 && loggedUsdc.Cmp(usdcAmt) != 0 {
+		return FinalizedEvidence{}, fmt.Errorf("%w: Redeemed usdcAmount mismatch", ErrReceiptMismatch)
 	}
 	return ev, nil
 }

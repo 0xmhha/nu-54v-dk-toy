@@ -49,6 +49,18 @@ static atomic_t debounce_pending;
 static atomic_t current_prompt, edge_prompt[BOARD_IO_COUNT];
 static uint32_t gesture_prompt[BOARD_IO_COUNT];
 static atomic_t hw_sw_debounced_mask, hw_sw_chord_mask, hw_sw_last_hold_ms;
+static struct k_spinlock sw_cb_lock;
+static board_io_telemetry_cb_t sw_telemetry_cb;
+
+static void notify_sw_telemetry(void)
+{
+	k_spinlock_key_t key = k_spin_lock(&sw_cb_lock);
+	board_io_telemetry_cb_t cb = sw_telemetry_cb;
+	k_spin_unlock(&sw_cb_lock, key);
+	if (cb) {
+		cb();
+	}
+}
 
 K_MSGQ_DEFINE(button_events, sizeof(board_button_event_t), 8, 4);
 
@@ -68,6 +80,8 @@ static void hold_poll_fn(struct k_work *work)
 	ARG_UNUSED(work);
 	bool any_held = false;
 	uint32_t now = k_uptime_get_32();
+	atomic_val_t prev_debounced = atomic_get(&hw_sw_debounced_mask);
+	atomic_val_t prev_chord = atomic_get(&hw_sw_chord_mask);
 
 #if defined(CONFIG_NU54_SPENDING_PROFILE)
 	bool both = state[1].pressed && state[2].pressed && gpio_pin_get_dt(&buttons[1]) > 0 &&
@@ -109,6 +123,9 @@ static void hold_poll_fn(struct k_work *work)
 	if (max_hold > 0) {
 		atomic_set(&hw_sw_last_hold_ms, (atomic_val_t)(max_hold > UINT16_MAX ? UINT16_MAX : max_hold));
 	}
+	if ((atomic_val_t)debounced != prev_debounced || atomic_get(&hw_sw_chord_mask) != prev_chord) {
+		notify_sw_telemetry();
+	}
 	if (any_held) {
 		k_work_schedule(&hold_poll, K_MSEC(HOLD_POLL_MS));
 	}
@@ -127,6 +144,8 @@ static void debounce_fn(struct k_work *work)
 		if (gpio_pin_get_dt(&buttons[i]) > 0 && !state[i].pressed) {
 			gesture_prompt[i] = (uint32_t)atomic_get(&edge_prompt[i]);
 			nu54_button_update(&state[i], true, k_uptime_get_32());
+			atomic_or(&hw_sw_debounced_mask, (atomic_val_t)(1u << i));
+			notify_sw_telemetry();
 			k_work_schedule(&hold_poll, K_MSEC(HOLD_POLL_MS));
 		}
 		return;
@@ -213,4 +232,11 @@ void nu54_hw_v2_sw_telemetry(uint8_t *raw_mask, uint8_t *debounced_mask, uint8_t
 	if (debounced_mask) *debounced_mask = (uint8_t)(atomic_get(&hw_sw_debounced_mask) & NU54_SW_MASK_ALL);
 	if (chord_mask) *chord_mask = (uint8_t)(atomic_get(&hw_sw_chord_mask) & NU54_SW_MASK_ALL);
 	if (last_hold_ms) *last_hold_ms = (uint16_t)atomic_get(&hw_sw_last_hold_ms);
+}
+
+void nu54_hw_v2_sw_set_telemetry_cb(board_io_telemetry_cb_t cb)
+{
+	k_spinlock_key_t key = k_spin_lock(&sw_cb_lock);
+	sw_telemetry_cb = cb;
+	k_spin_unlock(&sw_cb_lock, key);
 }

@@ -1,0 +1,32 @@
+# Named Cloudflare Tunnel configuration template (~/.cloudflared/nu54-demo.yml)
+# Setup once:
+#   cloudflared tunnel login
+#   cloudflared tunnel create nu54-demo
+#   cloudflared tunnel route dns nu54-demo ops.demo.YOUR_DOMAIN.com
+#   cloudflared tunnel route dns nu54-demo records.demo.YOUR_DOMAIN.com
+#   cloudflared tunnel route dns nu54-demo explorer.demo.YOUR_DOMAIN.com
+#   cloudflared tunnel route dns nu54-demo sim.demo.YOUR_DOMAIN.com
+
+tunnel: nu54-demo
+credentials-file: /Users/YOUR_MAC_USER/.cloudflared/REPLACE_WITH_TUNNEL_UUID.json
+
+ingress:
+  # P05 Operations Backoffice API (opsd)
+  - hostname: ops.demo.YOUR_DOMAIN.com
+    service: http://127.0.0.1:8090
+
+  # P09 Private Travel & Concierge API (recordsd)
+  - hostname: records.demo.YOUR_DOMAIN.com
+    service: http://127.0.0.1:8091
+
+  # P07 Charge-Exchange Explorer API & UI (indexer charge-exchange)
+  - hostname: explorer.demo.YOUR_DOMAIN.com
+    service: http://127.0.0.1:8081
+
+  # P01 C-HAL Hardware Simulator WebSocket (/v2/sim) & Browser Board UI
+  # Supports WSS automatically over Cloudflare edge TLS
+  - hostname: sim.demo.YOUR_DOMAIN.com
+    service: http://127.0.0.1:8092
+
+  # Fail closed for unmatched hosts
+  - service: http_status:404

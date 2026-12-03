@@ -9,6 +9,7 @@ import (
 	"encoding/binary"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"math/big"
 	"net/http"
 	"net/http/httptest"
@@ -32,21 +33,248 @@ func (s *stubOpenOrders) CountOpenOrders(context.Context, common.Address) (int, 
 	return s.count, nil
 }
 
-func makeWipeAttestation(t *testing.T, priv ed25519.PrivateKey, gen uint64, mode, zeroized byte) string {
-	t.Helper()
-	buf := make([]byte, 128)
-	buf[0] = 0x8d
-	buf[1] = 0x04
-	buf[2] = mode
-	buf[3] = zeroized
-	copy(buf[4:20], []byte("NU54-HW-UID-0001"))
+type trackingReverseSwapper struct {
+	called int
+	order  exchange.RedeemSwapOrder
+	err    error
+}
+
+func (s *trackingReverseSwapper) QuoteAndSubmitReverse(context.Context, exchange.ReverseQuoteRequest, uint64, uint64, string, string) (exchange.RedeemSwapOrder, error) {
+	s.called++
+	if s.err != nil {
+		return exchange.RedeemSwapOrder{}, s.err
+	}
+	return s.order, nil
+}
+
+func makeWipeAttestationBody(gen uint64, mode, zeroized byte) []byte {
+	body := make([]byte, modeAttestBodySize)
+	body[0] = 0x8d
+	body[1] = 0x04
+	body[2] = mode
+	body[3] = zeroized
+	copy(body[4:20], []byte("NU54-HW-UID-0001"))
 	seedDigest := sha256.Sum256([]byte("prev-rental-seed"))
-	copy(buf[20:52], seedDigest[:])
-	binary.BigEndian.PutUint64(buf[52:60], gen)
-	binary.BigEndian.PutUint32(buf[60:64], 0x00020100)
-	sig := ed25519.Sign(priv, buf[:64])
-	copy(buf[64:128], sig)
+	copy(body[20:52], seedDigest[:])
+	binary.BigEndian.PutUint64(body[52:60], gen)
+	binary.BigEndian.PutUint32(body[60:64], 0x00020100)
+	return body
+}
+
+// makeWipeAttestationV2 builds a 128-byte 0x8d attestation signed over the Design v3.1 120-byte preimage:
+// domain[24] ("NU54 mode attest v2\0\0\0\0\0") || wipeNonce[32] || body[64].
+func makeWipeAttestationV2(t *testing.T, priv ed25519.PrivateKey, wipeNonce []byte, gen uint64, mode, zeroized byte) string {
+	t.Helper()
+	body := makeWipeAttestationBody(gen, mode, zeroized)
+	preimage, err := ModeAttestationPreimageV2(body, wipeNonce)
+	if err != nil {
+		t.Fatalf("ModeAttestationPreimageV2: %v", err)
+	}
+	sig := ed25519.Sign(priv, preimage[:])
+	buf := make([]byte, wipeAttestationBytes)
+	copy(buf[:modeAttestBodySize], body)
+	copy(buf[modeAttestBodySize:], sig)
 	return "0x" + hex.EncodeToString(buf)
+}
+
+func TestVerifyWipeAttestationFailClosedAndReplayProtection(t *testing.T) {
+	devPub, devPriv, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, wrongPriv, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	nonceA := sha256.Sum256([]byte("wipe-challenge-session-A"))
+	nonceB := sha256.Sum256([]byte("wipe-challenge-session-B"))
+	zeroNonce := make([]byte, 32)
+
+	// Verify exact 120-byte preimage layout byte-for-byte.
+	body := makeWipeAttestationBody(7, 0x00, 0x01)
+	preimage, err := ModeAttestationPreimageV2(body, nonceA[:])
+	if err != nil {
+		t.Fatalf("ModeAttestationPreimageV2 failed: %v", err)
+	}
+	if len(preimage) != 120 {
+		t.Fatalf("expected 120-byte preimage, got %d", len(preimage))
+	}
+	wantDomain := append([]byte("NU54 mode attest v2"), 0, 0, 0, 0, 0)
+	if !bytes.Equal(preimage[0:24], wantDomain) {
+		t.Fatalf("preimage domain mismatch: got %x want %x", preimage[0:24], wantDomain)
+	}
+	if !bytes.Equal(preimage[24:56], nonceA[:]) {
+		t.Fatalf("preimage nonce mismatch")
+	}
+	if !bytes.Equal(preimage[56:120], body) {
+		t.Fatalf("preimage body mismatch")
+	}
+
+	validHex := makeWipeAttestationV2(t, devPriv, nonceA[:], 7, 0x00, 0x01)
+
+	// 1. Valid 120B v2 preimage + matching key + matching nonce succeeds and parses exact canonical offsets.
+	parsed, err := VerifyWipeAttestationWithNonce(validHex, nonceA[:], 7, devPub)
+	if err != nil {
+		t.Fatalf("expected valid attestation to pass, got: %v", err)
+	}
+	if parsed.Opcode != 0x8d || parsed.SubOp != 0x04 || parsed.DeviceMode != 0x00 || parsed.ZeroizedFlag != 0x01 {
+		t.Fatalf("unexpected header fields: %+v", parsed)
+	}
+	if string(parsed.HwUID[:]) != "NU54-HW-UID-0001" || parsed.RentalGen != 7 || parsed.FWVersion != 0x00020100 {
+		t.Fatalf("unexpected decoded offsets: %+v", parsed)
+	}
+
+	// 2. Fail-closed when devicePubKey is nil, empty, or wrong length.
+	for name, badKey := range map[string]ed25519.PublicKey{
+		"nil":       nil,
+		"empty":     ed25519.PublicKey{},
+		"short_16b": make(ed25519.PublicKey, 16),
+		"long_64b":  make(ed25519.PublicKey, 64),
+	} {
+		if _, err := VerifyWipeAttestationWithNonce(validHex, nonceA[:], 7, badKey); !errors.Is(err, ErrInvalidWipeAttestation) {
+			t.Fatalf("key=%s: expected ErrInvalidWipeAttestation, got %v", name, err)
+		}
+	}
+
+	// 3. Legacy 3-arg VerifyWipeAttestation MUST fail closed (both with nil key and with valid key, because nonce is absent).
+	if _, err := VerifyWipeAttestation(validHex, 7, nil); !errors.Is(err, ErrInvalidWipeAttestation) {
+		t.Fatalf("VerifyWipeAttestation(nil key): expected ErrInvalidWipeAttestation, got %v", err)
+	}
+	if _, err := VerifyWipeAttestation(validHex, 7, devPub); !errors.Is(err, ErrInvalidWipeAttestation) {
+		t.Fatalf("VerifyWipeAttestation(missing nonce): expected ErrInvalidWipeAttestation, got %v", err)
+	}
+
+	// 4. Replay attack: valid signature under nonceA MUST fail when verified under nonceB!
+	if _, err := VerifyWipeAttestationWithNonce(validHex, nonceB[:], 7, devPub); !errors.Is(err, ErrInvalidWipeAttestation) {
+		t.Fatalf("replay under nonceB MUST fail with ErrInvalidWipeAttestation, got %v", err)
+	}
+
+	// 5. Missing, wrong-length, or all-zero wipeNonce MUST be rejected.
+	for name, badNonce := range map[string][]byte{
+		"nil":      nil,
+		"empty":    {},
+		"short":    nonceA[:16],
+		"all_zero": zeroNonce,
+	} {
+		if _, err := VerifyWipeAttestationWithNonce(validHex, badNonce, 7, devPub); !errors.Is(err, ErrInvalidWipeAttestation) {
+			t.Fatalf("nonce=%s: expected ErrInvalidWipeAttestation, got %v", name, err)
+		}
+	}
+
+	// 6. Legacy v3.0 64B raw body signature and legacy 88B (domain||body) signature MUST be rejected.
+	legacy64 := make([]byte, 128)
+	copy(legacy64[:64], body)
+	copy(legacy64[64:], ed25519.Sign(devPriv, body))
+	if _, err := VerifyWipeAttestationWithNonce("0x"+hex.EncodeToString(legacy64), nonceA[:], 7, devPub); !errors.Is(err, ErrInvalidWipeAttestation) {
+		t.Fatalf("legacy 64B-signed proof MUST fail, got %v", err)
+	}
+	var legacy88Preimage [88]byte
+	copy(legacy88Preimage[0:24], "NU54 mode attest v2")
+	copy(legacy88Preimage[24:88], body)
+	legacy88 := make([]byte, 128)
+	copy(legacy88[:64], body)
+	copy(legacy88[64:], ed25519.Sign(devPriv, legacy88Preimage[:]))
+	if _, err := VerifyWipeAttestationWithNonce("0x"+hex.EncodeToString(legacy88), nonceA[:], 7, devPub); !errors.Is(err, ErrInvalidWipeAttestation) {
+		t.Fatalf("legacy 88B-signed proof MUST fail, got %v", err)
+	}
+
+	// 7. Wrong key, wrong generation, non-FACTORY mode, zeroized=0, zero prevSeedDigest all rejected.
+	forged := makeWipeAttestationV2(t, wrongPriv, nonceA[:], 7, 0x00, 0x01)
+	if _, err := VerifyWipeAttestationWithNonce(forged, nonceA[:], 7, devPub); !errors.Is(err, ErrInvalidWipeAttestation) {
+		t.Fatalf("wrong signer key MUST fail, got %v", err)
+	}
+	if _, err := VerifyWipeAttestationWithNonce(validHex, nonceA[:], 8, devPub); !errors.Is(err, ErrInvalidWipeAttestation) {
+		t.Fatalf("generation mismatch MUST fail, got %v", err)
+	}
+	notFactory := makeWipeAttestationV2(t, devPriv, nonceA[:], 7, 0x01, 0x01)
+	if _, err := VerifyWipeAttestationWithNonce(notFactory, nonceA[:], 7, devPub); !errors.Is(err, ErrInvalidWipeAttestation) {
+		t.Fatalf("non-FACTORY mode MUST fail, got %v", err)
+	}
+	notZeroized := makeWipeAttestationV2(t, devPriv, nonceA[:], 7, 0x00, 0x00)
+	if _, err := VerifyWipeAttestationWithNonce(notZeroized, nonceA[:], 7, devPub); !errors.Is(err, ErrInvalidWipeAttestation) {
+		t.Fatalf("zeroizedFlag=0 MUST fail, got %v", err)
+	}
+	zeroSeedBody := makeWipeAttestationBody(7, 0x00, 0x01)
+	for i := 20; i < 52; i++ {
+		zeroSeedBody[i] = 0
+	}
+	zeroSeedPre, _ := ModeAttestationPreimageV2(zeroSeedBody, nonceA[:])
+	zeroSeedBuf := make([]byte, 128)
+	copy(zeroSeedBuf[:64], zeroSeedBody)
+	copy(zeroSeedBuf[64:], ed25519.Sign(devPriv, zeroSeedPre[:]))
+	if _, err := VerifyWipeAttestationWithNonce("0x"+hex.EncodeToString(zeroSeedBuf), nonceA[:], 7, devPub); !errors.Is(err, ErrInvalidWipeAttestation) {
+		t.Fatalf("zero prevSeedDigest MUST fail, got %v", err)
+	}
+}
+
+func TestRentalRedeemOrchestratorFailClosedWhenDeviceKeysNilOrEmpty(t *testing.T) {
+	now := time.Date(2026, 12, 2, 14, 0, 0, 0, time.UTC)
+	clock := func() time.Time { return now }
+	_, devPriv, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	nonceA := sha256.Sum256([]byte("wipe-nonce-fail-closed"))
+	wipeHex := makeWipeAttestationV2(t, devPriv, nonceA[:], 1, 0x00, 0x01)
+
+	branch := "11111111-1111-4111-8111-111111111111"
+	device := "22222222-2222-4222-8222-222222222222"
+	assignment := "33333333-3333-4333-8333-333333333333"
+	boardAddr := "0x2000000000000000000000000000000000000002"
+	returnAddr := "0x1234567890abcdef1234567890abcdef12345678"
+
+	req := RentalRedeemWipeRequest{
+		AssignmentID:       assignment,
+		Generation:         1,
+		BoardAddr:          boardAddr,
+		ReturnEvmAddr:      returnAddr,
+		ResidualWonAmount:  "1400000",
+		AuthNonce:          "0x" + hex.EncodeToString(nonceA[:]),
+		EIP3009AuthSig:     "0x" + strings.Repeat("aa", 65),
+		WipeNonce:          "0x" + hex.EncodeToString(nonceA[:]),
+		WipeAttestationHex: wipeHex,
+	}
+
+	// Case 1: DeviceKeys == nil (even with DevMode: true!) MUST fail closed BEFORE invoking Swapper.
+	swapper := &trackingReverseSwapper{
+		order: exchange.RedeemSwapOrder{
+			RedeemID:       "0x" + strings.Repeat("ab", 32),
+			USDCAmount:     "10000000",
+			TxHash8283:     "0x" + strings.Repeat("11", 32),
+			TxHash11155111: "0x" + strings.Repeat("22", 32),
+			State:          "usdc_redeemed_11155111",
+		},
+	}
+	orchNil := &RentalRedeemOrchestrator{
+		OpenOrders: &stubOpenOrders{count: 0},
+		Swapper:    swapper,
+		DeviceKeys: nil,
+		Store:      NewMemoryRentalRedeemStore(clock),
+		Now:        clock,
+		DevMode:    true,
+	}
+	if _, err := orchNil.Execute(context.Background(), branch, device, req); !errors.Is(err, ErrInvalidWipeAttestation) {
+		t.Fatalf("nil DeviceKeys MUST fail closed with ErrInvalidWipeAttestation, got %v", err)
+	}
+	if swapper.called != 0 {
+		t.Fatalf("Swapper must not be invoked when wipe attestation fails closed, called=%d", swapper.called)
+	}
+
+	// Case 2: DeviceKeys returns empty / nil key MUST fail closed.
+	orchEmptyKey := &RentalRedeemOrchestrator{
+		OpenOrders: &stubOpenOrders{count: 0},
+		Swapper:    swapper,
+		DeviceKeys: func(_, _ string) ed25519.PublicKey { return nil },
+		Store:      NewMemoryRentalRedeemStore(clock),
+		Now:        clock,
+	}
+	if _, err := orchEmptyKey.Execute(context.Background(), branch, device, req); !errors.Is(err, ErrInvalidWipeAttestation) {
+		t.Fatalf("empty returned DeviceKey MUST fail closed with ErrInvalidWipeAttestation, got %v", err)
+	}
+	if swapper.called != 0 {
+		t.Fatalf("Swapper must not be invoked when DeviceKeys returns empty key, called=%d", swapper.called)
+	}
 }
 
 func TestRentalRedeemWipeEndToEndAndSecurityGuards(t *testing.T) {
@@ -56,7 +284,9 @@ func TestRentalRedeemWipeEndToEndAndSecurityGuards(t *testing.T) {
 	quoterKey, _ := crypto.GenerateKey()
 	witnessKey, _ := crypto.GenerateKey()
 	relayerKey, _ := crypto.GenerateKey()
+	payerKey, _ := crypto.GenerateKey()
 	boardKey, _ := crypto.GenerateKey()
+	payerAddr := crypto.PubkeyToAddress(payerKey.PublicKey)
 	boardAddr := crypto.PubkeyToAddress(boardKey.PublicKey)
 	returnAddr := common.HexToAddress("0x1234567890abcdef1234567890abcdef12345678")
 
@@ -88,6 +318,37 @@ func TestRentalRedeemWipeEndToEndAndSecurityGuards(t *testing.T) {
 	})
 	if err != nil {
 		t.Fatal(err)
+	}
+
+	// Seed one completed forward deposit (20 USDC -> 28,000 KRW) so WonRedeem has backing deposit liquidity.
+	fq, err := eng.Quoter.QuoteForward(context.Background(), exchange.ForwardQuoteRequest{
+		Board:      boardAddr.Hex(),
+		Payer:      payerAddr.Hex(),
+		USDCAmount: "20000000",
+	})
+	if err != nil {
+		t.Fatalf("QuoteForward seed failed: %v", err)
+	}
+	fwdDigest, err := charge.ReceiveWithAuthorizationDigest(
+		sim.SepoliaUSDName, "1",
+		big.NewInt(int64(deploy.SourceChainID)),
+		deploy.SepoliaUSDCAddr,
+		payerAddr,
+		deploy.ChargeDepositAddr,
+		big.NewInt(20_000_000),
+		big.NewInt(0),
+		new(big.Int).SetUint64(fq.ExpiresAt),
+		common.HexToHash(fq.DepositID),
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	fwdAuthSig, err := charge.SignDigest(payerKey, fwdDigest)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := eng.Relayer.SubmitForward(context.Background(), fq.DepositID, "0x"+hex.EncodeToString(fwdAuthSig), false); err != nil {
+		t.Fatalf("SubmitForward seed failed: %v", err)
 	}
 
 	openChecker := &stubOpenOrders{count: 2}
@@ -136,6 +397,9 @@ func TestRentalRedeemWipeEndToEndAndSecurityGuards(t *testing.T) {
 		t.Fatal(err)
 	}
 
+	wipeNonceA := sha256.Sum256([]byte("wipe-nonce-A"))
+	wipeNonceB := sha256.Sum256([]byte("wipe-nonce-B"))
+
 	call := func(body RentalRedeemWipeRequest) *httptest.ResponseRecorder {
 		raw, _ := json.Marshal(body)
 		req := httptest.NewRequest(http.MethodPost, "/v2/operations/rental/"+branch+"/"+device+"/redeem-wipe", bytes.NewReader(raw))
@@ -151,12 +415,14 @@ func TestRentalRedeemWipeEndToEndAndSecurityGuards(t *testing.T) {
 		Generation:         3,
 		BoardAddr:          boardAddr.Hex(),
 		ReturnEvmAddr:      returnAddr.Hex(),
+		OriginDepositID:    fq.DepositID,
 		ResidualWonAmount:  "1400000",
 		ValidAfter:         0,
 		ValidBefore:        validBefore,
 		AuthNonce:          nonce.Hex(),
 		EIP3009AuthSig:     "0x" + hex.EncodeToString(authSig),
-		WipeAttestationHex: makeWipeAttestation(t, devPriv, 3, 0x00, 0x01),
+		WipeNonce:          "0x" + hex.EncodeToString(wipeNonceA[:]),
+		WipeAttestationHex: makeWipeAttestationV2(t, devPriv, wipeNonceA[:], 3, 0x00, 0x01),
 	}
 
 	// 1. Non-zero open orders MUST be blocked with 409 OPEN_ORDERS_REMAINING.
@@ -165,18 +431,43 @@ func TestRentalRedeemWipeEndToEndAndSecurityGuards(t *testing.T) {
 		t.Fatalf("expected 409 with open orders, got %d: %s", recOpen.Code, recOpen.Body.String())
 	}
 
-	// 2. Clear open orders; forged wipe attestation signature MUST be rejected (400).
+	// 2. Clear open orders; missing wipeNonce, zero wipeNonce, replay under nonceB, and forged signature MUST all be rejected (400).
 	openChecker.count = 0
+
+	missingNonceReq := baseReq
+	missingNonceReq.ResidualWonAmount = "0"
+	missingNonceReq.WipeNonce = ""
+	if rec := call(missingNonceReq); rec.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400 for missing wipeNonce, got %d: %s", rec.Code, rec.Body.String())
+	}
+
+	zeroNonceReq := baseReq
+	zeroNonceReq.ResidualWonAmount = "0"
+	zeroNonceReq.WipeNonce = "0x" + strings.Repeat("00", 32)
+	if rec := call(zeroNonceReq); rec.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400 for all-zero wipeNonce, got %d: %s", rec.Code, rec.Body.String())
+	}
+
+	replayReq := baseReq
+	replayReq.ResidualWonAmount = "0"
+	replayReq.WipeNonce = "0x" + hex.EncodeToString(wipeNonceB[:]) // proof was signed over wipeNonceA!
+	if rec := call(replayReq); rec.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400 for replayed attestation under different wipeNonce, got %d: %s", rec.Code, rec.Body.String())
+	}
+
 	_, wrongPriv, _ := ed25519.GenerateKey(rand.Reader)
 	forgedReq := baseReq
 	forgedReq.ResidualWonAmount = "0"
-	forgedReq.WipeAttestationHex = makeWipeAttestation(t, wrongPriv, 3, 0x00, 0x01)
+	forgedReq.WipeAttestationHex = makeWipeAttestationV2(t, wrongPriv, wipeNonceA[:], 3, 0x00, 0x01)
 	if recForged := call(forgedReq); recForged.Code != http.StatusBadRequest {
 		t.Fatalf("expected 400 for forged Ed25519 wipe proof, got %d: %s", recForged.Code, recForged.Body.String())
 	}
 
-	// 3. Valid zero-open-order residual KRWC reverse-swap + valid 0x8d wipe proof closes settlement!
-	recOK := call(baseReq)
+	// 3. Valid zero-open-order residual KRWC reverse-swap + valid 120B v2 0x8d wipe proof closes settlement!
+	// Also test bare 64-char hex wipeNonce (without 0x prefix).
+	okReq := baseReq
+	okReq.WipeNonce = hex.EncodeToString(wipeNonceA[:])
+	recOK := call(okReq)
 	if recOK.Code != http.StatusOK {
 		t.Fatalf("expected 200 on full redeem-wipe, got %d: %s", recOK.Code, recOK.Body.String())
 	}
@@ -191,12 +482,135 @@ func TestRentalRedeemWipeEndToEndAndSecurityGuards(t *testing.T) {
 	if s.State != "closed" || !s.WipeVerified || s.WipeProofDigest == "" || s.USDCRedeemed != "10000000" || s.RedeemID == "" || s.TxHash8283 == "" || s.TxHash11155111 == "" {
 		t.Fatalf("unexpected settlement result: %+v", s)
 	}
+	// Verify WonReturnVault.completeRedeem swept locked KRWC back into WonPool on chain 8283!
+	if !sim.IsRedeemCompleted(common.HexToHash(s.RedeemID)) || sim.VaultLockedWon().Sign() != 0 {
+		t.Fatalf("expected WonReturnVault.completeRedeem finalized & vault unlocked, completed=%v locked=%s",
+			sim.IsRedeemCompleted(common.HexToHash(s.RedeemID)), sim.VaultLockedWon().String())
+	}
 
 	// 4. GET retrieves the persisted closed settlement.
 	getRec := httptest.NewRecorder()
 	mux.ServeHTTP(getRec, httptest.NewRequest(http.MethodGet, "/v2/operations/rental/"+branch+"/"+device+"/redeem-wipe", nil))
 	if getRec.Code != http.StatusOK {
 		t.Fatalf("GET redeem-wipe failed: %d %s", getRec.Code, getRec.Body.String())
+	}
+}
+
+func TestRentalRedeemRetryWithNewAssignmentIDAndReceiptNotFinal(t *testing.T) {
+	now := time.Date(2026, 12, 2, 15, 0, 0, 0, time.UTC)
+	clock := func() time.Time { return now }
+	devPub, devPriv, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	branch := "11111111-1111-4111-8111-111111111111"
+	device := "22222222-2222-4222-8222-222222222222"
+	assignmentA := "33333333-3333-4333-8333-333333333331"
+	assignmentB := "33333333-3333-4333-8333-333333333332"
+	boardAddr := "0x2000000000000000000000000000000000000002"
+	returnAddr := "0x1234567890abcdef1234567890abcdef12345678"
+
+	swapper := &trackingReverseSwapper{
+		order: exchange.RedeemSwapOrder{
+			RedeemID:       "0x" + strings.Repeat("cd", 32),
+			USDCAmount:     "5000000",
+			TxHash8283:     "0x" + strings.Repeat("83", 32),
+			TxHash11155111: "0x" + strings.Repeat("11", 32),
+			State:          "completed_8283",
+		},
+	}
+	store := NewMemoryRentalRedeemStore(clock)
+	orch := &RentalRedeemOrchestrator{
+		OpenOrders: &stubOpenOrders{count: 0},
+		Swapper:    swapper,
+		DeviceKeys: func(b, d string) ed25519.PublicKey {
+			if b == branch && d == device {
+				return devPub
+			}
+			return nil
+		},
+		Store:   store,
+		Now:     clock,
+		DevMode: true,
+	}
+
+	// Step 1: Reverse swap only with assignmentA (no wipe attestation yet).
+	step1, err := orch.Execute(context.Background(), branch, device, RentalRedeemWipeRequest{
+		AssignmentID:      assignmentA,
+		Generation:        4,
+		BoardAddr:         boardAddr,
+		ReturnEvmAddr:     returnAddr,
+		ResidualWonAmount: "700000",
+		AuthNonce:         "0x" + strings.Repeat("01", 32),
+		EIP3009AuthSig:    "0x" + strings.Repeat("02", 65),
+	})
+	if err != nil {
+		t.Fatalf("step1 failed: %v", err)
+	}
+	if step1.State != "redeemed_11155111" || step1.AssignmentID != assignmentA || step1.TxHash8283 == "" || step1.TxHash11155111 == "" {
+		t.Fatalf("unexpected step1 result: %+v", step1)
+	}
+
+	// Step 2: Retry / upload wipe attestation with a NEW assignmentB for the same (branch, device, generation=4).
+	wipeNonce := sha256.Sum256([]byte("retry-wipe-nonce"))
+	step2, err := orch.Execute(context.Background(), branch, device, RentalRedeemWipeRequest{
+		AssignmentID:       assignmentB,
+		Generation:         4,
+		BoardAddr:          boardAddr,
+		ReturnEvmAddr:      returnAddr,
+		ResidualWonAmount:  "700000",
+		WipeNonce:          "0x" + hex.EncodeToString(wipeNonce[:]),
+		WipeAttestationHex: makeWipeAttestationV2(t, devPriv, wipeNonce[:], 4, 0x00, 0x01),
+	})
+	if err != nil {
+		t.Fatalf("step2 retry with new assignmentId failed: %v", err)
+	}
+	if step2.AssignmentID != assignmentA || step2.State != "closed" || !step2.WipeVerified ||
+		step2.TxHash8283 != step1.TxHash8283 || step2.TxHash11155111 != step1.TxHash11155111 || step2.RedeemID != step1.RedeemID {
+		t.Fatalf("retry did not preserve canonical settlement state: %+v", step2)
+	}
+	if swapper.called != 1 {
+		t.Fatalf("reverse swap should not re-execute on step2 retry, called=%d", swapper.called)
+	}
+	listed, err := store.List(context.Background(), branch, 10)
+	if err != nil || len(listed) != 1 {
+		t.Fatalf("expected 1 deduplicated record in store, got %d (%v)", len(listed), err)
+	}
+
+	// Mismatched boardAddr for same (branch, device, gen=4) MUST fail.
+	if _, err := orch.Execute(context.Background(), branch, device, RentalRedeemWipeRequest{
+		AssignmentID: assignmentB,
+		Generation:   4,
+		BoardAddr:    "0x2000000000000000000000000000000000000099",
+	}); !errors.Is(err, ErrInvalidRedeemWipeInput) {
+		t.Fatalf("expected ErrInvalidRedeemWipeInput on boardAddr mismatch, got %v", err)
+	}
+
+	// Verify ErrReceiptNotFinal maps to HTTP 202 AWAITING_FINALITY in HandleRedeemWipe.
+	pendingOrch := &RentalRedeemOrchestrator{
+		OpenOrders: &stubOpenOrders{count: 0},
+		Swapper:    &trackingReverseSwapper{err: exchange.ErrReceiptNotFinal},
+		DeviceKeys: orch.DeviceKeys,
+		Store:      NewMemoryRentalRedeemStore(clock),
+		Now:        clock,
+		DevMode:    true,
+	}
+	mux := http.NewServeMux()
+	pendingOrch.Register(mux, nil, "")
+	raw, _ := json.Marshal(RentalRedeemWipeRequest{
+		AssignmentID:      assignmentA,
+		Generation:        5,
+		BoardAddr:         boardAddr,
+		ReturnEvmAddr:     returnAddr,
+		ResidualWonAmount: "700000",
+		AuthNonce:         "0x" + strings.Repeat("01", 32),
+		EIP3009AuthSig:    "0x" + strings.Repeat("02", 65),
+	})
+	rec := httptest.NewRecorder()
+	mux.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/v2/operations/rental/"+branch+"/"+device+"/redeem-wipe", bytes.NewReader(raw)))
+	if rec.Code != http.StatusAccepted || !strings.Contains(rec.Body.String(), "AWAITING_FINALITY") {
+		t.Fatalf("expected 202 AWAITING_FINALITY, got %d: %s", rec.Code, rec.Body.String())
 	}
 }
 
@@ -227,11 +641,17 @@ func TestPostgresRentalRedeemStoreMigration131(t *testing.T) {
 	branch := "99999999-9999-4999-8999-999999999998"
 	tenant := "99999999-9999-4999-8999-999999999997"
 	assignment := "99999999-9999-4999-8999-999999999996"
+	retryAssignment := "99999999-9999-4999-8999-999999999995"
 	if _, err := admin.Exec(ctx, "INSERT INTO ledger.branch VALUES ($1,$2,'Asia/Seoul','04:00') ON CONFLICT DO NOTHING", branch, tenant); err != nil {
 		t.Fatal(err)
 	}
 
-	pool, err := pgxpool.New(ctx, cfg.ConnString()+" user="+role)
+	poolCfg, err := pgxpool.ParseConfig(dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	poolCfg.ConnConfig.User = role
+	pool, err := pgxpool.NewWithConfig(ctx, poolCfg)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -242,12 +662,18 @@ func TestPostgresRentalRedeemStoreMigration131(t *testing.T) {
 	}
 
 	pgStore := &PostgresRentalRedeemStore{DB: pool}
-	_, devPriv, _ := ed25519.GenerateKey(rand.Reader)
-	wipeHex := makeWipeAttestation(t, devPriv, 2, 0x00, 0x01)
-	parsed, err := VerifyWipeAttestation(wipeHex, 2, nil)
+	devPub, devPriv, err := ed25519.GenerateKey(rand.Reader)
 	if err != nil {
 		t.Fatal(err)
 	}
+	wipeNonce := sha256.Sum256([]byte("pg-test-wipe-nonce"))
+	wipeHex := makeWipeAttestationV2(t, devPriv, wipeNonce[:], 2, 0x00, 0x01)
+	parsed, err := VerifyWipeAttestationWithNonce(wipeHex, wipeNonce[:], 2, devPub)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tx8283 := "0x" + strings.Repeat("83", 32)
+	tx11155111 := "0x" + strings.Repeat("11", 32)
 	saved, err := pgStore.Upsert(ctx, RentalRedeemRecord{
 		AssignmentID:       assignment,
 		BranchID:           branch,
@@ -257,15 +683,33 @@ func TestPostgresRentalRedeemStoreMigration131(t *testing.T) {
 		ReturnEvmAddr:      "0x2222222222222222222222222222222222222222",
 		RemainingKRWC:      "0",
 		USDCRedeemed:       "0",
+		TxHash8283:         tx8283,
+		TxHash11155111:     tx11155111,
+		OpenOrders:         0,
 		WipeAttestationHex: wipeHex,
 		WipeProofDigest:    "0x" + hex.EncodeToString(parsed.Digest[:]),
-		State:              "closed",
+		State:              "redeemed_11155111",
 	})
-	if err != nil || saved.State != "closed" || !saved.WipeVerified {
+	if err != nil || saved.State != "redeemed_11155111" || !saved.WipeVerified {
 		t.Fatalf("PostgresRentalRedeemStore.Upsert failed: %+v (%v)", saved, err)
 	}
+	// Retry with a different assignmentId for the same (branch, device, generation=2) must succeed cleanly
+	// and preserve tx_hash_8283 & tx_hash_11155111 via COALESCE.
+	retried, err := pgStore.Upsert(ctx, RentalRedeemRecord{
+		AssignmentID: retryAssignment,
+		BranchID:     branch,
+		DeviceID:     "hw-dev-01",
+		Generation:   2,
+		State:        "closed",
+	})
+	if err != nil || retried.AssignmentID != assignment || retried.State != "closed" ||
+		retried.WipeProofDigest != saved.WipeProofDigest ||
+		retried.TxHash8283 != tx8283 || retried.TxHash11155111 != tx11155111 {
+		t.Fatalf("PostgresRentalRedeemStore retry with new assignmentId failed: %+v (%v)", retried, err)
+	}
 	got, err := pgStore.Get(ctx, branch, "hw-dev-01", 2)
-	if err != nil || got.AssignmentID != assignment || got.WipeProofDigest != saved.WipeProofDigest {
+	if err != nil || got.AssignmentID != assignment || got.WipeProofDigest != saved.WipeProofDigest ||
+		got.TxHash8283 != tx8283 || got.TxHash11155111 != tx11155111 || got.OpenOrders != 0 {
 		t.Fatalf("PostgresRentalRedeemStore.Get failed: %+v (%v)", got, err)
 	}
 }

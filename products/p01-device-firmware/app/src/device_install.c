@@ -17,6 +17,15 @@
 
 #define INSTALL_ID ((psa_key_id_t)0x54b0)
 #define INSTALL_PAYER ((psa_key_id_t)0x54b1)
+#if defined(CONFIG_NU54_HW_V2)
+/* PSA key slot allocation:
+ *   0x54b0 = INSTALL_ID (P-256 ECDSA: mTLS device cert, 0x79, W10 rental review)
+ *   0x54b1 = INSTALL_PAYER (secp256k1 ECDSA: legacy rental payer)
+ *   0x54b2 = SPEND_KEY (secp256k1 ECDSA: legacy spending key)
+ *   0x54b3 = INSTALL_HW_V2_ED25519 (immutable non-exportable Ed25519 hardware identity for 0x85 & 0x8d)
+ */
+#define INSTALL_HW_V2_ED25519 ((psa_key_id_t)0x54b3)
+#endif
 #define INSTALL_FLOOR ((psa_storage_uid_t)0x5453)
 #define INSTALL_REPLAY_FLOOR ((psa_storage_uid_t)0x5454)
 #define INSTALL_STORAGE_MARKER ((psa_storage_uid_t)0x5455)
@@ -62,6 +71,10 @@ static const uint8_t p256_spki_header[] = {
 	0x06, 0x08, 0x2a, 0x86, 0x48, 0xce, 0x3d, 0x03, 0x01, 0x07, 0x03, 0x42, 0x00,
 };
 static uint8_t challenge[32], identity[65], payer[20], offer[NU54_INSTALL_OFFER_SIZE];
+#if defined(CONFIG_NU54_HW_V2)
+static uint8_t hw_v2_ed25519_pub[32];
+static bool hw_v2_ed25519_ready;
+#endif
 static psa_key_id_t authority;
 static nu54_install_policy policy;
 static nu54_install_floor floor;
@@ -310,6 +323,9 @@ int device_install_init(void)
 	}
 	if (generate(INSTALL_ID, PSA_ECC_FAMILY_SECP_R1, ID_ALG, identity) ||
 	    generate(INSTALL_PAYER, PSA_ECC_FAMILY_SECP_K1, PAY_ALG, paying_public)) return -1;
+#if defined(CONFIG_NU54_HW_V2)
+	if (device_install_ed25519_public(hw_v2_ed25519_pub)) return -1;
+#endif
 	if (!(found & NU54_INSTALL_FOUND_KEYS) && put_witness(INSTALL_KEYS_WITNESS)) return -1;
 	if (action == NU54_INSTALL_BOOT_FINISH && put_witness(INSTALL_POLICY_WITNESS)) return -1;
 	policy_witnessed = (found & NU54_INSTALL_FOUND_COMMIT) || action == NU54_INSTALL_BOOT_FINISH;
@@ -858,12 +874,89 @@ int device_install_sign(const uint8_t digest[32], uint8_t signature[64])
 	       PSA_SUCCESS && used == 64 ? 0 : -1;
 }
 
+#if defined(CONFIG_NU54_HW_V2)
+static int ensure_ed25519_identity(void)
+{
+	if (hw_v2_ed25519_ready) return 0;
+	psa_key_attributes_t attrs = PSA_KEY_ATTRIBUTES_INIT;
+	const psa_key_type_t type = PSA_KEY_TYPE_ECC_KEY_PAIR(PSA_ECC_FAMILY_TWISTED_EDWARDS);
+	psa_status_t status = psa_get_key_attributes(INSTALL_HW_V2_ED25519, &attrs);
+	if (status == PSA_ERROR_DOES_NOT_EXIST || status == PSA_ERROR_INVALID_HANDLE) {
+		psa_reset_key_attributes(&attrs);
+		psa_set_key_lifetime(&attrs, PSA_KEY_LIFETIME_PERSISTENT);
+		psa_set_key_id(&attrs, INSTALL_HW_V2_ED25519);
+		psa_set_key_type(&attrs, type);
+		psa_set_key_bits(&attrs, 255);
+		psa_set_key_usage_flags(&attrs, PSA_KEY_USAGE_SIGN_MESSAGE);
+		psa_set_key_algorithm(&attrs, PSA_ALG_PURE_EDDSA);
+		psa_key_id_t created;
+		status = psa_generate_key(&attrs, &created);
+	} else if (status == PSA_SUCCESS &&
+		   (psa_get_key_lifetime(&attrs) != PSA_KEY_LIFETIME_PERSISTENT ||
+		    psa_get_key_type(&attrs) != type || psa_get_key_bits(&attrs) != 255 ||
+		    psa_get_key_algorithm(&attrs) != PSA_ALG_PURE_EDDSA ||
+		    (psa_get_key_usage_flags(&attrs) & (PSA_KEY_USAGE_EXPORT | PSA_KEY_USAGE_COPY)))) {
+		status = PSA_ERROR_NOT_PERMITTED;
+	}
+	psa_reset_key_attributes(&attrs);
+	size_t used = 0;
+	if (status != PSA_SUCCESS ||
+	    psa_export_public_key(INSTALL_HW_V2_ED25519, hw_v2_ed25519_pub, sizeof(hw_v2_ed25519_pub), &used) !=
+		PSA_SUCCESS ||
+	    used != sizeof(hw_v2_ed25519_pub))
+		return -1;
+	hw_v2_ed25519_ready = true;
+	return 0;
+}
+
+int device_install_ed25519_public(uint8_t pub32[32])
+{
+	if (!pub32 || ensure_ed25519_identity()) return -1;
+	memcpy(pub32, hw_v2_ed25519_pub, 32);
+	return 0;
+}
+
+int device_install_ed25519_sign(const uint8_t *msg, size_t len, uint8_t sig64[64])
+{
+	size_t used = 0;
+	if (!msg || !len || !sig64 || ensure_ed25519_identity()) return -1;
+	return psa_sign_message(INSTALL_HW_V2_ED25519, PSA_ALG_PURE_EDDSA, msg, len, sig64, 64, &used) ==
+		       PSA_SUCCESS &&
+	       used == 64 ? 0 : -1;
+}
+
+int device_install_ed25519_verify(const uint8_t pub32[32], const uint8_t *msg, size_t len, const uint8_t sig64[64])
+{
+	if (!pub32 || !msg || !len || !sig64) return -1;
+	psa_key_attributes_t attrs = PSA_KEY_ATTRIBUTES_INIT;
+	psa_key_id_t key = 0;
+	psa_set_key_type(&attrs, PSA_KEY_TYPE_ECC_PUBLIC_KEY(PSA_ECC_FAMILY_TWISTED_EDWARDS));
+	psa_set_key_bits(&attrs, 255);
+	psa_set_key_usage_flags(&attrs, PSA_KEY_USAGE_VERIFY_MESSAGE);
+	psa_set_key_algorithm(&attrs, PSA_ALG_PURE_EDDSA);
+	psa_status_t st = psa_import_key(&attrs, pub32, 32, &key);
+	psa_reset_key_attributes(&attrs);
+	if (st != PSA_SUCCESS) return -1;
+	psa_status_t v = psa_verify_message(key, PSA_ALG_PURE_EDDSA, msg, len, sig64, 64);
+	psa_status_t d = psa_destroy_key(key);
+	return (v == PSA_SUCCESS && d == PSA_SUCCESS) ? 0 : -1;
+}
+#endif
+
 #if defined(CONFIG_NU54_SPENDING_PROFILE)
 int device_install_account_statement(const uint8_t *statement, size_t length, uint8_t signature[64])
 {
 	uint8_t digest[32];
+	if (!device_install_policy()) return -1;
+#if defined(CONFIG_NU54_HW_V2)
+	/* Unify 0x85 (203-byte NU54 account address v2) onto non-exportable Ed25519 identity (0x54b3),
+	 * while preserving legacy 0x79 (NU54_ACCOUNT_STATEMENT_SIZE) on P-256 INSTALL_ID (0x54b0). */
+	if (length == NU54_SPEND_STATEMENT_SIZE) {
+		return device_install_ed25519_sign(statement, length, signature);
+	}
+#endif
 	/* The first account (0x79) or any account of the seed (0x85); their domains differ. */
-	return (length == NU54_ACCOUNT_STATEMENT_SIZE || length == NU54_SPEND_STATEMENT_SIZE) && device_install_policy() &&
+	return (length == NU54_ACCOUNT_STATEMENT_SIZE || length == NU54_SPEND_STATEMENT_SIZE) &&
 	       !hash(statement, length, digest) ?
 	       sign_installation_review(digest, signature) : -1;
 }

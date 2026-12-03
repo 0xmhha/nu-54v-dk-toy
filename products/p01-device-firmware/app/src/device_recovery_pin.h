@@ -18,6 +18,8 @@ int device_recovery_pin_guarded(bool virgin, device_pin_guard guard, void *conte
 /* Seconds until the PIN may be entered again; 0 when it may. Negative when unreadable. One of the
  * two values below when the PIN is locked for good (ten wrong ones in a row, nu54_pin_locked). */
 int32_t device_recovery_pin_wait(void);
+/* Current consecutive wrong PIN failure count (0..10); 0 when no PIN record exists yet. */
+uint8_t device_recovery_pin_fail_count(void);
 #define DEVICE_PIN_LOCKED INT32_MAX
 #define DEVICE_PIN_LOCKED_RETURNED (INT32_MAX - 1) /* and the board signed the return since */
 #define DEVICE_PIN_IS_LOCKED(wait) ((wait) >= DEVICE_PIN_LOCKED_RETURNED)

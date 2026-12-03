@@ -77,15 +77,22 @@ static int links_lock, adv_lock;
 struct bt_conn {bool engaged, dropped;};
 enum air {AIR_NONE, AIR_WINDOW, AIR_OWNER};
 static enum air on_air;
-static unsigned air_interval, start_failures, starts;
+static unsigned air_interval, start_failures, starts, update_failures, updates;
 struct adv_param {unsigned min, max;};
 static const struct adv_param window_param = {0x30, 0x60};
 static const int ad_pilot[2], ad_pairing[3], sd_pairing[2], ad_payment[2];
-/* The owner's scan response (ble_links.c): built before each owner start; its name is tested in
- * test_adv_schedule.c (nu54_adv_owner_name). */
+/* The owner's scan response (ble_links.c): built before each owner start or live refresh;
+ * its state bit0 tracks device_pilot_window_open() via nu54_adv_owner_state(). */
+static uint8_t owner_state[NU54_ADV_OWNER_STATE_SIZE];
+static uint8_t air_owner_state[NU54_ADV_OWNER_STATE_SIZE];
+static bool window_open;
 static const int sd_owner[2];
 static unsigned scan_responses;
-static void owner_scan_response(void) { ++scan_responses; }
+static void owner_scan_response(void)
+{
+	++scan_responses;
+	nu54_adv_owner_state(window_open, owner_state);
+}
 #define BT_LE_ADV_OPT_CONN 0
 #define BT_LE_ADV_CONN_FAST_1 (&window_param)
 #define BT_LE_ADV_PARAM(options, minimum, maximum, peer) (&(const struct adv_param){.min = (minimum), .max = (maximum)})
@@ -100,12 +107,28 @@ static int adv_start(const struct adv_param *param, const int *ad)
 	if (on_air != AIR_NONE) return -EALREADY;
 	on_air = param == &window_param ? AIR_WINDOW : AIR_OWNER;
 	air_interval = param->min;
+	memcpy(air_owner_state, owner_state, sizeof(air_owner_state));
 	return 0;
 }
 #define bt_le_adv_start(param, ad, ad_count, sd, sd_count) ((void)(sd), adv_start(param, (const int *)(ad)))
+static int bt_le_adv_update_data(const int *ad, size_t ad_count, const int *sd, size_t sd_count)
+{
+	(void)ad_count;
+	(void)sd_count;
+	++updates;
+	assert(ad == ad_pilot && sd == sd_owner);
+	if (update_failures) {
+		--update_failures;
+		return -EAGAIN;
+	}
+	if (on_air == AIR_NONE) return -EAGAIN;
+	memcpy(air_owner_state, owner_state, sizeof(air_owner_state));
+	return 0;
+}
 static int bt_le_adv_stop(void)
 {
 	on_air = AIR_NONE;
+	memset(air_owner_state, 0, sizeof(air_owner_state));
 	return 0;
 }
 #define bt_conn_ref(conn) (conn)
@@ -142,6 +165,7 @@ static void status_led_mode(bool on) { lamp_mode = on; }
 int ble_links_owner_wait(bool on);
 int ble_links_payment_mode(uint32_t seconds);
 bool ble_links_payment_advertising(void);
+int ble_links_refresh_owner_adv(void);
 #include "board_links.h"
 
 /* ---- cases ---- */
@@ -150,9 +174,12 @@ static void restart(bool without_owner)
 	memset(links, 0, sizeof(links));
 	for (size_t i = 0; i < ARRAY_SIZE(works); ++i) works[i]->pending = false;
 	payment_mode = pairing_mode = lamp_mode = owner_absent = false;
+	window_open = false;
+	memset(owner_state, 0, sizeof(owner_state));
+	memset(air_owner_state, 0, sizeof(air_owner_state));
 	advertising = NU54_ADV_SET_NONE;
 	on_air = AIR_NONE;
-	adv_failures = start_failures = starts = 0;
+	adv_failures = start_failures = starts = update_failures = updates = scan_responses = 0;
 	memset(&owner_wait, 0, sizeof(owner_wait));
 	if (without_owner) assert(!ble_links_owner_wait(true));
 	advance(1);
@@ -360,6 +387,86 @@ static void test_the_phone_learns_what_is_on_the_air(void)
 	assert(!platform_payment_mode(NULL, 1, 120) && advertising == NU54_ADV_SET_PAYMENT && ble_links_payment_advertising());
 }
 
+/* H-06: Closing SW4's enrollment window early (e.g. on install completion) immediately clears
+ * owner_state bit0 on the air instead of leaving it set until the 120 s advertising timer ends. */
+static void test_owner_adv_refresh_on_window_close(void)
+{
+	struct bt_conn station, second;
+
+	/* 1. SW4 opens the window, station connects, board keeps advertising on the second slot
+	 * with owner_state bit0 = 1. Installation finishes early -> refresh immediately clears bit0. */
+	restart(false);
+	window_open = true;
+	assert(!ble_links_payment_mode(120));
+	assert(on_air == AIR_WINDOW && (air_owner_state[4] & NU54_ADV_OWNER_STATE_WINDOW));
+	connect(&station);
+	assert(on_air == AIR_WINDOW && (air_owner_state[4] & NU54_ADV_OWNER_STATE_WINDOW));
+	const unsigned starts_before = starts;
+	const unsigned updates_before = updates;
+	window_open = false;
+	assert(!ble_links_refresh_owner_adv());
+	assert(on_air == AIR_WINDOW && advertising == NU54_ADV_SET_PAYMENT);
+	assert(updates == updates_before + 1 && starts == starts_before);
+	assert((air_owner_state[4] & NU54_ADV_OWNER_STATE_WINDOW) == 0);
+	/* Even if SW4 is pressed again before the 120 s timer expires, refresh sets bit0 back on air. */
+	window_open = true;
+	assert(!ble_links_refresh_owner_adv());
+	assert((air_owner_state[4] & NU54_ADV_OWNER_STATE_WINDOW) == NU54_ADV_OWNER_STATE_WINDOW);
+	window_open = false;
+	assert(!ble_links_refresh_owner_adv());
+	assert((air_owner_state[4] & NU54_ADV_OWNER_STATE_WINDOW) == 0);
+
+	/* 2. Owner-wait advertising (fast and slow): live refresh clears bit0 without altering interval. */
+	restart(true);
+	window_open = true;
+	assert(!ble_links_refresh_owner_adv());
+	assert(on_air == AIR_OWNER && air_interval == 160 && (air_owner_state[4] & NU54_ADV_OWNER_STATE_WINDOW));
+	advance(30000);
+	assert(on_air == AIR_OWNER && air_interval == 1600 && (air_owner_state[4] & NU54_ADV_OWNER_STATE_WINDOW));
+	window_open = false;
+	assert(!ble_links_refresh_owner_adv());
+	assert(on_air == AIR_OWNER && air_interval == 1600 && (air_owner_state[4] & NU54_ADV_OWNER_STATE_WINDOW) == 0);
+
+	/* 3. Controller rejects live update (-EAGAIN): falls back to advertise() restart with bit0 cleared. */
+	restart(false);
+	window_open = true;
+	assert(!ble_links_payment_mode(120));
+	assert(on_air == AIR_WINDOW && (air_owner_state[4] & NU54_ADV_OWNER_STATE_WINDOW));
+	update_failures = 1;
+	const unsigned fallback_starts = starts;
+	window_open = false;
+	assert(!ble_links_refresh_owner_adv());
+	assert(starts == fallback_starts + 1 && on_air == AIR_WINDOW && advertising == NU54_ADV_SET_PAYMENT);
+	assert((air_owner_state[4] & NU54_ADV_OWNER_STATE_WINDOW) == 0);
+
+	/* 4. Live update fails AND restart temporarily fails: retry work brings fresh bit0 = 0 on air. */
+	restart(false);
+	window_open = true;
+	assert(!ble_links_payment_mode(120));
+	update_failures = 1;
+	start_failures = 1;
+	window_open = false;
+	assert(ble_links_refresh_owner_adv() == -EAGAIN);
+	assert(on_air == AIR_NONE && adv_retry_work.pending);
+	advance(150);
+	assert(on_air == AIR_WINDOW && advertising == NU54_ADV_SET_PAYMENT);
+	assert((air_owner_state[4] & NU54_ADV_OWNER_STATE_WINDOW) == 0);
+
+	/* 5. No advertising on air (both slots taken): refresh is a no-op; next start uses fresh bit0 = 0. */
+	restart(false);
+	window_open = true;
+	assert(!ble_links_payment_mode(120));
+	connect(&station);
+	connect(&second);
+	assert(on_air == AIR_NONE && advertising == NU54_ADV_SET_NONE);
+	const unsigned idle_updates = updates;
+	window_open = false;
+	assert(!ble_links_refresh_owner_adv());
+	assert(updates == idle_updates && on_air == AIR_NONE);
+	leave(&second);
+	assert(on_air == AIR_WINDOW && (air_owner_state[4] & NU54_ADV_OWNER_STATE_WINDOW) == 0);
+}
+
 int main(void)
 {
 	test_owner_wait_by_itself();
@@ -368,6 +475,7 @@ int main(void)
 	test_busy_air_does_not_stop_the_check();
 	test_window_survives_a_failed_start();
 	test_the_phone_learns_what_is_on_the_air();
+	test_owner_adv_refresh_on_window_close();
 	puts("owner wait links ok");
 	return 0;
 }

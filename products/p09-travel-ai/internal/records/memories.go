@@ -271,14 +271,7 @@ func GenerateTripRecap(
 	}
 	sort.Strings(uniqueRegions)
 
-	topMood := "happy"
-	topMoodCount := -1
-	for mood, count := range moodCounts {
-		if count > topMoodCount || (count == topMoodCount && mood < topMood) {
-			topMood = mood
-			topMoodCount = count
-		}
-	}
+	topMood := computeTopMood(moodCounts)
 
 	highlights := selectRecapHighlights(ordered, 5)
 	tripTitle := strings.TrimSpace(customTitle)
@@ -315,6 +308,21 @@ func GenerateTripRecap(
 		ShareableMarkdown: markdown,
 		GeneratedAt:       now.UTC(),
 	}
+}
+
+func computeTopMood(moodCounts map[string]int) string {
+	topMood := "happy"
+	topMoodCount := -1
+	for mood, count := range moodCounts {
+		if !validMoods[mood] {
+			continue
+		}
+		if count > topMoodCount || (count == topMoodCount && mood < topMood) {
+			topMood = mood
+			topMoodCount = count
+		}
+	}
+	return topMood
 }
 
 func selectRecapHighlights(ordered []TravelMemory, limit int) []RecapHighlight {
@@ -642,13 +650,13 @@ func (s *Service) latestRecap(ctx context.Context, subject string) (TripRecap, b
 		moodRaw       []byte
 		highlightsRaw []byte
 	)
-	err := s.pool.QueryRow(ctx, `SELECT id::text, consent_revision, trip_title, preferred_lang,
+	err := s.pool.QueryRow(ctx, `SELECT id::text, consent_revision, consent_purpose, trip_title, preferred_lang,
 		start_at, end_at, total_places, total_distance_km, total_spent_won, total_tax_saved_won,
-		mood_summary, highlights, narrative_summary, farewell_message, shareable_markdown, generated_at
+		mood_summary, top_mood, highlights, narrative_summary, farewell_message, shareable_markdown, generated_at
 		FROM travel_private.latest_trip_recap($1)`, subject).Scan(
-		&recap.ID, &recap.ConsentRevision, &recap.TripTitle, &recap.PreferredLang,
+		&recap.ID, &recap.ConsentRevision, &recap.ConsentPurpose, &recap.TripTitle, &recap.PreferredLang,
 		&recap.StartAt, &recap.EndAt, &recap.TotalPlaces, &recap.TotalDistanceKm,
-		&recap.TotalSpentKRW, &recap.TotalTaxSavedKRW, &moodRaw, &highlightsRaw,
+		&recap.TotalSpentKRW, &recap.TotalTaxSavedKRW, &moodRaw, &recap.TopMood, &highlightsRaw,
 		&recap.NarrativeSummary, &recap.FarewellMessage, &recap.ShareableMarkdown, &recap.GeneratedAt,
 	)
 	if errors.Is(err, pgx.ErrNoRows) {
@@ -663,8 +671,14 @@ func (s *Service) latestRecap(ctx context.Context, subject string) (TripRecap, b
 	if len(highlightsRaw) > 0 {
 		_ = json.Unmarshal(highlightsRaw, &recap.Highlights)
 	}
+	if recap.ConsentPurpose == "" {
+		recap.ConsentPurpose = "memories"
+	}
 	if recap.MoodSummary == nil {
 		recap.MoodSummary = map[string]int{}
+	}
+	if recap.TopMood == "" {
+		recap.TopMood = computeTopMood(recap.MoodSummary)
 	}
 	if recap.Highlights == nil {
 		recap.Highlights = []RecapHighlight{}
@@ -805,6 +819,33 @@ func (s *Service) getRecapHandler(w http.ResponseWriter, r *http.Request) {
 		reply(w, http.StatusNotFound, map[string]string{"error": "recap_not_found"})
 		return
 	}
+	// Normalize persisted recap fields so GET /v1/private/recap always matches generateRecapHandler.
+	if recap.ConsentPurpose == "" {
+		recap.ConsentPurpose = "memories"
+	}
+	if recap.MoodSummary == nil {
+		recap.MoodSummary = map[string]int{}
+	}
+	if recap.TopMood == "" {
+		recap.TopMood = computeTopMood(recap.MoodSummary)
+	}
+	if recap.Highlights == nil {
+		recap.Highlights = []RecapHighlight{}
+	}
+	if recap.TotalPlaces < 0 {
+		recap.TotalPlaces = 0
+	}
+	if math.IsNaN(recap.TotalDistanceKm) || math.IsInf(recap.TotalDistanceKm, 0) || recap.TotalDistanceKm < 0 {
+		recap.TotalDistanceKm = 0
+	} else {
+		recap.TotalDistanceKm = round2(recap.TotalDistanceKm)
+	}
+	if recap.TotalSpentKRW < 0 {
+		recap.TotalSpentKRW = 0
+	}
+	if recap.TotalTaxSavedKRW < 0 {
+		recap.TotalTaxSavedKRW = 0
+	}
 	// Enrich route polyline dynamically from currently active, non-fenced memories.
 	if memories, mErr := s.listMemories(ctx, actor.Subject); mErr == nil {
 		waypoints, _ := BuildRoutePolyline(memories)
@@ -821,6 +862,12 @@ func (s *Service) getRecapHandler(w http.ResponseWriter, r *http.Request) {
 		}
 		sort.Strings(regions)
 		recap.UniqueRegions = regions
+	}
+	if recap.RoutePolyline == nil {
+		recap.RoutePolyline = []RouteWaypoint{}
+	}
+	if recap.UniqueRegions == nil {
+		recap.UniqueRegions = []string{}
 	}
 	reply(w, http.StatusOK, map[string]TripRecap{"recap": recap})
 }

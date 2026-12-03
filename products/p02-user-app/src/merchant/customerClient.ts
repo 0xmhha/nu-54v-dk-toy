@@ -36,7 +36,8 @@ export function orderProgress(order: OpenOrder, view: CommerceOrder): OrderProgr
       escrow.escrow !== order.escrow || escrow.merchantId !== order.merchantId) return undefined;
   const {stage, claimableAt, resolveBy, payout, refund, pendingAction} = escrow;
   return {stage, claimableAt, resolveBy, payout, refund, pendingAction,
-    pickupNo: view.pickupNo ?? order.pickupNo, pickup: view.payment?.pickupStage ?? order.pickup};
+    pickupNo: view.pickupNo ?? order.pickupNo, pickup: view.payment?.pickupStage ?? order.pickup,
+    ...(view.taxBreakdown ? {taxBreakdown: view.taxBreakdown} : {})};
 }
 
 /** Writes a status down and announces once that the goods are ready. */

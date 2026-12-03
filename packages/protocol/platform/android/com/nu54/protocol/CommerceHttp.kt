@@ -177,8 +177,15 @@ class CommerceHttp(context: Context, private val slots: Set<String>) {
     }
 
     fun exchangeTravel(method:String, path:String, envelope:String):String {
-        require(method in setOf("GET","POST") && path.matches(Regex(
-            "/(?:consents|records(?:/[a-f0-9-]{36})?|visits|reviews|transcriptions|erasure(?:/[a-f0-9-]{36})?|itineraries/(?:preview|apply|generate|[a-f0-9-]{36}))")))
+        val legacy=method in setOf("GET","POST") && path.matches(Regex(
+            "/(?:consents|records(?:/[a-f0-9-]{36})?|visits|reviews|transcriptions|erasure(?:/[a-f0-9-]{36})?|itineraries/(?:preview|apply|generate|[a-f0-9-]{36}))"))
+        val v3=when(method) {
+            "GET" -> path.matches(Regex("/(?:profile|concierge/sessions/[0-9a-f-]{36}|memories|recap)"))
+            "PUT" -> path=="/profile"
+            "POST" -> path.matches(Regex("/(?:recommendations/hybrid|places/nearby|concierge/(?:sessions|messages|escalate)|memories|recap/generate)"))
+            else -> false
+        }
+        require(legacy || v3)
         return exchangeAt("travel",method,path,envelope,1_400_000)
     }
 
@@ -296,7 +303,8 @@ class CommerceHttp(context: Context, private val slots: Set<String>) {
 
     private fun exchangeAt(slot:String,method:String,path:String,envelope:String,maxSize:Int,profileDigest:String?=null):String {
         val payload=envelope.encodeToByteArray()
-        require(if(method=="GET") payload.isEmpty() else payload.size in 2..maxSize)
+        val hasBody=method=="POST" || method=="PUT"
+        require(if(method=="GET") payload.isEmpty() else hasBody && payload.size in 2..maxSize)
         val raw=load(slot)
         if (profileDigest != null) {
             val current=MessageDigest.getInstance("SHA-256").digest(raw.encodeToByteArray())
@@ -326,16 +334,16 @@ class CommerceHttp(context: Context, private val slots: Set<String>) {
             connection.hostnameVerifier=javax.net.ssl.HostnameVerifier { name, session ->
                 name==host && session.protocol=="TLSv1.3" && HttpsURLConnection.getDefaultHostnameVerifier().verify(name,session)
             }
-            connection.doOutput=method=="POST"
+            connection.doOutput=hasBody
             connection.instanceFollowRedirects=false
             connection.connectTimeout=5000
-            connection.readTimeout=if(path=="/itineraries/generate") 70000 else 7000
+            connection.readTimeout=if(path in setOf("/itineraries/generate","/recommendations/hybrid","/concierge/messages","/recap/generate")) 70000 else 7000
             connection.requestMethod=method
             connection.setRequestProperty("Content-Type","application/json")
             connection.setRequestProperty("Cache-Control","no-store")
-            if(method=="POST") connection.outputStream.use { it.write(payload) }
+            if(hasBody) connection.outputStream.use { it.write(payload) }
             val status=connection.responseCode
-            require(status in setOf(200,400,409,503))
+            require(status in setOf(200,400,409,503) || (slot=="travel" && status==404))
             val stream=(if(status==200) connection.inputStream else connection.errorStream) ?: error("missing response")
             return readCapped(stream,32768)
         } finally {

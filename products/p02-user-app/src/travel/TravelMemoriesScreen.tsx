@@ -3,6 +3,7 @@ import {Pressable, ScrollView, Share, StyleSheet, Text, TextInput, View} from 'r
 import {Card, Chip, KitButton, Row} from '../ui/kit.tsx';
 import {color, font, inputPlaceholder, radius, space, type} from '../ui/theme.ts';
 import type {Place} from './catalog.ts';
+import {activeConsentFor, type Consent, type Purpose} from './privateClient.ts';
 import {
   formatDistanceKm,
   formatKrwInteger,
@@ -17,11 +18,38 @@ import {
 export type TravelMemoriesScreenProps = {
   client?: TravelV3Client;
   consentRevision?: number;
+  consentExpiresAt?: string;
+  consentPurpose?: 'memories' | 'memory_journal';
+  consents?: Consent[];
+  onGrantConsent?: (purpose: Purpose) => Promise<Consent | undefined>;
   initialPlace?: Place;
   initialLang?: 'ko' | 'en';
   onShareRecap?: (markdown: string) => void;
   onBack?: () => void;
 };
+
+/** Caps requested memory retention timestamp `deleteAfter` so it never exceeds active consent expiry `consentExpiresAt`. */
+export function capDeleteAfterToConsent(desiredIso: string, consentExpiresAt?: string): string {
+  const desiredMs = Date.parse(desiredIso);
+  const consentMs = consentExpiresAt ? Date.parse(consentExpiresAt) : Number.NaN;
+  if (Number.isFinite(consentMs) && (!Number.isFinite(desiredMs) || consentMs < desiredMs)) {
+    return new Date(consentMs).toISOString();
+  }
+  return Number.isFinite(desiredMs) ? new Date(desiredMs).toISOString() : new Date(Date.now() + 30 * 24 * 3600_000).toISOString();
+}
+
+function makeMemoryConsentUuid(): string {
+  const bytes = new Uint8Array(16);
+  if (typeof crypto !== 'undefined' && typeof crypto.getRandomValues === 'function') {
+    crypto.getRandomValues(bytes);
+  } else {
+    for (let i = 0; i < 16; i++) bytes[i] = (i * 31 + 13) & 0xff;
+  }
+  bytes[6] = (bytes[6] & 0x0f) | 0x40;
+  bytes[8] = (bytes[8] & 0x3f) | 0x80;
+  const h = Array.from(bytes, b => b.toString(16).padStart(2, '0')).join('');
+  return `${h.slice(0, 8)}-${h.slice(8, 12)}-${h.slice(12, 16)}-${h.slice(16, 20)}-${h.slice(20)}`;
+}
 
 const MOOD_OPTIONS: {value: MemoryMood; ko: string; en: string}[] = [
   {value: 'happy', ko: '행복해요', en: 'Happy'},
@@ -54,13 +82,19 @@ function shortDate(iso?: string): string {
 
 export function TravelMemoriesScreen({
   client: providedClient,
-  consentRevision = 1,
+  consentRevision: explicitConsentRevision,
+  consentExpiresAt: explicitConsentExpiresAt,
+  consentPurpose: explicitConsentPurpose,
+  consents: providedConsents,
+  onGrantConsent,
   initialPlace,
   initialLang = 'ko',
   onShareRecap,
   onBack,
 }: TravelMemoriesScreenProps) {
   const [client] = useState(() => providedClient ?? new TravelV3Client());
+  const [consents, setConsents] = useState<Consent[]>(providedConsents ?? []);
+  const [consentsChecked, setConsentsChecked] = useState(providedConsents !== undefined);
   const [lang, setLang] = useState<'ko' | 'en'>(initialLang);
   const [summary, setSummary] = useState<ListMemoriesResponse>({
     memories: [],
@@ -82,6 +116,70 @@ export function TravelMemoriesScreen({
   const [errorText, setErrorText] = useState('');
 
   const ko = lang === 'ko';
+
+  useEffect(() => {
+    if (providedConsents !== undefined) {
+      setConsents(providedConsents);
+      setConsentsChecked(true);
+    }
+  }, [providedConsents]);
+
+  useEffect(() => {
+    if (providedConsents !== undefined || typeof client.getConsents !== 'function') return;
+    let active = true;
+    client
+      .getConsents()
+      .then(list => {
+        if (!active) return;
+        setConsents(list);
+        setConsentsChecked(true);
+      })
+      .catch(() => {
+        // Standalone mocks may not expose /consents.
+      });
+    return () => {
+      active = false;
+    };
+  }, [client, providedConsents]);
+
+  const activeMemoryConsent = activeConsentFor(consents, 'memories', 'memory_journal');
+  const effectiveConsentRevision = explicitConsentRevision ?? activeMemoryConsent?.revision;
+  const effectiveConsentExpiresAt = explicitConsentExpiresAt ?? activeMemoryConsent?.expiresAt;
+  const effectiveConsentPurpose: 'memories' | 'memory_journal' =
+    explicitConsentPurpose ?? (activeMemoryConsent?.purpose === 'memory_journal' ? 'memory_journal' : 'memories');
+  const missingConsent = consentsChecked && effectiveConsentRevision === undefined;
+
+  async function grantMemoryConsent(): Promise<void> {
+    if (busy) return;
+    setBusy(true);
+    setErrorText('');
+    try {
+      let granted: Consent | undefined;
+      if (onGrantConsent) {
+        granted = await onGrantConsent('memories');
+      } else if (typeof client.grantConsent === 'function') {
+        const prev = consents.find(c => c.purpose === 'memories' || c.purpose === 'memory_journal');
+        granted = await client.grantConsent({
+          purpose: 'memories',
+          expectedRevision: prev?.revision ?? 0,
+          policyVersion: prev?.policyVersion ?? 1,
+          recipient: prev?.recipient ?? 'travel-records',
+          requestKey: makeMemoryConsentUuid(),
+          accept: true,
+          expiresAt: new Date(Date.now() + 90 * 24 * 3600_000).toISOString(),
+        });
+      }
+      if (granted) {
+        setConsents(prev => [...prev.filter(c => c.purpose !== granted!.purpose), granted!]);
+        setConsentsChecked(true);
+        setNotice(ko ? '여행 동선·기억 저장 동의를 완료했습니다.' : 'Travel memories consent granted.');
+      }
+    } catch {
+      setErrorText(ko ? '기억 저장 동의를 완료하지 못했습니다.' : 'Could not grant travel memories consent.');
+    } finally {
+      setBusy(false);
+    }
+  }
 
   const refresh = useCallback(async () => {
     const listed = await client.listMemories();
@@ -114,13 +212,19 @@ export function TravelMemoriesScreen({
   async function saveMemory() {
     const trimmedTitle = title.trim();
     if (!trimmedTitle || busy) return;
+    if (missingConsent) {
+      setErrorText(ko ? '먼저 여행 기억 저장 동의가 필요합니다.' : 'Memories consent is required before saving.');
+      return;
+    }
     setBusy(true);
     setErrorText('');
     setNotice('');
     try {
+      const desiredDeleteAfter = new Date(Date.now() + 90 * 24 * 3600_000).toISOString();
+      const deleteAfter = capDeleteAfterToConsent(desiredDeleteAfter, effectiveConsentExpiresAt);
       const payload: TravelMemory = {
-        consentRevision,
-        consentPurpose: 'memories',
+        consentRevision: effectiveConsentRevision ?? 1,
+        consentPurpose: effectiveConsentPurpose,
         ...(initialPlace?.id ? {placeId: initialPlace.id} : {}),
         region: region.trim() || 'seoul',
         title: trimmedTitle,
@@ -131,6 +235,7 @@ export function TravelMemoriesScreen({
         visitedAt: new Date().toISOString(),
         expenseKrw: parseNonNegativeInt(expenseText),
         taxSavedKrw: parseNonNegativeInt(taxSavedText),
+        deleteAfter,
       };
       await client.addMemory(payload);
       await refresh();
@@ -148,13 +253,17 @@ export function TravelMemoriesScreen({
 
   async function generateKoreaRecap() {
     if (busy) return;
+    if (missingConsent) {
+      setErrorText(ko ? '먼저 여행 기억 저장 동의가 필요합니다.' : 'Memories consent is required before generating recap.');
+      return;
+    }
     setBusy(true);
     setErrorText('');
     setNotice('');
     try {
       const generated = await client.generateRecap({
-        consentRevision,
-        consentPurpose: 'memories',
+        consentRevision: effectiveConsentRevision ?? 1,
+        consentPurpose: effectiveConsentPurpose,
         ...(tripTitle.trim() ? {tripTitle: tripTitle.trim()} : {}),
         preferredLang: lang,
       });
@@ -212,6 +321,27 @@ export function TravelMemoriesScreen({
             : 'Keep your visited stops, moods, KRWC spend, and Instant Tax-Free savings in a timeline and create a Korea Trip Memory Card.'}
         </Text>
       </Card>
+
+      {missingConsent && (
+        <Card style={styles.consentBanner} testID="memories-consent-banner">
+          <Text style={type.label}>
+            {ko ? '여행 동선·기억 저장 동의가 필요합니다' : 'Consent Required for Travel Memories'}
+          </Text>
+          <Text style={type.small}>
+            {ko
+              ? '방문 기록과 한국 여행 리캡 카드를 저장하려면 아래 버튼으로 동의를 완료해 주세요.'
+              : 'Grant memories consent below to log visited stops and generate your Korea Trip Recap.'}
+          </Text>
+          <KitButton
+            label={busy ? (ko ? '동의 처리 중...' : 'Granting Consent...') : ko ? '기억 저장 동의하고 시작하기' : 'Grant Memories Consent'}
+            run={() => {
+              grantMemoryConsent().catch(() => {});
+            }}
+            disabled={busy}
+            testID="memories-grant-consent-btn"
+          />
+        </Card>
+      )}
 
       {/* Travel Stats Summary */}
       <View testID="memories-stats">
@@ -499,6 +629,7 @@ const styles = StyleSheet.create({
   noticeText: {fontFamily: font, fontSize: 14, fontWeight: '700', color: color.deep},
   errorBox: {backgroundColor: color.dangerBg, borderRadius: radius.m, padding: 12},
   errorText: {fontFamily: font, fontSize: 14, color: color.danger},
+  consentBanner: {backgroundColor: color.amberBg, borderColor: color.amber},
   timeline: {gap: 10},
   timelineItem: {
     borderLeftWidth: 3,

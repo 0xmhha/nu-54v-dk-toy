@@ -91,6 +91,12 @@ int device_install_sign(const uint8_t [32], uint8_t [64]);
 /* Signs only the fixed-size account statement with the board identity key. */
 int device_install_account_statement(const uint8_t *statement, size_t length, uint8_t [64]);
 #endif
+#if defined(CONFIG_NU54_HW_V2)
+/* Non-exportable persistent Ed25519 hardware identity key (PSA slot 0x54b3) unified across 0x85 & 0x8d. */
+int device_install_ed25519_public(uint8_t pub32[32]);
+int device_install_ed25519_sign(const uint8_t *msg, size_t len, uint8_t sig64[64]);
+int device_install_ed25519_verify(const uint8_t pub32[32], const uint8_t *msg, size_t len, const uint8_t sig64[64]);
+#endif
 int device_install_independent_finality_key(const uint8_t [65]);
 bool device_install_independent_peer(const uint8_t [32]);
 int device_install_verify_recovery(const uint8_t *, size_t, const uint8_t [64]);

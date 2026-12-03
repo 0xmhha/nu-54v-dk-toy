@@ -5,6 +5,7 @@ import (
 	"context"
 	"crypto/hmac"
 	"crypto/sha256"
+	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -12,6 +13,7 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"os"
 	"regexp"
 	"strconv"
 	"strings"
@@ -26,6 +28,7 @@ const (
 	escalationHTTPTimeout = 4 * time.Second
 	maxConciergeBodyRunes = 4000
 	maxEscalationAttempts = 10
+	maxP05SupportTextLen  = 2000
 )
 
 var (
@@ -48,7 +51,7 @@ var (
 	piiPassportRe   = regexp.MustCompile(`\b[A-Z]{1,2}[0-9]{7,9}\b`)
 	piiCardRe       = regexp.MustCompile(`\b(?:\d[ \-]?){13,19}\b`)
 	piiPhoneRe      = regexp.MustCompile(`(?:\+\d{1,3}[\s\-]?)?(?:\(?\d{2,4}\)?[\s\-])\d{3,4}[\s\-]\d{4}\b|\b01[016789]\d{7,8}\b`)
-	piiCoordsRe     = regexp.MustCompile(`-?\d{1,2}\.\d{4,}\s*,\s*-?\d{1,3}\.\d{4,}`)
+	piiCoordsRe     = regexp.MustCompile(`-?\d{1,2}\.\d{3,}\s*,\s*-?\d{1,3}\.\d{3,}`)
 	piiMnemonicRe   = regexp.MustCompile(`(?i)\b(?:seed\s*phrase|mnemonic|recovery\s*phrase|니모닉|시드\s*구문)\s*[:=\-]?\s*([a-z]+\s+){5,23}[a-z]+\b`)
 )
 
@@ -93,6 +96,44 @@ func MapToP05SupportCategory(category string) string {
 	default:
 		return "general"
 	}
+}
+
+// MapToP05SupportSeverity normalizes severity strictly to P05 ledger.support_ticket allowed values.
+func MapToP05SupportSeverity(severity string) string {
+	switch severity {
+	case "low", "medium", "high", "critical":
+		return severity
+	default:
+		return "medium"
+	}
+}
+
+func truncateRunes(s string, maxRunes int) string {
+	if maxRunes <= 0 || utf8.RuneCountInString(s) <= maxRunes {
+		return s
+	}
+	count := 0
+	for i := range s {
+		if count == maxRunes {
+			return s[:i]
+		}
+		count++
+	}
+	return s
+}
+
+func truncateUTF8Bytes(s string, maxBytes int) string {
+	if maxBytes <= 0 || len(s) <= maxBytes {
+		return s
+	}
+	cut := 0
+	for i := range s {
+		if i > maxBytes {
+			break
+		}
+		cut = i
+	}
+	return s[:cut]
 }
 
 // StructuredAction represents an actionable UI chip returned with a concierge reply.
@@ -160,24 +201,54 @@ type EscalationOutboxItem struct {
 	CreatedAt       time.Time       `json:"createdAt"`
 }
 
-// EscalationPayload is the HMAC-SHA256 signed request posted to P05 POST /v2/internal/support/escalate.
-type EscalationPayload struct {
-	SourceProduct      string    `json:"sourceProduct"`
-	P09EscalationRef   string    `json:"p09EscalationRef"`
+// EscalationContextSnapshot carries non-PII concierge context nested inside EscalationPayload.ContextSnapshot.
+type EscalationContextSnapshot struct {
 	SessionID          string    `json:"sessionId"`
-	SubjectAlias       string    `json:"subjectAlias"`
-	BranchID           string    `json:"branchId,omitempty"`
-	SaleID             string    `json:"saleId,omitempty"`
 	PlaceID            string    `json:"placeId,omitempty"`
 	OrderRef           string    `json:"orderRef,omitempty"`
-	BookingRef         string    `json:"bookingRef,omitempty"`
-	Category           string    `json:"category"`
-	Severity           string    `json:"severity"`
 	ResolutionPlaybook string    `json:"resolutionPlaybook,omitempty"`
-	PreferredLang      string    `json:"preferredLang"`
-	Summary            string    `json:"summary"`
+	PreferredLang      string    `json:"preferredLang,omitempty"`
 	RecentMessages     []string  `json:"recentMessages,omitempty"`
 	CreatedAt          time.Time `json:"createdAt"`
+}
+
+// EscalationPayload is the HMAC-SHA256 signed request posted to P05 POST /v2/internal/support/escalate.
+// Top-level fields strictly match P05 commerce.EscalateSupportRequest (which uses DisallowUnknownFields).
+type EscalationPayload struct {
+	EscalationRef   string                    `json:"escalationRef"`
+	SourceProduct   string                    `json:"sourceProduct"`
+	BranchID        string                    `json:"branchId,omitempty"`
+	SaleID          string                    `json:"saleId,omitempty"`
+	BookingRef      string                    `json:"bookingRef,omitempty"`
+	BoardAddr       string                    `json:"boardAddr,omitempty"`
+	SubjectAlias    string                    `json:"subjectAlias"`
+	Category        string                    `json:"category"`
+	Severity        string                    `json:"severity"`
+	Message         string                    `json:"message,omitempty"`
+	Summary         string                    `json:"summary,omitempty"`
+	ContextSnapshot EscalationContextSnapshot `json:"contextSnapshot"`
+}
+
+// OperatorReplyMessage represents one message returned by P05 GET /v2/internal/support/tickets/{id}/messages.
+type OperatorReplyMessage struct {
+	ID         string    `json:"id"`
+	SenderRole string    `json:"senderRole"`
+	Body       string    `json:"body"`
+	CreatedAt  time.Time `json:"createdAt"`
+}
+
+// TicketMessagesResponse is the JSON envelope returned by P05 GET /v2/internal/support/tickets/{id}/messages.
+type TicketMessagesResponse struct {
+	TicketID string                 `json:"ticketId"`
+	Status   string                 `json:"status"`
+	Messages []OperatorReplyMessage `json:"messages"`
+}
+
+// EscalatedSessionRef identifies an open escalated concierge session linked to a P05 ticket.
+type EscalatedSessionRef struct {
+	Subject     string
+	SessionID   string
+	P05TicketID string
 }
 
 // PlaybookResult encapsulates deterministic rapid issue-resolution guidance.
@@ -618,11 +689,82 @@ func (r *Ranker) synthesizeConciergeReply(
 	return replyText, true
 }
 
-// SignEscalationPayload computes "sha256=<hex>" over "<timestamp>\n<rawBody>".
+// ParseHMACSecret decodes an HMAC shared secret using the canonical P05/P09 format:
+// if prefixed with "base64:", base64-decode the remainder; otherwise return raw UTF-8 bytes.
+func ParseHMACSecret(raw string) ([]byte, error) {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return nil, errors.New("support escalation HMAC secret is empty")
+	}
+	var key []byte
+	if strings.HasPrefix(trimmed, "base64:") {
+		encoded := strings.TrimSpace(strings.TrimPrefix(trimmed, "base64:"))
+		decoded, err := base64.StdEncoding.DecodeString(encoded)
+		if err != nil {
+			return nil, errors.New("invalid base64 support escalation HMAC secret")
+		}
+		key = decoded
+	} else {
+		key = []byte(trimmed)
+	}
+	if len(key) < 16 {
+		clear(key)
+		return nil, errors.New("support escalation HMAC secret requires at least 16 bytes")
+	}
+	return key, nil
+}
+
+// LoadHMACSecret resolves an HMAC shared secret from either a deployer-provisioned 0600 file path
+// (compatible with LoadKey) or an inline value ("base64:..." or raw UTF-8 bytes), enforcing minBytes.
+func LoadHMACSecret(spec string, minBytes int) ([]byte, error) {
+	trimmed := strings.TrimSpace(spec)
+	if trimmed == "" {
+		return nil, errors.New("support escalation HMAC secret is required")
+	}
+	if minBytes < 16 {
+		minBytes = 16
+	}
+	var key []byte
+	if !strings.HasPrefix(trimmed, "base64:") {
+		if info, err := os.Stat(trimmed); err == nil {
+			if !info.Mode().IsRegular() || info.Mode().Perm()&0o077 != 0 {
+				return nil, errors.New("private key file required")
+			}
+			if k, kErr := LoadKey(trimmed); kErr == nil {
+				key = k
+			} else {
+				body, readErr := os.ReadFile(trimmed)
+				if readErr != nil {
+					return nil, errors.New("private key unavailable")
+				}
+				parsed, pErr := ParseHMACSecret(string(body))
+				clear(body)
+				if pErr != nil {
+					return nil, pErr
+				}
+				key = parsed
+			}
+		}
+	}
+	if key == nil {
+		parsed, err := ParseHMACSecret(trimmed)
+		if err != nil {
+			return nil, err
+		}
+		key = parsed
+	}
+	if len(key) < minBytes {
+		clear(key)
+		return nil, fmt.Errorf("support escalation HMAC secret requires at least %d bytes", minBytes)
+	}
+	return key, nil
+}
+
+// SignEscalationPayload computes "sha256=<hex>" over "<timestamp>.<rawBody>" matching P05 support_ops.go.
 func SignEscalationPayload(secret []byte, timestamp string, body []byte) string {
 	mac := hmac.New(sha256.New, secret)
 	mac.Write([]byte(timestamp))
-	mac.Write([]byte("\n"))
+	mac.Write([]byte("."))
 	mac.Write(body)
 	return "sha256=" + hex.EncodeToString(mac.Sum(nil))
 }
@@ -630,6 +772,10 @@ func SignEscalationPayload(secret []byte, timestamp string, body []byte) string 
 // VerifyEscalationSignature verifies the HMAC-SHA256 escalation signature in constant time.
 func VerifyEscalationSignature(secret []byte, timestamp string, body []byte, signature string) bool {
 	if len(secret) == 0 || timestamp == "" || !strings.HasPrefix(signature, "sha256=") {
+		return false
+	}
+	ts, err := strconv.ParseInt(timestamp, 10, 64)
+	if err != nil || ts <= 0 || strconv.FormatInt(ts, 10) != timestamp {
 		return false
 	}
 	expected := SignEscalationPayload(secret, timestamp, body)
@@ -730,6 +876,67 @@ func (c *EscalationClient) Send(ctx context.Context, outboxID string, rawPayload
 	return ticketID, nil
 }
 
+func (c *EscalationClient) ticketMessagesURL(ticketID string) (string, error) {
+	if !uuid.MatchString(ticketID) {
+		return "", errors.New("invalid p05 ticket identifier")
+	}
+	parsed, err := url.Parse(c.endpoint)
+	if err != nil {
+		return "", err
+	}
+	basePath := strings.TrimSuffix(parsed.Path, "/escalate")
+	if basePath == parsed.Path {
+		basePath = "/v2/internal/support"
+	}
+	parsed.Path = basePath + "/tickets/" + ticketID + "/messages"
+	parsed.RawQuery = ""
+	parsed.Fragment = ""
+	return parsed.String(), nil
+}
+
+// FetchTicketMessages polls P05 GET /v2/internal/support/tickets/{id}/messages signed with "<ts>.".
+func (c *EscalationClient) FetchTicketMessages(ctx context.Context, ticketID string) (TicketMessagesResponse, error) {
+	if c == nil {
+		return TicketMessagesResponse{}, errors.New("support escalation client unconfigured")
+	}
+	targetURL, err := c.ticketMessagesURL(ticketID)
+	if err != nil {
+		return TicketMessagesResponse{}, err
+	}
+	now := time.Now()
+	if c.clock != nil {
+		now = c.clock()
+	}
+	ts := strconv.FormatInt(now.UTC().Unix(), 10)
+	sig := SignEscalationPayload(c.secret, ts, nil)
+
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, targetURL, nil)
+	if err != nil {
+		return TicketMessagesResponse{}, err
+	}
+	req.Header.Set("Accept", "application/json")
+	req.Header.Set("X-NU54-Timestamp", ts)
+	req.Header.Set("X-NU54-Signature", sig)
+
+	res, err := c.client.Do(req)
+	if err != nil {
+		return TicketMessagesResponse{}, err
+	}
+	defer res.Body.Close()
+	respBody, err := io.ReadAll(io.LimitReader(res.Body, 256<<10))
+	if err != nil {
+		return TicketMessagesResponse{}, err
+	}
+	if res.StatusCode != http.StatusOK {
+		return TicketMessagesResponse{}, fmt.Errorf("p05 ticket messages rejected with status %d", res.StatusCode)
+	}
+	var out TicketMessagesResponse
+	if err := json.Unmarshal(respBody, &out); err != nil {
+		return TicketMessagesResponse{}, errors.New("invalid p05 ticket messages response")
+	}
+	return out, nil
+}
+
 // ConciergeStore abstracts persistence for concierge sessions, messages, and escalation outbox.
 type ConciergeStore interface {
 	OpenSession(r *http.Request, actor Principal, sess ConciergeSession) (ConciergeSession, error)
@@ -739,6 +946,55 @@ type ConciergeStore interface {
 	MarkOwnEscalation(r *http.Request, actor Principal, outboxID, ticketID, state string, nextRetry *time.Time, errText string) error
 	PendingEscalations(ctx context.Context, limit int) ([]EscalationOutboxItem, error)
 	MarkEscalationWorker(ctx context.Context, outboxID, ticketID, state string, nextRetry *time.Time, errText string) error
+	OpenEscalatedSessions(ctx context.Context, limit int) ([]EscalatedSessionRef, error)
+	AppendOperatorMessage(ctx context.Context, subject, sessionID, externalMessageID, body string, createdAt time.Time) (bool, error)
+}
+
+// NewDevService initializes an in-memory backed Service strictly for loopback dev mode / tests.
+func NewDevService(grants map[string]Principal, clock func() time.Time) (*Service, error) {
+	if len(grants) == 0 {
+		return nil, errors.New("private travel enrollment required")
+	}
+	copied := make(map[string]Principal, len(grants))
+	for digest, principal := range grants {
+		if !validPrivateGrant(digest, principal) {
+			return nil, errors.New("invalid private travel enrollment")
+		}
+		copied[digest] = principal
+	}
+	svc := &Service{
+		grants: copied,
+		clock:  clock,
+	}
+	devKey := sha256.Sum256([]byte("NU54-P09-dev-vault-key-v3.1"))
+	if err := svc.EnableVault(devKey[:]); err != nil {
+		return nil, err
+	}
+	return svc, nil
+}
+
+// RegisterV3 mounts all P09 v3 travel AI endpoints on mux behind the service's authorization wrapper.
+func (s *Service) RegisterV3(mux *http.ServeMux) {
+	register := func(pattern string, handler http.HandlerFunc) {
+		mux.HandleFunc(pattern, s.authorized(handler))
+	}
+	register("GET /v1/private/profile", s.profileHandler)
+	register("PUT /v1/private/profile", s.profileHandler)
+	register("POST /v1/private/recommendations/hybrid", s.hybridRecommendHandler)
+	register("POST /v1/private/places/nearby", s.nearbyPlacesHandler)
+	register("POST /v1/private/concierge/sessions", s.createConciergeSessionHandler)
+	register("GET /v1/private/concierge/sessions/{id}", s.getConciergeSessionHandler)
+	register("POST /v1/private/concierge/messages", s.sendConciergeMessageHandler)
+	register("POST /v1/private/concierge/escalate", s.escalateConciergeHandler)
+	register("GET /v1/private/memories", s.memoriesHandler)
+	register("POST /v1/private/memories", s.memoriesHandler)
+	register("POST /v1/private/recap/generate", s.generateRecapHandler)
+	register("GET /v1/private/recap", s.getRecapHandler)
+}
+
+// HasEscalationClient reports whether P05 escalation delivery is configured on this Service.
+func (s *Service) HasEscalationClient() bool {
+	return s != nil && s.escalation != nil
 }
 
 // SetConciergeStore injects a custom concierge store (primarily for unit tests).
@@ -904,15 +1160,116 @@ func (s *Service) markOwnEscalation(r *http.Request, actor Principal, outboxID, 
 		actor.Subject, outboxID, ticketID, state, nextRetry, errText).Scan(&ok)
 }
 
+// PendingEscalations returns pending/failed outbox items due for dispatch from either
+// the injected ConciergeStore or PostgreSQL travel_private.pending_escalations.
+func (s *Service) PendingEscalations(ctx context.Context, limit int) ([]EscalationOutboxItem, error) {
+	if limit <= 0 {
+		limit = 20
+	}
+	if limit > 100 {
+		limit = 100
+	}
+	if s.conciergeStore != nil {
+		return s.conciergeStore.PendingEscalations(ctx, limit)
+	}
+	if s.pool == nil {
+		return nil, errors.New("escalation worker store unconfigured")
+	}
+	rows, err := s.pool.Query(ctx, `SELECT id::text, subject_ref::text, session_id::text, category, severity, context_snapshot, attempts
+		FROM travel_private.pending_escalations($1)`, limit)
+	if err != nil {
+		return nil, err
+	}
+	items, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (EscalationOutboxItem, error) {
+		var (
+			item        EscalationOutboxItem
+			snapshotRaw []byte
+		)
+		if scanErr := row.Scan(&item.ID, &item.Subject, &item.SessionID, &item.Category, &item.Severity, &snapshotRaw, &item.Attempts); scanErr != nil {
+			return item, scanErr
+		}
+		item.ContextSnapshot = append(json.RawMessage(nil), snapshotRaw...)
+		return item, nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	if items == nil {
+		items = []EscalationOutboxItem{}
+	}
+	return items, nil
+}
+
+// MarkEscalationResult records outbox dispatch outcome in either ConciergeStore or PostgreSQL.
+func (s *Service) MarkEscalationResult(ctx context.Context, outboxID, ticketID, state string, nextRetry *time.Time, errText string) error {
+	if s.conciergeStore != nil {
+		return s.conciergeStore.MarkEscalationWorker(ctx, outboxID, ticketID, state, nextRetry, errText)
+	}
+	if s.pool == nil {
+		return errors.New("escalation worker store unconfigured")
+	}
+	var ok bool
+	return s.pool.QueryRow(ctx, `SELECT travel_private.mark_escalation_result($1::uuid, nullif($2,'')::uuid, $3, $4, nullif($5,''))`,
+		outboxID, ticketID, state, nextRetry, errText).Scan(&ok)
+}
+
+// OpenEscalatedSessions lists active escalated concierge sessions linked to a P05 ticket.
+func (s *Service) OpenEscalatedSessions(ctx context.Context, limit int) ([]EscalatedSessionRef, error) {
+	if limit <= 0 {
+		limit = 50
+	}
+	if limit > 200 {
+		limit = 200
+	}
+	if s.conciergeStore != nil {
+		return s.conciergeStore.OpenEscalatedSessions(ctx, limit)
+	}
+	if s.pool == nil {
+		return nil, errors.New("escalation worker store unconfigured")
+	}
+	rows, err := s.pool.Query(ctx, `SELECT subject_ref::text, session_id::text, p05_ticket_id::text
+		FROM travel_private.open_escalated_sessions($1)`, limit)
+	if err != nil {
+		return nil, err
+	}
+	refs, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (EscalatedSessionRef, error) {
+		var ref EscalatedSessionRef
+		if scanErr := row.Scan(&ref.Subject, &ref.SessionID, &ref.P05TicketID); scanErr != nil {
+			return ref, scanErr
+		}
+		return ref, nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	if refs == nil {
+		refs = []EscalatedSessionRef{}
+	}
+	return refs, nil
+}
+
+// AppendOperatorMessage idempotently stores a P05 operator/system reply into a concierge session.
+func (s *Service) AppendOperatorMessage(ctx context.Context, subject, sessionID, externalMessageID, body string, createdAt time.Time) (bool, error) {
+	if s.conciergeStore != nil {
+		return s.conciergeStore.AppendOperatorMessage(ctx, subject, sessionID, externalMessageID, body, createdAt)
+	}
+	if s.pool == nil {
+		return false, errors.New("escalation worker store unconfigured")
+	}
+	var seq int
+	if err := s.pool.QueryRow(ctx, `SELECT travel_private.append_concierge_operator_message($1::uuid, $2::uuid, $3, $4, $5)`,
+		subject, sessionID, externalMessageID, body, createdAt).Scan(&seq); err != nil {
+		return false, err
+	}
+	return seq > 0, nil
+}
+
 // DispatchPendingEscalations retries pending/failed outbox escalations against P05.
 func (s *Service) DispatchPendingEscalations(ctx context.Context, limit int) (int, error) {
 	if s.escalation == nil {
 		return 0, errors.New("support escalation client unconfigured")
 	}
-	if s.conciergeStore == nil {
-		return 0, errors.New("escalation worker store unconfigured")
-	}
-	pending, err := s.conciergeStore.PendingEscalations(ctx, limit)
+	pending, err := s.PendingEscalations(ctx, limit)
 	if err != nil {
 		return 0, err
 	}
@@ -925,14 +1282,65 @@ func (s *Service) DispatchPendingEscalations(ctx context.Context, limit int) (in
 		if sendErr != nil {
 			backoff := escalationBackoff(item.Attempts + 1)
 			retryAt := s.now().UTC().Add(backoff)
-			_ = s.conciergeStore.MarkEscalationWorker(ctx, item.ID, "", "failed", &retryAt, sendErr.Error())
+			_ = s.MarkEscalationResult(ctx, item.ID, "", "failed", &retryAt, sendErr.Error())
 			continue
 		}
-		if markErr := s.conciergeStore.MarkEscalationWorker(ctx, item.ID, ticketID, "acked", nil, ""); markErr == nil {
+		if markErr := s.MarkEscalationResult(ctx, item.ID, ticketID, "acked", nil, ""); markErr == nil {
 			sent++
 		}
 	}
 	return sent, nil
+}
+
+// SyncOperatorReplies polls P05 GET /v2/internal/support/tickets/{id}/messages for open escalated
+// concierge sessions and idempotently appends new operator/system replies into concierge_message.
+func (s *Service) SyncOperatorReplies(ctx context.Context) (int, error) {
+	if s.escalation == nil {
+		return 0, errors.New("support escalation client unconfigured")
+	}
+	sessions, err := s.OpenEscalatedSessions(ctx, 50)
+	if err != nil {
+		return 0, err
+	}
+	appended := 0
+	for _, ref := range sessions {
+		if ctx.Err() != nil {
+			return appended, ctx.Err()
+		}
+		if !uuid.MatchString(ref.P05TicketID) {
+			continue
+		}
+		resp, fetchErr := s.escalation.FetchTicketMessages(ctx, ref.P05TicketID)
+		if fetchErr != nil {
+			continue
+		}
+		for _, msg := range resp.Messages {
+			if msg.SenderRole != "operator" && msg.SenderRole != "system" {
+				continue
+			}
+			body := strings.TrimSpace(msg.Body)
+			if body == "" {
+				continue
+			}
+			body = truncateRunes(body, maxConciergeBodyRunes)
+			createdAt := msg.CreatedAt.UTC()
+			if createdAt.IsZero() {
+				createdAt = s.now().UTC()
+			}
+			extID := strings.TrimSpace(msg.ID)
+			if extID == "" {
+				sum := sha256.Sum256([]byte(ref.P05TicketID + ":" + msg.SenderRole + ":" + createdAt.Format(time.RFC3339Nano) + ":" + body))
+				extID = "sha256:" + hex.EncodeToString(sum[:16])
+			} else if len(extID) > 128 {
+				extID = extID[:128]
+			}
+			inserted, appendErr := s.AppendOperatorMessage(ctx, ref.Subject, ref.SessionID, extID, body, createdAt)
+			if appendErr == nil && inserted {
+				appended++
+			}
+		}
+	}
+	return appended, nil
 }
 
 func escalationBackoff(attempt int) time.Duration {
@@ -1004,10 +1412,15 @@ func (s *Service) createConciergeSessionHandler(w http.ResponseWriter, r *http.R
 		}
 		req.ID = id
 	}
+	scrubbedTitle := truncateRunes(strings.TrimSpace(ScrubPII(req.Title)), 160)
+	if scrubbedTitle == "" {
+		reply(w, http.StatusBadRequest, map[string]string{"error": "invalid_concierge_session"})
+		return
+	}
 	sess := ConciergeSession{
 		ID:               req.ID,
 		ConsentRevision:  req.ConsentRevision,
-		Title:            req.Title,
+		Title:            scrubbedTitle,
 		Category:         req.Category,
 		Severity:         req.Severity,
 		PreferredLang:    req.PreferredLang,
@@ -1216,14 +1629,15 @@ func (s *Service) escalateConciergeHandler(w http.ResponseWriter, r *http.Reques
 		rawCat = sess.Category
 	}
 	p05Category := MapToP05SupportCategory(rawCat)
-	severity := req.Severity
-	if severity == "" {
+	severity := MapToP05SupportSeverity(req.Severity)
+	if req.Severity == "" {
 		severity = sess.Severity
 		if rawCat == "emergency" {
 			severity = "critical"
 		} else if severity == "low" {
 			severity = "medium"
 		}
+		severity = MapToP05SupportSeverity(severity)
 	}
 
 	recent := make([]string, 0, 6)
@@ -1231,32 +1645,70 @@ func (s *Service) escalateConciergeHandler(w http.ResponseWriter, r *http.Reques
 	if len(msgs) > 6 {
 		startIdx = len(msgs) - 6
 	}
+	latestUserMsg := ""
 	for _, m := range msgs[startIdx:] {
-		recent = append(recent, m.Role+": "+ScrubPII(m.Body))
+		scrubbed := ScrubPII(m.Body)
+		recent = append(recent, m.Role+": "+scrubbed)
+		if m.Role == "user" {
+			latestUserMsg = scrubbed
+		}
 	}
 	summaryText := strings.TrimSpace(req.Reason)
 	if summaryText == "" {
 		summaryText = sess.Title
 	}
-	summaryText = ScrubPII(summaryText)
+	summaryText = truncateUTF8Bytes(strings.TrimSpace(ScrubPII(summaryText)), maxP05SupportTextLen)
+	messageText := summaryText
+	if latestUserMsg != "" && !strings.Contains(messageText, latestUserMsg) {
+		if messageText == "" {
+			messageText = latestUserMsg
+		} else {
+			messageText = messageText + "\n" + latestUserMsg
+		}
+	}
+	messageText = truncateUTF8Bytes(strings.TrimSpace(messageText), maxP05SupportTextLen)
+
+	var branchID, saleID, bookingRef string
+	if uuid.MatchString(sess.LinkedBranchID) {
+		branchID = sess.LinkedBranchID
+	}
+	if uuid.MatchString(sess.LinkedSaleID) {
+		saleID = sess.LinkedSaleID
+	}
+	orderRef := strings.TrimSpace(ScrubPII(sess.LinkedOrderRef))
+	if sess.LinkedBookingRef != "" {
+		if uuid.MatchString(sess.LinkedBookingRef) {
+			bookingRef = sess.LinkedBookingRef
+		} else {
+			nonUUIDBooking := strings.TrimSpace(ScrubPII(sess.LinkedBookingRef))
+			if orderRef == "" {
+				orderRef = nonUUIDBooking
+			} else if nonUUIDBooking != "" && orderRef != nonUUIDBooking {
+				orderRef = orderRef + " / " + nonUUIDBooking
+			}
+		}
+	}
 
 	payload := EscalationPayload{
-		SourceProduct:      "p09",
-		P09EscalationRef:   outboxID,
-		SessionID:          sess.ID,
-		SubjectAlias:       OpaqueSubjectAlias(actor.Subject),
-		BranchID:           sess.LinkedBranchID,
-		SaleID:             sess.LinkedSaleID,
-		PlaceID:            sess.LinkedPlaceID,
-		OrderRef:           sess.LinkedOrderRef,
-		BookingRef:         sess.LinkedBookingRef,
-		Category:           p05Category,
-		Severity:           severity,
-		ResolutionPlaybook: rawCat,
-		PreferredLang:      sess.PreferredLang,
-		Summary:            summaryText,
-		RecentMessages:     recent,
-		CreatedAt:          s.now().UTC(),
+		EscalationRef: outboxID,
+		SourceProduct: "p09",
+		BranchID:      branchID,
+		SaleID:        saleID,
+		BookingRef:    bookingRef,
+		SubjectAlias:  OpaqueSubjectAlias(actor.Subject),
+		Category:      p05Category,
+		Severity:      severity,
+		Message:       messageText,
+		Summary:       summaryText,
+		ContextSnapshot: EscalationContextSnapshot{
+			SessionID:          sess.ID,
+			PlaceID:            sess.LinkedPlaceID,
+			OrderRef:           orderRef,
+			ResolutionPlaybook: rawCat,
+			PreferredLang:      sess.PreferredLang,
+			RecentMessages:     recent,
+			CreatedAt:          s.now().UTC(),
+		},
 	}
 	snapshotBytes, err := json.Marshal(payload)
 	if err != nil {

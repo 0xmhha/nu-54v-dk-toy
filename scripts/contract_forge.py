@@ -84,6 +84,23 @@ def current_compiler(override, offline):
     return install(cached, distribution, digest)
 
 
+# Forge >= 1.8 changed default dynamic_test_linking and isolate to true; pin Forge 1.5.1 defaults
+# unless explicitly configured by foundry.toml or the caller environment.
+FORGE_151_COMPAT_DEFAULTS = (
+    ("FOUNDRY_DYNAMIC_TEST_LINKING", "dynamic_test_linking", "false"),
+    ("FOUNDRY_ISOLATE", "isolate", "false"),
+)
+
+
+def nested(config, path):
+    value = config
+    for key in path:
+        if not isinstance(value, dict) or key not in value:
+            return None
+        value = value[key]
+    return value
+
+
 def configure(product, args, environment=None):
     validate_arguments(args)
     env = dict(os.environ if environment is None else environment)
@@ -94,6 +111,10 @@ def configure(product, args, environment=None):
         config = tomllib.load(handle)
         if config["profile"]["default"]["solc_version"] != RELEASE:
             raise ValueError(f"{product}: Foundry config must pin Solidity {RELEASE}")
+    for variable, key, default in FORGE_151_COMPAT_DEFAULTS:
+        if (nested(config, (key,)) is None
+                and nested(config["profile"]["default"], (key,)) is None):
+            env.setdefault(variable, default)
     forge = env.get("FORGE") or "forge"
     effective = json.loads(subprocess.check_output([forge, "config", "--json"], cwd=project, env=env, text=True))
     settings = {
@@ -121,15 +142,6 @@ FAILURE_ARTIFACTS = (
     ("FOUNDRY_FUZZ_FAILURE_PERSIST_DIR", ("fuzz", "failure_persist_dir"), "cache/fuzz", "fuzz"),
     ("FOUNDRY_INVARIANT_FAILURE_PERSIST_DIR", ("invariant", "failure_persist_dir"), "cache/invariant", "invariant"),
 )
-
-
-def nested(config, path):
-    value = config
-    for key in path:
-        if not isinstance(value, dict) or key not in value:
-            return None
-        value = value[key]
-    return value
 
 
 def run_guarded_test(product, args, work, environment=None):

@@ -1,7 +1,8 @@
-import React, {useState} from 'react';
+import React, {useCallback, useEffect, useRef, useState} from 'react';
 import {Linking, Pressable, ScrollView, StyleSheet, Text, TextInput, View} from 'react-native';
 import {Card, Chip, KitButton, Row} from '../ui/kit.tsx';
 import {color, font, inputPlaceholder, radius, space, type} from '../ui/theme.ts';
+import {activeConsentFor, type Consent, type Purpose} from './privateClient.ts';
 import {
   isUrgentEmergencyQuery,
   TravelV3Client,
@@ -26,8 +27,12 @@ export type ConciergeOrderContext = {
 export type TravelConciergeScreenProps = {
   client?: TravelV3Client;
   consentRevision?: number;
+  consents?: Consent[];
+  onGrantConsent?: (purpose: Purpose) => Promise<Consent | undefined>;
   initialLang?: 'ko' | 'en';
   linkedOrder?: ConciergeOrderContext;
+  /** Interval in ms to poll GET /v1/private/concierge/sessions/{id} while escalated (0 disables auto-polling). */
+  pollIntervalMs?: number;
   onNavigate?: (target: string) => void;
   onCallNumber?: (phone: string) => void;
   onBack?: () => void;
@@ -100,16 +105,34 @@ function dispatchStateLabel(state: string, ko: boolean): string {
   return state;
 }
 
+function makeConsentRequestUuid(): string {
+  const bytes = new Uint8Array(16);
+  if (typeof crypto !== 'undefined' && typeof crypto.getRandomValues === 'function') {
+    crypto.getRandomValues(bytes);
+  } else {
+    for (let i = 0; i < 16; i++) bytes[i] = (i * 29 + 11) & 0xff;
+  }
+  bytes[6] = (bytes[6] & 0x0f) | 0x40;
+  bytes[8] = (bytes[8] & 0x3f) | 0x80;
+  const h = Array.from(bytes, b => b.toString(16).padStart(2, '0')).join('');
+  return `${h.slice(0, 8)}-${h.slice(8, 12)}-${h.slice(12, 16)}-${h.slice(16, 20)}-${h.slice(20)}`;
+}
+
 export function TravelConciergeScreen({
   client: providedClient,
-  consentRevision = 1,
+  consentRevision: explicitConsentRevision,
+  consents: providedConsents,
+  onGrantConsent,
   initialLang = 'ko',
   linkedOrder,
+  pollIntervalMs = 5000,
   onNavigate,
   onCallNumber,
   onBack,
 }: TravelConciergeScreenProps) {
   const [client] = useState(() => providedClient ?? new TravelV3Client());
+  const [consents, setConsents] = useState<Consent[]>(providedConsents ?? []);
+  const [consentsChecked, setConsentsChecked] = useState(providedConsents !== undefined);
   const [lang, setLang] = useState<'ko' | 'en'>(initialLang);
   const [attachOrder, setAttachOrder] = useState(Boolean(linkedOrder));
   const [session, setSession] = useState<ConciergeSession>();
@@ -121,7 +144,45 @@ export function TravelConciergeScreen({
   const [escalation, setEscalation] = useState<EscalateConciergeResponse>();
   const [draft, setDraft] = useState('');
   const [busy, setBusy] = useState(false);
+  const [refreshing, setRefreshing] = useState(false);
   const [errorText, setErrorText] = useState('');
+  const mountedRef = useRef(true);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
+
+  useEffect(() => {
+    if (providedConsents !== undefined) {
+      setConsents(providedConsents);
+      setConsentsChecked(true);
+    }
+  }, [providedConsents]);
+
+  useEffect(() => {
+    if (providedConsents !== undefined || typeof client.getConsents !== 'function') return;
+    let active = true;
+    client
+      .getConsents()
+      .then(list => {
+        if (!active) return;
+        setConsents(list);
+        setConsentsChecked(true);
+      })
+      .catch(() => {
+        // Leave unchecked when standalone mock does not expose /consents.
+      });
+    return () => {
+      active = false;
+    };
+  }, [client, providedConsents]);
+
+  const activeConciergeConsent = activeConsentFor(consents, 'concierge');
+  const effectiveConsentRevision = explicitConsentRevision ?? activeConciergeConsent?.revision;
+  const missingConsent = consentsChecked && effectiveConsentRevision === undefined;
 
   const ko = lang === 'ko';
   const showEmergencyBanner =
@@ -130,19 +191,87 @@ export function TravelConciergeScreen({
     isUrgentEmergencyQuery(draft) ||
     messages.some(m => m.role === 'user' && isUrgentEmergencyQuery(m.body));
 
+  async function grantConciergeConsent(): Promise<void> {
+    if (busy) return;
+    setBusy(true);
+    setErrorText('');
+    try {
+      let granted: Consent | undefined;
+      if (onGrantConsent) {
+        granted = await onGrantConsent('concierge');
+      } else if (typeof client.grantConsent === 'function') {
+        const prev = consents.find(c => c.purpose === 'concierge');
+        granted = await client.grantConsent({
+          purpose: 'concierge',
+          expectedRevision: prev?.revision ?? 0,
+          policyVersion: prev?.policyVersion ?? 1,
+          recipient: prev?.recipient ?? 'travel-records',
+          requestKey: makeConsentRequestUuid(),
+          accept: true,
+          expiresAt: new Date(Date.now() + 14 * 24 * 3600_000).toISOString(),
+        });
+      }
+      if (granted && mountedRef.current) {
+        setConsents(prev => [...prev.filter(c => c.purpose !== granted!.purpose), granted!]);
+        setConsentsChecked(true);
+      }
+    } catch {
+      if (mountedRef.current) {
+        setErrorText(ko ? '상담 동의를 저장하지 못했습니다. 다시 시도하세요.' : 'Could not grant concierge consent.');
+      }
+    } finally {
+      if (mountedRef.current) setBusy(false);
+    }
+  }
+
   function dialNumber(phone: string) {
+    const normalized = phone.trim().replace(/^tel:/i, '');
+    if (!normalized) return;
     if (onCallNumber) {
-      onCallNumber(phone);
+      onCallNumber(normalized);
       return;
     }
-    Linking.openURL(`tel:${phone}`).catch(() => {});
+    Linking.openURL(`tel:${normalized}`).catch(() => {});
   }
+
+  const refreshSession = useCallback(
+    async (sessionId: string): Promise<void> => {
+      if (typeof client.getConciergeSession !== 'function') return;
+      if (mountedRef.current) setRefreshing(true);
+      try {
+        const latest = await client.getConciergeSession(sessionId);
+        if (!mountedRef.current) return;
+        if (latest.session) setSession(latest.session);
+        if (Array.isArray(latest.messages)) {
+          setMessages(latest.messages);
+        }
+      } catch {
+        // Keep existing transcript on transient refresh failure.
+      } finally {
+        if (mountedRef.current) setRefreshing(false);
+      }
+    },
+    [client],
+  );
+
+  // Poll GET /v1/private/concierge/sessions/{id} while escalated so P05 operator replies appear live.
+  const activeSessionId = session?.id;
+  const isEscalated = session?.state === 'escalated' || Boolean(escalation);
+  useEffect(() => {
+    if (!activeSessionId || !isEscalated || pollIntervalMs <= 0) return;
+    const timer = setInterval(() => {
+      refreshSession(activeSessionId).catch(() => {});
+    }, pollIntervalMs);
+    return () => {
+      clearInterval(timer);
+    };
+  }, [activeSessionId, isEscalated, pollIntervalMs, refreshSession]);
 
   async function ensureSession(categoryHint: ConciergeCategory, titleSeed: string): Promise<ConciergeSession> {
     if (session) return session;
     const context = attachOrder && linkedOrder ? linkedOrder : undefined;
     const created = await client.createConciergeSession({
-      consentRevision,
+      consentRevision: effectiveConsentRevision ?? 1,
       title: titleSeed.slice(0, 64) || (ko ? '실시간 여행 상담' : 'Travel Concierge'),
       category: categoryHint,
       severity: categoryHint === 'emergency' ? 'critical' : 'low',
@@ -160,6 +289,10 @@ export function TravelConciergeScreen({
   async function sendText(body: string, categoryHint?: ConciergeCategory) {
     const trimmed = body.trim();
     if (!trimmed || busy) return;
+    if (missingConsent) {
+      setErrorText(ko ? '먼저 AI 실시간 상담 동의가 필요합니다.' : 'Concierge consent is required first.');
+      return;
+    }
     const inferredCategory: ConciergeCategory =
       categoryHint ?? (isUrgentEmergencyQuery(trimmed) ? 'emergency' : activeCategory);
     setActiveCategory(inferredCategory);
@@ -173,7 +306,7 @@ export function TravelConciergeScreen({
       const context = attachOrder && linkedOrder ? linkedOrder : undefined;
       const reply = await client.sendConciergeMessage({
         sessionId: currentSession.id,
-        consentRevision,
+        consentRevision: effectiveConsentRevision ?? 1,
         body: trimmed,
         preferredLang: lang,
         ...(context?.saleId ? {linkedSaleId: context.saleId} : {}),
@@ -200,6 +333,10 @@ export function TravelConciergeScreen({
 
   async function escalateToOperator(reasonOverride?: string) {
     if (busy) return;
+    if (missingConsent) {
+      setErrorText(ko ? '먼저 AI 실시간 상담 동의가 필요합니다.' : 'Concierge consent is required first.');
+      return;
+    }
     setBusy(true);
     setErrorText('');
     try {
@@ -211,7 +348,7 @@ export function TravelConciergeScreen({
       const currentSession = await ensureSession(activeCategory, titleSeed);
       const result = await client.escalateConcierge({
         sessionId: currentSession.id,
-        consentRevision,
+        consentRevision: effectiveConsentRevision ?? 1,
         category: activeCategory,
         severity: activeCategory === 'emergency' ? 'critical' : activeSeverity === 'low' ? 'high' : activeSeverity,
         reason: titleSeed,
@@ -246,8 +383,21 @@ export function TravelConciergeScreen({
       escalateToOperator(action.label).catch(() => {});
       return;
     }
-    if (action.kind === 'open_screen' || action.kind === 'check_order') {
-      onNavigate?.(action.target ?? action.id);
+    if (
+      action.kind === 'open_screen' ||
+      action.kind === 'check_order' ||
+      action.kind === 'open_place' ||
+      action.kind === 'open_recap'
+    ) {
+      const target =
+        action.kind === 'open_place' && action.target && !action.target.startsWith('place:')
+          ? `place:${action.target}`
+          : action.kind === 'open_recap'
+            ? action.target && !action.target.toLowerCase().startsWith('recap')
+              ? `recap:${action.target}`
+              : action.target ?? 'recap'
+            : action.target ?? action.id;
+      onNavigate?.(target);
       return;
     }
     sendText(action.label).catch(() => {});
@@ -277,6 +427,27 @@ export function TravelConciergeScreen({
             : 'Instant bilingual help for payments, kiosks, Instant Tax-Free, hardware wallet lock, bookings, and emergencies.'}
         </Text>
       </Card>
+
+      {missingConsent && (
+        <Card style={styles.consentBanner} testID="concierge-consent-banner">
+          <Text style={type.label}>
+            {ko ? 'AI 실시간 상담 동의가 필요합니다' : 'Concierge Consent Required'}
+          </Text>
+          <Text style={type.small}>
+            {ko
+              ? '상담 내역 저장 및 운영자 이관을 위해 아래 버튼으로 동의를 완료해 주세요.'
+              : 'Grant concierge consent below to chat with AI concierge or escalate to live support.'}
+          </Text>
+          <KitButton
+            label={busy ? (ko ? '동의 처리 중...' : 'Granting Consent...') : ko ? '상담 동의하고 시작하기' : 'Grant Concierge Consent'}
+            run={() => {
+              grantConciergeConsent().catch(() => {});
+            }}
+            disabled={busy}
+            testID="concierge-grant-consent-btn"
+          />
+        </Card>
+      )}
 
       {/* Optional attached order / reservation context */}
       {linkedOrder && (
@@ -483,6 +654,17 @@ export function TravelConciergeScreen({
             <Row label={ko ? '이관 ID' : 'Escalation ID'} value={escalation.escalationId} />
             <Row label={ko ? '분류 · 긴급도' : 'Category / Severity'} value={`${escalation.category} · ${escalation.severity}`} />
             {!!escalation.dispatchError && <Text style={styles.errorText}>{escalation.dispatchError}</Text>}
+            {activeSessionId && (
+              <KitButton
+                label={refreshing ? (ko ? '운영자 답변 확인 중...' : 'Checking Operator Replies...') : ko ? '운영자 답변 새로고침' : 'Refresh Operator Replies'}
+                run={() => {
+                  refreshSession(activeSessionId).catch(() => {});
+                }}
+                disabled={busy || refreshing}
+                variant="secondary"
+                testID="concierge-refresh-btn"
+              />
+            )}
           </Card>
         </View>
       )}
@@ -593,4 +775,5 @@ const styles = StyleSheet.create({
   buttonStack: {gap: 8, marginTop: 6},
   errorBox: {backgroundColor: color.dangerBg, borderRadius: radius.m, padding: 12},
   errorText: {fontFamily: font, fontSize: 14, color: color.danger},
+  consentBanner: {backgroundColor: color.amberBg, borderColor: color.amber},
 });

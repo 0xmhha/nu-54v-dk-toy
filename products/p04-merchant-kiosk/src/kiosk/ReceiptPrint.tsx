@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import { AppState, Pressable, StyleSheet, Text, View } from 'react-native';
-import { commerceRequestId, fromBase64 } from '@nu54/protocol';
+import { commerceRequestId, fromBase64, readTaxBreakdownJSON } from '@nu54/protocol';
 import Http from '../specs/NativeCommerceHttp.ts';
 import { formatReceiptTaxLines, type ReceiptTaxSummary } from './receipt.ts';
 
@@ -11,7 +11,8 @@ const states = {
   printed: '출력 확인',
   superseded: '새 시도로 인계',
 } as const;
-type Receipt = { saleRef: string; receiptRef: string; pickupNo: number; taxBreakdown?: ReceiptTaxSummary };
+type PrintTaxSummary = ReceiptTaxSummary & { saleId?: string };
+type Receipt = { saleRef: string; receiptRef: string; pickupNo: number; taxBreakdown?: unknown };
 type Attempt = {
   attemptId: string;
   previousId?: string;
@@ -76,7 +77,7 @@ export function ReceiptPrint({
   sale?: string;
   transport: Transport;
   close: () => void;
-  taxSummary?: ReceiptTaxSummary;
+  taxSummary?: PrintTaxSummary;
   formatAmount?: (units: string) => string;
   locale?: 'ko' | 'en';
 }) {
@@ -263,7 +264,14 @@ export function ReceiptPrint({
           <Text selectable>원주문 {selected.saleRef}</Text>
           <Text>픽업 번호 {selected.pickupNo}</Text>
           {(() => {
-            const summary = selected.taxBreakdown ?? taxSummary;
+            const serverSummary = readTaxBreakdownJSON(selected.taxBreakdown);
+            const fallbackSummary =
+              taxSummary &&
+              (!sale || selected.saleRef === sale) &&
+              (!taxSummary.saleId || taxSummary.saleId === selected.saleRef)
+                ? readTaxBreakdownJSON(taxSummary)
+                : undefined;
+            const summary = serverSummary ?? fallbackSummary;
             if (!summary) return null;
             const fmt = (u: bigint) => (formatAmount ? formatAmount(u.toString()) : `${u.toString()} units`);
             const lines = formatReceiptTaxLines(summary, fmt, locale);

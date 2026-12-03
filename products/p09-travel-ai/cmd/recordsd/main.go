@@ -13,7 +13,10 @@ import (
 	"log"
 	"net/http"
 	"os"
+	"os/signal"
 	"strings"
+	"sync"
+	"syscall"
 	"time"
 
 	"github.com/0xmhha/nu-54v-dk-toy/products/p09-travel-ai/internal/places"
@@ -26,13 +29,108 @@ func main() {
 	}
 }
 
+func startEscalationWorkers(
+	ctx context.Context,
+	svc *records.Service,
+	dispatchInterval, replyInterval time.Duration,
+) *sync.WaitGroup {
+	wg := &sync.WaitGroup{}
+	if svc == nil || !svc.HasEscalationClient() {
+		return wg
+	}
+	if dispatchInterval <= 0 {
+		dispatchInterval = 5 * time.Second
+	}
+	if replyInterval <= 0 {
+		replyInterval = 5 * time.Second
+	}
+
+	wg.Add(2)
+	go func() {
+		defer wg.Done()
+		ticker := time.NewTicker(dispatchInterval)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-ticker.C:
+				tickCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
+				_, _ = svc.DispatchPendingEscalations(tickCtx, 20)
+				cancel()
+			}
+		}
+	}()
+	go func() {
+		defer wg.Done()
+		ticker := time.NewTicker(replyInterval)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-ticker.C:
+				tickCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
+				_, _ = svc.SyncOperatorReplies(tickCtx)
+				cancel()
+			}
+		}
+	}()
+	return wg
+}
+
+func firstNonEmptyEnv(keys ...string) string {
+	for _, k := range keys {
+		if v := strings.TrimSpace(os.Getenv(k)); v != "" {
+			return v
+		}
+	}
+	return ""
+}
+
 func run() error {
-	addr := flag.String("listen", "127.0.0.1:8099", "private travel mTLS listener")
+	devMode := flag.Bool("dev", false, "run fail-closed loopback-only dev mode (no Postgres)")
+	addr := flag.String("listen", "", "listener address (default 127.0.0.1:8099, or 127.0.0.1:8091 in --dev)")
+	p05URL := flag.String("p05-url", "", "P05 opsd base URL for --dev escalation & reply sync")
+	hmacKeyFlag := flag.String("hmac-key", "", "HMAC shared secret (raw UTF-8, base64:..., or 0600 file path) for --dev")
 	cert := flag.String("cert", "", "server certificate PEM")
 	key := flag.String("key", "", "server private key PEM")
 	root := flag.String("client-ca", "", "independently approved private travel client CA PEM")
 	grantFile := flag.String("grants", "", "certificate DER SHA-256 mapped to P09-only grants")
 	flag.Parse()
+
+	if *devMode || strings.TrimSpace(os.Getenv("P09_DEV_MODE")) == "1" {
+		listen := strings.TrimSpace(*addr)
+		if listen == "" {
+			listen = defaultDevListenAddr
+		}
+		targetP05 := strings.TrimSpace(*p05URL)
+		if targetP05 == "" {
+			targetP05 = firstNonEmptyEnv("P05_OPS_INTERNAL_URL")
+		}
+		if targetP05 == "" {
+			targetP05 = defaultDevP05URL
+		}
+		secretSpec := strings.TrimSpace(*hmacKeyFlag)
+		if secretSpec == "" {
+			secretSpec = firstNonEmptyEnv("P09_P05_HMAC_KEY", "P09_SUPPORT_ESCALATION_HMAC_KEY")
+		}
+		if secretSpec == "" {
+			secretSpec = defaultDevHMACSecret
+		}
+		return serveDevMode(DevConfig{
+			ListenAddr:        listen,
+			P05URL:            targetP05,
+			HMACKeySpec:       secretSpec,
+			DispatchInterval:  1 * time.Second,
+			ReplySyncInterval: 1 * time.Second,
+		})
+	}
+
+	listenAddr := strings.TrimSpace(*addr)
+	if listenAddr == "" {
+		listenAddr = "127.0.0.1:8099"
+	}
 	database := os.Getenv("P09_PRIVATE_DATABASE_URL")
 	if *cert == "" || *key == "" || *root == "" || *grantFile == "" {
 		return errors.New("private travel database, TLS identity, client authority and grants are required")
@@ -53,6 +151,7 @@ func run() error {
 	defer cancel()
 	mux := http.NewServeMux()
 	var handler http.Handler = mux
+	var activeService *records.Service
 	if os.Getenv("P09_RESTORE_QUARANTINE") == "true" {
 		encoded, err := os.ReadFile(os.Getenv("P09_RESTORE_JOURNAL_KEY"))
 		if err != nil {
@@ -164,8 +263,15 @@ func run() error {
 				return err
 			}
 		}
-		if escalationEndpoint := os.Getenv("P09_SUPPORT_ESCALATION_ENDPOINT"); escalationEndpoint != "" {
-			hmacKey, err := records.LoadKey(os.Getenv("P09_SUPPORT_ESCALATION_HMAC_KEY"))
+		escalationEndpoint := strings.TrimSpace(os.Getenv("P09_SUPPORT_ESCALATION_ENDPOINT"))
+		if escalationEndpoint == "" {
+			if opsBase := strings.TrimSpace(os.Getenv("P05_OPS_INTERNAL_URL")); opsBase != "" {
+				escalationEndpoint = strings.TrimRight(opsBase, "/") + "/v2/internal/support/escalate"
+			}
+		}
+		if escalationEndpoint != "" {
+			hmacSpec := firstNonEmptyEnv("P09_SUPPORT_ESCALATION_HMAC_KEY", "P09_P05_HMAC_KEY")
+			hmacKey, err := records.LoadHMACSecret(hmacSpec, 32)
 			if err != nil {
 				return err
 			}
@@ -209,8 +315,43 @@ func run() error {
 		}
 		defer guard.Close()
 		handler = guard.Handler(mux)
+		activeService = service
 	}
-	srv := &http.Server{Addr: *addr, Handler: handler, ReadTimeout: 5 * time.Second, ReadHeaderTimeout: 3 * time.Second, WriteTimeout: 5 * time.Second,
-		TLSConfig: &tls.Config{MinVersion: tls.VersionTLS13, ClientAuth: tls.RequireAndVerifyClientCert, ClientCAs: roots}}
-	return srv.ListenAndServeTLS(*cert, *key)
+
+	runCtx, stopSignals := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stopSignals()
+
+	workerCtx, cancelWorkers := context.WithCancel(runCtx)
+	workersWG := startEscalationWorkers(workerCtx, activeService, 5*time.Second, 5*time.Second)
+	defer func() {
+		cancelWorkers()
+		workersWG.Wait()
+	}()
+
+	srv := &http.Server{
+		Addr:              listenAddr,
+		Handler:           handler,
+		ReadTimeout:       5 * time.Second,
+		ReadHeaderTimeout: 3 * time.Second,
+		WriteTimeout:      15 * time.Second,
+		TLSConfig:         &tls.Config{MinVersion: tls.VersionTLS13, ClientAuth: tls.RequireAndVerifyClientCert, ClientCAs: roots},
+	}
+
+	errCh := make(chan error, 1)
+	go func() {
+		errCh <- srv.ListenAndServeTLS(*cert, *key)
+	}()
+
+	select {
+	case <-runCtx.Done():
+		shutCtx, shutCancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer shutCancel()
+		_ = srv.Shutdown(shutCtx)
+		return nil
+	case err := <-errCh:
+		if errors.Is(err, http.ErrServerClosed) {
+			return nil
+		}
+		return err
+	}
 }

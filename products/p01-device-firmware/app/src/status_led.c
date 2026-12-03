@@ -46,6 +46,9 @@ static const pattern_t *playing;
 static uint8_t step; /* index of the half-step (on, off, on, off, ...) */
 static uint8_t chase; /* the LED P_PIN_CHASE lights next */
 static uint8_t active_led_mask;
+static nu54_hw_v2_led_cb_t led_telemetry_cb;
+static uint8_t last_notified_mask;
+static uint8_t last_notified_pat;
 
 static uint8_t pattern_id_of(const pattern_t *p)
 {
@@ -74,6 +77,16 @@ static uint8_t pattern_id_of(const pattern_t *p)
 static void tick(struct k_work *w);
 static K_WORK_DELAYABLE_DEFINE(tick_work, tick);
 static struct k_spinlock lock; /* callers are the session work queue and the main loop */
+
+/* Must be called with `lock` held. Returns callback to invoke AFTER unlocking if LED state changed. */
+static nu54_hw_v2_led_cb_t check_telemetry_locked(void)
+{
+	uint8_t pat = pattern_id_of(playing);
+	if (active_led_mask == last_notified_mask && pat == last_notified_pat) return NULL;
+	last_notified_mask = active_led_mask;
+	last_notified_pat = pat;
+	return led_telemetry_cb;
+}
 
 static void lamp(bool on)
 {
@@ -131,7 +144,9 @@ static void tick(struct k_work *w)
 	}
 	if (!playing) {
 		lamp(false);
+		nu54_hw_v2_led_cb_t cb = check_telemetry_locked();
 		k_spin_unlock(&lock, key);
+		if (cb) cb();
 		return;
 	}
 	bool on = (step % 2) == 0;
@@ -147,7 +162,9 @@ static void tick(struct k_work *w)
 	} else {
 		lamp(on && ms > 0);
 	}
+	nu54_hw_v2_led_cb_t cb = check_telemetry_locked();
 	k_spin_unlock(&lock, key);
+	if (cb) cb();
 	k_work_reschedule(&tick_work, K_MSEC(ms > 0 ? ms : 1));
 }
 
@@ -161,7 +178,9 @@ static void set(bool *flag, bool value)
 			restart();
 		}
 	}
+	nu54_hw_v2_led_cb_t cb = check_telemetry_locked();
 	k_spin_unlock(&lock, key);
+	if (cb) cb();
 }
 
 static void play(const pattern_t *p)
@@ -169,7 +188,9 @@ static void play(const pattern_t *p)
 	k_spinlock_key_t key = k_spin_lock(&lock);
 	oneshot = p;
 	restart();
+	nu54_hw_v2_led_cb_t cb = check_telemetry_locked();
 	k_spin_unlock(&lock, key);
+	if (cb) cb();
 }
 
 bool status_led_locate(bool start)
@@ -184,7 +205,9 @@ bool status_led_locate(bool start)
 		oneshot = NULL;
 		restart();
 	}
+	nu54_hw_v2_led_cb_t cb = check_telemetry_locked();
 	k_spin_unlock(&lock, key);
+	if (cb) cb();
 	return accepted;
 }
 
@@ -253,7 +276,9 @@ void status_led_new_session(void)
 	signed_wait = false;
 	oneshot = NULL;
 	restart();
+	nu54_hw_v2_led_cb_t cb = check_telemetry_locked();
 	k_spin_unlock(&lock, key);
+	if (cb) cb();
 }
 
 void status_led_clear(void)
@@ -262,7 +287,9 @@ void status_led_clear(void)
 	mode = pairing = waiting = signed_wait = pin_active = reset_armed = false;
 	oneshot = NULL;
 	restart();
+	nu54_hw_v2_led_cb_t cb = check_telemetry_locked();
 	k_spin_unlock(&lock, key);
+	if (cb) cb();
 }
 
 void status_led_idle(void)
@@ -272,7 +299,9 @@ void status_led_idle(void)
 	if (!oneshot) {
 		restart();
 	}
+	nu54_hw_v2_led_cb_t cb = check_telemetry_locked();
 	k_spin_unlock(&lock, key);
+	if (cb) cb();
 }
 
 void status_led_pin(status_pin_t what)
@@ -320,5 +349,14 @@ void nu54_hw_v2_led_telemetry(uint8_t *led_mask, uint8_t *pattern_id)
 	k_spinlock_key_t key = k_spin_lock(&lock);
 	if (led_mask) *led_mask = active_led_mask;
 	if (pattern_id) *pattern_id = pattern_id_of(playing);
+	k_spin_unlock(&lock, key);
+}
+
+void nu54_hw_v2_led_set_telemetry_cb(nu54_hw_v2_led_cb_t cb)
+{
+	k_spinlock_key_t key = k_spin_lock(&lock);
+	led_telemetry_cb = cb;
+	last_notified_mask = active_led_mask;
+	last_notified_pat = pattern_id_of(playing);
 	k_spin_unlock(&lock, key);
 }

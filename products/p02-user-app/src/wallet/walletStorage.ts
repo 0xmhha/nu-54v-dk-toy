@@ -3,6 +3,52 @@ import {sha256} from '@noble/hashes/sha256';
 import {readChainTransfer} from './chainTransfer.ts';
 import {readDirectTransfer} from './evmTransfer.ts';
 import {decodeWalletStorage, type SigningEvmContext, type SigningReservation, type WalletStorage} from './profile.ts';
+import {defaultReadState, type ReadProfileState} from './readProfiles.ts';
+
+export type WalletReadWithDeploymentSequence = ReadProfileState & {
+  /** Newest verified operator-signed deployment config sequence; older sequences are refused. */
+  deploymentConfigSequence?: number;
+};
+
+export type DeploymentConfigSequenceStore = {
+  loadDeploymentConfigSequence(): Promise<number>;
+  keepDeploymentConfigSequence(sequence: number): Promise<number>;
+};
+
+export function isValidDeploymentConfigSequence(value: unknown): value is number {
+  return typeof value === 'number' && Number.isSafeInteger(value) && value >= 0;
+}
+
+function assertValidDeploymentConfigSequence(record: WalletStorage): void {
+  const read = record.walletRead as WalletReadWithDeploymentSequence | undefined;
+  if (!read || !Object.hasOwn(read, 'deploymentConfigSequence')) return;
+  const sequence: unknown = read.deploymentConfigSequence;
+  if (sequence !== undefined && !isValidDeploymentConfigSequence(sequence)) {
+    throw new Error('WALLET_STORAGE_CORRUPT');
+  }
+}
+
+/** Reads the persisted monotonic deployment config sequence from wallet storage (0 when unset). */
+export function readDeploymentConfigSequence(record: WalletStorage | undefined): number {
+  if (!record) return 0;
+  assertValidDeploymentConfigSequence(record);
+  const read = record.walletRead as WalletReadWithDeploymentSequence | undefined;
+  return read?.deploymentConfigSequence ?? 0;
+}
+
+/** Returns an updated WalletStorage with a monotonically non-decreasing deploymentConfigSequence alongside listSequence. */
+export function withDeploymentConfigSequence(record: WalletStorage, sequence: number): WalletStorage {
+  if (!isValidDeploymentConfigSequence(sequence) || record.mode === 'legacy') {
+    throw new Error('WALLET_STORAGE_CORRUPT');
+  }
+  const previous = readDeploymentConfigSequence(record);
+  const nextSequence = Math.max(sequence, previous);
+  const read: WalletReadWithDeploymentSequence = {
+    ...(record.walletRead ?? defaultReadState),
+    deploymentConfigSequence: nextSequence,
+  };
+  return {...record, walletRead: read};
+}
 
 export const profileLimit = 32768;
 const cacheBudget = 8192;
@@ -12,6 +58,7 @@ const size = (value: string) => utf8Encode(value).length;
 const same = (left: unknown, right: unknown) => json(left) === json(right);
 
 export function encodeWalletProfile(record: WalletStorage) {
+  assertValidDeploymentConfigSequence(record);
   const limit = profileLimit - (record.signing ? signatureReserve : 0);
   const read = record.walletRead;
   if (!read) {
@@ -29,7 +76,7 @@ export function encodeWalletProfile(record: WalletStorage) {
   return encoded;
 }
 
-type NativeProfile = {
+export type NativeProfile = {
   loadProfile(): Promise<string>;
   compareAndSaveProfile(expected: string, value: string): Promise<boolean>;
 };
@@ -58,18 +105,25 @@ function rebaseProfile(base: WalletStorage, next: WalletStorage, head: WalletSto
   return result;
 }
 
-export class WalletProfileStore {
+export class WalletProfileStore implements DeploymentConfigSequenceStore {
   constructor(private readonly native: NativeProfile) {}
-  async load() {
-    return decodeWalletStorage(await this.native.loadProfile());
+  async load(): Promise<WalletStorage> {
+    const record = decodeWalletStorage(await this.native.loadProfile());
+    assertValidDeploymentConfigSequence(record);
+    return record;
   }
 
-  async save(base: WalletStorage, next: WalletStorage) {
+  async save(base: WalletStorage, next: WalletStorage): Promise<WalletStorage> {
+    assertValidDeploymentConfigSequence(base);
+    assertValidDeploymentConfigSequence(next);
     for (let attempt = 0; attempt < 3; attempt++) {
       const expected = await this.native.loadProfile();
-      const updated = rebaseProfile(base, next, decodeWalletStorage(expected));
+      const head = decodeWalletStorage(expected);
+      assertValidDeploymentConfigSequence(head);
+      const updated = rebaseProfile(base, next, head);
       const encoded = encodeWalletProfile(updated);
       const result = decodeWalletStorage(encoded);
+      assertValidDeploymentConfigSequence(result);
       if (expected === encoded) return result;
       try {
         if (await this.native.compareAndSaveProfile(expected, encoded)) return result;
@@ -77,6 +131,36 @@ export class WalletProfileStore {
         // A lost response is safe to accept only if protected storage
         // now contains the exact bytes we intended to commit.
         if (await this.native.loadProfile() === encoded) return result;
+        throw error;
+      }
+    }
+    throw new Error('WALLET_STORAGE_CONFLICT');
+  }
+
+  async loadDeploymentConfigSequence(): Promise<number> {
+    return readDeploymentConfigSequence(await this.load());
+  }
+
+  async keepDeploymentConfigSequence(sequence: number): Promise<number> {
+    if (!isValidDeploymentConfigSequence(sequence)) {
+      throw new Error('WALLET_STORAGE_CORRUPT');
+    }
+    for (let attempt = 0; attempt < 3; attempt++) {
+      const current = await this.load();
+      const previous = readDeploymentConfigSequence(current);
+      const nextSequence = Math.max(sequence, previous);
+      const read = current.walletRead as WalletReadWithDeploymentSequence | undefined;
+      if (nextSequence === previous && read && Object.hasOwn(read, 'deploymentConfigSequence')) {
+        return previous;
+      }
+      const updated = withDeploymentConfigSequence(current, nextSequence);
+      try {
+        const saved = await this.save(current, updated);
+        return readDeploymentConfigSequence(saved);
+      } catch (error) {
+        if (error instanceof Error && error.message === 'WALLET_STORAGE_CONFLICT' && attempt < 2) {
+          continue;
+        }
         throw error;
       }
     }

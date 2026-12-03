@@ -15,6 +15,11 @@ _Static_assert(NU54_MODE_LIFECYCLE_OP == 0x8du, "0x8d reserved for MODE_LIFECYCL
 _Static_assert(NU54_SPEND_RETURN_V2_OP != NU54_OWNER_DOCUMENT_OP, "0x86 collision");
 _Static_assert(NU54_SPEND_RETURN_BTC_OP != NU54_SPEND_PIN_CHANGE_OP, "0x8a collision");
 _Static_assert(NU54_SPEND_SET_BTC_RETURN_OP != NU54_SPEND_PIN_CHANGE_OP, "0x8a collision");
+_Static_assert(NU54_RETURN_BTC_HEADER_SIZE + NU54_RETURN_BTC_PSBT_MAX <= NU54_V2_BODY_MAX - 25u,
+	       "0x89 BTC PSBT request exceeds transport v2 body ceiling");
+_Static_assert(NU54_RETURN_BTC_PSBT_MAX <= NU54_BTC_PSBT_MAX,
+	       "0x89 BTC PSBT limit exceeds core PSBT limit");
+_Static_assert(NU54_MODE_ATTEST_PREIMAGE_SIZE == 120u, "0x8d v2 attestation preimage must be 120 bytes");
 
 #define EIP712_DOMAIN_TYPE \
 	"EIP712Domain(string name,string version,uint256 chainId,address verifyingContract)"
@@ -107,6 +112,8 @@ int nu54_hw_v2_status_encode(const nu54_hw_v2_status *st, bool extended_v2, uint
 		if (st->device_mode > NU54_DEVICE_MODE_PERSONAL || st->pin_fail_count > NU54_PIN_MAX_FAILURES ||
 		    !valid_btc_script_len(st->btc_return_script_len))
 			return -1;
+		if (st->device_mode != NU54_DEVICE_MODE_FACTORY && is_zero(st->primary_account, 20))
+			return -1;
 		need = NU54_SPEND_STATUS_V2_SIZE;
 	} else if (st->capabilities) {
 		if (st->capabilities != NU54_SPEND_CAP_SEND) return -1;
@@ -168,6 +175,7 @@ int nu54_hw_v2_status_decode(const uint8_t *raw, size_t len, nu54_hw_v2_status *
 			return -1;
 		bool cap_btc_set = (raw[71] & NU54_SPEND_CAP_BTC_RETURN_SET) != 0;
 		if (cap_btc_set != (raw[74] > 0u)) return -1;
+		if (raw[72] != NU54_DEVICE_MODE_FACTORY && is_zero(st.primary_account, 20)) return -1;
 		st.capabilities = raw[71];
 		st.device_mode = raw[72];
 		st.pin_fail_count = raw[73];
@@ -588,24 +596,14 @@ int nu54_hw_v2_mode_req_decode(const uint8_t *raw, size_t len, nu54_hw_v2_mode_r
 	req.sub_op = raw[1];
 	switch (req.sub_op) {
 	case NU54_MODE_SUBOP_GET_ATTESTATION:
-		if (len == 2u) {
-			req.has_nonce = false;
-		} else if (len == 34u && !is_zero(raw + 2, 32)) {
-			memcpy(req.nonce, raw + 2, 32);
-			req.has_nonce = true;
-		} else {
-			return -1;
-		}
+		if (len != 34u || is_zero(raw + 2, 32)) return -1;
+		memcpy(req.nonce, raw + 2, 32);
+		req.has_nonce = true;
 		break;
 	case NU54_MODE_SUBOP_ENTER_PERSONAL_OWNER:
-		if (len == 2u) {
-			req.has_owner_hash = false;
-		} else if (len == 34u && !is_zero(raw + 2, 32)) {
-			memcpy(req.owner_hash, raw + 2, 32);
-			req.has_owner_hash = true;
-		} else {
-			return -1;
-		}
+		if (len != 34u || is_zero(raw + 2, 32)) return -1;
+		memcpy(req.owner_hash, raw + 2, 32);
+		req.has_owner_hash = true;
 		break;
 	case NU54_MODE_SUBOP_ENTER_RENTAL_PROV:
 		if (len != 2u + NU54_MODE_RENTAL_PROV_PAYLOAD_SIZE) return -1;
@@ -614,10 +612,20 @@ int nu54_hw_v2_mode_req_decode(const uint8_t *raw, size_t len, nu54_hw_v2_mode_r
 		memcpy(req.signature, raw + 10, 64);
 		break;
 	case NU54_MODE_SUBOP_ZEROIZE_FACTORY:
-		if (len != 2u + NU54_MODE_ZEROIZE_PAYLOAD_SIZE || is_zero(raw + 2, 32)) return -1;
-		memcpy(req.nonce, raw + 2, 32);
-		req.has_nonce = true;
-		memcpy(req.signature, raw + 34, 64);
+		if (len == 2u + NU54_MODE_ZEROIZE_OWNER_SIZE) {
+			if (is_zero(raw + 2, 32)) return -1;
+			memcpy(req.nonce, raw + 2, 32);
+			req.has_nonce = true;
+			req.has_op_sig = false;
+		} else if (len == 2u + NU54_MODE_ZEROIZE_PAYLOAD_SIZE) {
+			if (is_zero(raw + 2, 32)) return -1;
+			memcpy(req.nonce, raw + 2, 32);
+			req.has_nonce = true;
+			memcpy(req.signature, raw + 34, 64);
+			req.has_op_sig = true;
+		} else {
+			return -1;
+		}
 		break;
 	default:
 		return -1;
@@ -648,6 +656,27 @@ int nu54_hw_v2_mode_wipe_statement(const uint8_t hw_uid[16], uint64_t rental_gen
 	return 0;
 }
 
+int nu54_hw_v2_mode_rental_challenge_input(uint64_t rental_gen, const uint8_t operator_pub[32],
+					   uint8_t out[NU54_MODE_RENTAL_CHAL_INPUT_SIZE])
+{
+	if (!rental_gen || !operator_pub || !out || is_zero(operator_pub, 32)) return -1;
+	memcpy(out, NU54_MODE_RENTAL_CHAL_DOMAIN, NU54_MODE_RENTAL_CHAL_DOMAIN_LEN);
+	put64(out + NU54_MODE_RENTAL_CHAL_DOMAIN_LEN, rental_gen);
+	memcpy(out + NU54_MODE_RENTAL_CHAL_DOMAIN_LEN + 8u, operator_pub, 32);
+	return 0;
+}
+
+int nu54_hw_v2_mode_rental_wipe_input(const uint8_t hw_uid[16], uint64_t rental_gen, const uint8_t wipe_nonce[32],
+				      uint8_t out[NU54_MODE_RENTAL_WIPE_INPUT_SIZE])
+{
+	if (!hw_uid || !wipe_nonce || !out || is_zero(wipe_nonce, 32)) return -1;
+	memcpy(out, NU54_MODE_RENTAL_WIPE_DOMAIN, NU54_MODE_RENTAL_WIPE_DOMAIN_SIZE);
+	memcpy(out + NU54_MODE_RENTAL_WIPE_DOMAIN_SIZE, hw_uid, 16);
+	put64(out + NU54_MODE_RENTAL_WIPE_DOMAIN_SIZE + 16u, rental_gen);
+	memcpy(out + NU54_MODE_RENTAL_WIPE_DOMAIN_SIZE + 24u, wipe_nonce, 32);
+	return 0;
+}
+
 int nu54_hw_v2_mode_attest_body(uint8_t sub_op, const nu54_hw_v2_mode_state *st,
 				uint8_t out[NU54_MODE_ATTEST_BODY_SIZE])
 {
@@ -665,23 +694,26 @@ int nu54_hw_v2_mode_attest_body(uint8_t sub_op, const nu54_hw_v2_mode_state *st,
 	return 0;
 }
 
-int nu54_hw_v2_mode_attest_preimage(const uint8_t body[NU54_MODE_ATTEST_BODY_SIZE],
-				    uint8_t out[NU54_MODE_ATTEST_PREIMAGE_SIZE])
+int nu54_hw_v2_mode_attest_preimage_v2(const uint8_t body[NU54_MODE_ATTEST_BODY_SIZE],
+				       const uint8_t challenge_hash[NU54_MODE_ATTEST_CHALLENGE_SIZE],
+				       uint8_t out[NU54_MODE_ATTEST_PREIMAGE_SIZE])
 {
 	static const uint8_t domain[NU54_MODE_ATTEST_DOMAIN_SIZE] = NU54_MODE_ATTEST_DOMAIN;
-	if (!body || !out) return -1;
+	if (!body || !challenge_hash || !out || is_zero(challenge_hash, NU54_MODE_ATTEST_CHALLENGE_SIZE)) return -1;
 	memcpy(out, domain, NU54_MODE_ATTEST_DOMAIN_SIZE);
-	memcpy(out + NU54_MODE_ATTEST_DOMAIN_SIZE, body, NU54_MODE_ATTEST_BODY_SIZE);
+	memcpy(out + NU54_MODE_ATTEST_DOMAIN_SIZE, challenge_hash, NU54_MODE_ATTEST_CHALLENGE_SIZE);
+	memcpy(out + NU54_MODE_ATTEST_DOMAIN_SIZE + NU54_MODE_ATTEST_CHALLENGE_SIZE, body, NU54_MODE_ATTEST_BODY_SIZE);
 	return 0;
 }
 
-int nu54_hw_v2_mode_attest_encode(uint8_t sub_op, const nu54_hw_v2_mode_state *st, nu54_hw_v2_sign_fn sign_fn,
-				  void *sign_ctx, uint8_t out[NU54_MODE_ATTEST_SIZE])
+int nu54_hw_v2_mode_attest_encode(uint8_t sub_op, const nu54_hw_v2_mode_state *st,
+				  const uint8_t challenge_hash[NU54_MODE_ATTEST_CHALLENGE_SIZE],
+				  nu54_hw_v2_sign_fn sign_fn, void *sign_ctx, uint8_t out[NU54_MODE_ATTEST_SIZE])
 {
 	uint8_t preimage[NU54_MODE_ATTEST_PREIMAGE_SIZE];
-	if (!st || !sign_fn || !out) return -1;
+	if (!st || !challenge_hash || !sign_fn || !out) return -1;
 	if (nu54_hw_v2_mode_attest_body(sub_op, st, out) != 0) return -1;
-	if (nu54_hw_v2_mode_attest_preimage(out, preimage) != 0) return -1;
+	if (nu54_hw_v2_mode_attest_preimage_v2(out, challenge_hash, preimage) != 0) return -1;
 	if (sign_fn(sign_ctx, preimage, sizeof(preimage), out + NU54_MODE_ATTEST_BODY_SIZE) != 0) return -1;
 	return 0;
 }
@@ -774,6 +806,29 @@ int nu54_hw_v2_enter_rental(nu54_hw_v2_mode_state *state, uint64_t rental_gen, c
 	if (save_mode && save_mode(save_ctx, &next) != 0) return -1;
 	*state = next;
 	return 0;
+}
+
+int nu54_hw_v2_authorize_wipe(const nu54_hw_v2_mode_state *state, const nu54_hw_v2_mode_req *req,
+			      bool sw1_approved, bool pin_verified,
+			      int (*sha256_fn)(const uint8_t *, size_t, uint8_t [32]),
+			      nu54_hw_v2_verify_fn verify_operator, void *verify_ctx)
+{
+	if (!state || !req || req->sub_op != NU54_MODE_SUBOP_ZEROIZE_FACTORY || !req->has_nonce ||
+	    is_zero(req->nonce, 32))
+		return -1;
+	if (state->device_mode == NU54_DEVICE_MODE_FACTORY) return -1;
+	if (req->has_op_sig) {
+		if (!sha256_fn || !verify_operator) return -1;
+		uint8_t input[NU54_MODE_RENTAL_WIPE_INPUT_SIZE];
+		uint8_t digest[32];
+		if (nu54_hw_v2_mode_rental_wipe_input(state->hw_uid, state->rental_gen, req->nonce, input) != 0)
+			return -1;
+		if (sha256_fn(input, sizeof(input), digest) != 0) return -1;
+		return verify_operator(verify_ctx, digest, sizeof(digest), req->signature) == 0 ? 0 : -1;
+	}
+	if (state->device_mode == NU54_DEVICE_MODE_RENTAL) return -1;
+	if (state->device_mode == NU54_DEVICE_MODE_PERSONAL) return (sw1_approved && pin_verified) ? 0 : -1;
+	return -1;
 }
 
 int nu54_hw_v2_zeroize(nu54_hw_v2_mode_state *state, const uint8_t prev_seed_hash[32], const uint8_t wipe_nonce[32],

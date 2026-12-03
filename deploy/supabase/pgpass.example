@@ -1,0 +1,11 @@
+# ~/.pgpass (MUST be chmod 0600; export PGPASSFILE="$HOME/.pgpass")
+# Format: hostname:port:database:username:password
+# Replace <REGION>, <PROJECT_REF>, and every REPLACE_WITH_* placeholder locally. NEVER commit ~/.pgpass.
+aws-0-<REGION>.pooler.supabase.com:5432:postgres:postgres.<PROJECT_REF>:REPLACE_WITH_SUPABASE_POSTGRES_PASSWORD
+aws-0-<REGION>.pooler.supabase.com:5432:postgres:nu54_p05_app.<PROJECT_REF>:REPLACE_WITH_STRONG_P05_PASSWORD
+aws-0-<REGION>.pooler.supabase.com:5432:postgres:nu54_p07_ingest_app.<PROJECT_REF>:REPLACE_WITH_STRONG_P07_INGEST_PASSWORD
+aws-0-<REGION>.pooler.supabase.com:5432:postgres:nu54_p07_public_app.<PROJECT_REF>:REPLACE_WITH_STRONG_P07_PUBLIC_PASSWORD
+aws-0-<REGION>.pooler.supabase.com:5432:postgres:nu54_p09_app.<PROJECT_REF>:REPLACE_WITH_STRONG_P09_PASSWORD
+aws-0-<REGION>.pooler.supabase.com:5432:postgres:nu54_p03_app.<PROJECT_REF>:REPLACE_WITH_STRONG_P03_PASSWORD
+aws-0-<REGION>.pooler.supabase.com:5432:postgres:nu54_p08_keeper_app.<PROJECT_REF>:REPLACE_WITH_STRONG_P08_KEEPER_PASSWORD
+aws-0-<REGION>.pooler.supabase.com:5432:postgres:nu54_p08_inspector_app.<PROJECT_REF>:REPLACE_WITH_STRONG_P08_INSPECTOR_PASSWORD

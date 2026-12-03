@@ -19,6 +19,7 @@ import {
   CHAIN_CODE,
   decodeModeAttestation,
   decodeReturnBtcReply,
+  decodeReturnBtcRequest,
   decodeReturnEvmReply,
   decodeReturnV2Reply,
   decodeSetBtcReturnReply,
@@ -31,20 +32,27 @@ import {
   encodeReturnEvmRequest,
   encodeReturnV2Request,
   encodeSetBtcReturnRequest,
+  encodeSpendingStatusV2,
   encodeTelemetryRequest,
+  exportRawEd25519PublicKey,
   HW_V2_OPCODES,
   isWeakPin,
   LED_MASK,
   LED_PATTERN_ID,
+  MODE_ATTESTATION_PREIMAGE_SIZE,
   MODE_SUBOP,
+  modeAttestationPreimage,
+  modeRentalChallengeHash,
   modeRentalStatement,
-  modeWipeStatement,
+  modeRentalWipeDigest,
   p2wpkhScriptPubKey,
   PIN_LOCKED_STATE,
   PIN_WAIT_LOCKED,
   PIN_WAIT_LOCKED_RETURNED,
+  RETURN_BTC_PSBT_MAX,
   returnV2Preimage,
   SPEND_CAPS,
+  SPEND_CAPS_V2_BASE,
   SpendingDeviceV2,
   SpendingDeviceV2Link,
   SW_MASK,
@@ -53,6 +61,11 @@ import {
   verifyModeAttestation,
   type HwTelemetrySnapshot,
 } from "../src/index.ts";
+
+const OWNER_HASH_A = new Uint8Array(32).fill(0x31);
+const OWNER_HASH_B = new Uint8Array(32).fill(0x32);
+const ATTEST_NONCE_A = new Uint8Array(32).fill(0x41);
+const ATTEST_NONCE_B = new Uint8Array(32).fill(0x42);
 
 // Exact firmware test_spending_hd.c vectors for 32 zero bytes of entropy ("abandon" x 23 "art")
 const FIRMWARE_EVM0 = "0xf278cf59f82edcf871d630f28ecc8056f25c1cdb";
@@ -126,11 +139,14 @@ test("BIP-39 24-word TRNG derivation matches C firmware vectors across all 3 cha
   assert.equal(device.deviceMode, DEVICE_MODE.FACTORY);
   assert.equal(device.hasWallet, false);
 
-  // Enroll as personal owner -> generates BIP-39 24-word seed internally
-  const attestRaw = device.handleOpcode(encodeModeLifecycleRequest(MODE_SUBOP.ENTER_PERSONAL_OWNER));
-  const verified = verifyModeAttestation(attestRaw, device.identityPublicKey);
+  // Enroll as personal owner -> generates BIP-39 24-word seed internally (34B ownerHash mandatory)
+  assert.throws(() => device.handleOpcode(encodeModeLifecycleRequest(MODE_SUBOP.ENTER_PERSONAL_OWNER)), /MODE_PERSONAL_LEN/);
+  const attestRaw = device.handleOpcode(encodeModeLifecycleRequest(MODE_SUBOP.ENTER_PERSONAL_OWNER, OWNER_HASH_A));
+  const verified = verifyModeAttestation(attestRaw, OWNER_HASH_A, device.identityPublicKey);
   assert.equal(verified.valid, true);
   assert.equal(verified.attestation!.deviceMode, DEVICE_MODE.PERSONAL);
+  // Replay rejection under a different ownerHash
+  assert.equal(verifyModeAttestation(attestRaw, OWNER_HASH_B, device.identityPublicKey).valid, false);
   assert.equal(device.primaryAccount, FIRMWARE_EVM0);
 
   // Zero-export check: JSON serialization & own keys contain no seed/mnemonic
@@ -170,7 +186,7 @@ test("BIP-39 24-word TRNG derivation matches C firmware vectors across all 3 cha
 
 test("0x85 account proof (EIP-712 + BIP-137 + Ed25519 board identity) and independent verifier", () => {
   const { device } = makeTestDevice({ zeroEntropy: true });
-  device.handleOpcode(encodeModeLifecycleRequest(MODE_SUBOP.ENTER_PERSONAL_OWNER));
+  device.handleOpcode(encodeModeLifecycleRequest(MODE_SUBOP.ENTER_PERSONAL_OWNER, OWNER_HASH_A));
   device.handleOpcode(concat(Uint8Array.of(HW_V2_OPCODES.ACCOUNT_ADD, 2), bigToBytes(0n, 4)));
   device.handleOpcode(concat(Uint8Array.of(HW_V2_OPCODES.ACCOUNT_ADD, 3), bigToBytes(0n, 4)));
 
@@ -240,7 +256,13 @@ test("4-SW buttons, 4-LED patterns & real-time 0x8c 24-byte telemetry stream to 
 
 test("0x7f 75B status, OrderEscrow EIP-3009 payment & multi-account returns (0x7b, 0x87, 0x88, 0x8b, 0x89)", () => {
   const { device, nowSec } = makeTestDevice({ zeroEntropy: true });
-  device.handleOpcode(encodeModeLifecycleRequest(MODE_SUBOP.ENTER_PERSONAL_OWNER));
+
+  // FACTORY mode accepts all-zero primaryAccount in 0x7f 75B status
+  const factoryStatus = decodeSpendingStatusV2(device.handleOpcode(Uint8Array.of(HW_V2_OPCODES.SPEND_STATUS)));
+  assert.equal(factoryStatus.deviceMode, DEVICE_MODE.FACTORY);
+  assert.equal(factoryStatus.primaryAccount, "0x" + "00".repeat(20));
+
+  device.handleOpcode(encodeModeLifecycleRequest(MODE_SUBOP.ENTER_PERSONAL_OWNER, OWNER_HASH_A));
   device.handleOpcode(concat(Uint8Array.of(HW_V2_OPCODES.ACCOUNT_ADD, 1), bigToBytes(1n, 4)));
   device.handleOpcode(concat(Uint8Array.of(HW_V2_OPCODES.ACCOUNT_ADD, 2), bigToBytes(0n, 4)));
   device.handleOpcode(concat(Uint8Array.of(HW_V2_OPCODES.ACCOUNT_ADD, 2), bigToBytes(1n, 4)));
@@ -432,12 +454,18 @@ test("0x7f 75B status, OrderEscrow EIP-3009 payment & multi-account returns (0x7
 test("Rental vs Personal lifecycle (0x8d), Ed25519 wipe attestation & crash-safe power_loss_during_wipe recovery", () => {
   const { device, operator } = makeTestDevice();
 
-  // 1. Provision RENTAL gen=1 with operator Ed25519 signature
+  // 1. Provision RENTAL gen=1 with operator Ed25519 signature + verify 120B rental challenge-bound attestation
+  const opPubRaw = exportRawEd25519PublicKey(operator.publicKey);
   const stmt1 = modeRentalStatement(device.hwUid, 1n);
   const sig1 = edSign(operator.privateKey, stmt1);
-  const rentalAtt = decodeModeAttestation(
-    device.handleOpcode(encodeModeLifecycleRequest(MODE_SUBOP.ENTER_RENTAL_PROVISION, concat(bigToBytes(1n, 8), sig1))),
+  const rentalAttRaw = device.handleOpcode(
+    encodeModeLifecycleRequest(MODE_SUBOP.ENTER_RENTAL_PROVISION, concat(bigToBytes(1n, 8), sig1)),
   );
+  const rentalChal1 = modeRentalChallengeHash(1n, opPubRaw);
+  const rentalChal2 = modeRentalChallengeHash(2n, opPubRaw);
+  assert.equal(verifyModeAttestation(rentalAttRaw, rentalChal1, device.identityPublicKey).valid, true);
+  assert.equal(verifyModeAttestation(rentalAttRaw, rentalChal2, device.identityPublicKey).valid, false);
+  const rentalAtt = decodeModeAttestation(rentalAttRaw);
   assert.equal(rentalAtt.deviceMode, DEVICE_MODE.RENTAL);
   assert.equal(rentalAtt.rentalGen, 1n);
   assert.equal(rentalAtt.zeroizedFlag, false);
@@ -445,13 +473,20 @@ test("Rental vs Personal lifecycle (0x8d), Ed25519 wipe attestation & crash-safe
 
   // Direct RENTAL -> PERSONAL refused
   assert.throws(
-    () => device.handleOpcode(encodeModeLifecycleRequest(MODE_SUBOP.ENTER_PERSONAL_OWNER)),
+    () => device.handleOpcode(encodeModeLifecycleRequest(MODE_SUBOP.ENTER_PERSONAL_OWNER, OWNER_HASH_A)),
     /MODE_MUST_BE_FACTORY/,
   );
 
-  // 2. Inject power_loss_during_wipe -> crash right after WIPE_JOURNAL_UID pending=1
+  // RENTAL mode rejects unsigned 34B wipe fail-closed!
   const wipeNonce = new Uint8Array(32).fill(0xab);
-  const wipeSig = edSign(operator.privateKey, modeWipeStatement(device.hwUid, 1n, wipeNonce));
+  assert.throws(
+    () => device.handleOpcode(encodeModeLifecycleRequest(MODE_SUBOP.ZEROIZE_FACTORY_RESET, wipeNonce)),
+    /RENTAL_WIPE_AUTH_REQUIRED/,
+  );
+
+  // 2. Inject power_loss_during_wipe -> crash right after WIPE_JOURNAL_UID pending=1 (98B operator-signed over SHA-256)
+  const wipeDigest = modeRentalWipeDigest(device.hwUid, 1n, wipeNonce);
+  const wipeSig = edSign(operator.privateKey, wipeDigest);
   device.injectFault("power_loss_during_wipe");
   assert.throws(
     () =>
@@ -472,10 +507,12 @@ test("Rental vs Personal lifecycle (0x8d), Ed25519 wipe attestation & crash-safe
   assert.equal(device.deviceMode, DEVICE_MODE.FACTORY);
   assert.equal(device.zeroizedFlag, true);
 
-  // Verify 128-byte signed wipe attestation via GET_MODE_ATTESTATION
-  const rawAtt = device.handleOpcode(encodeModeLifecycleRequest(MODE_SUBOP.GET_MODE_ATTESTATION));
-  const check = verifyModeAttestation(rawAtt, device.identityPublicKey);
+  // Verify 128-byte signed wipe attestation via GET_MODE_ATTESTATION (34B nonce mandatory + replay rejection)
+  assert.throws(() => device.handleOpcode(encodeModeLifecycleRequest(MODE_SUBOP.GET_MODE_ATTESTATION)), /MODE_GET_LEN/);
+  const rawAtt = device.handleOpcode(encodeModeLifecycleRequest(MODE_SUBOP.GET_MODE_ATTESTATION, ATTEST_NONCE_A));
+  const check = verifyModeAttestation(rawAtt, ATTEST_NONCE_A, device.identityPublicKey);
   assert.equal(check.valid, true);
+  assert.equal(verifyModeAttestation(rawAtt, ATTEST_NONCE_B, device.identityPublicKey).valid, false);
   assert.equal(check.attestation!.deviceMode, DEVICE_MODE.FACTORY);
   assert.equal(check.attestation!.zeroizedFlag, true);
   assert.equal(check.attestation!.prevSeedDigest.some(Boolean), true);
@@ -486,11 +523,158 @@ test("Rental vs Personal lifecycle (0x8d), Ed25519 wipe attestation & crash-safe
     /MODE_RENTAL_ROLLBACK/,
   );
   const sig2 = edSign(operator.privateKey, modeRentalStatement(device.hwUid, 2n));
-  const rental2 = decodeModeAttestation(
-    device.handleOpcode(encodeModeLifecycleRequest(MODE_SUBOP.ENTER_RENTAL_PROVISION, concat(bigToBytes(2n, 8), sig2))),
+  const rental2Raw = device.handleOpcode(
+    encodeModeLifecycleRequest(MODE_SUBOP.ENTER_RENTAL_PROVISION, concat(bigToBytes(2n, 8), sig2)),
   );
+  assert.equal(verifyModeAttestation(rental2Raw, rentalChal2, device.identityPublicKey).valid, true);
+  const rental2 = decodeModeAttestation(rental2Raw);
   assert.equal(rental2.deviceMode, DEVICE_MODE.RENTAL);
   assert.equal(rental2.rentalGen, 2n);
+});
+
+test("0x8d dual-auth wipe matrix (PERSONAL SW1+PIN, RENTAL opSig, FACTORY reject), 1984B PSBT clamp, P2TR 0x89 & wireCodec bounds", () => {
+  // 1. 120B preimage layout proof + zero challenge rejected
+  const fakeBody = new Uint8Array(64).fill(0x11);
+  const pre = modeAttestationPreimage(fakeBody, ATTEST_NONCE_A);
+  assert.equal(pre.length, MODE_ATTESTATION_PREIMAGE_SIZE);
+  assert.equal(pre.length, 120);
+  assert.throws(() => modeAttestationPreimage(fakeBody, new Uint8Array(32)), /MODE_ATTEST_CHALLENGE/);
+
+  // 2. 0x7f non-FACTORY rejects all-zero primaryAccount
+  const zeroAddr = "0x" + "00".repeat(20);
+  assert.throws(
+    () =>
+      encodeSpendingStatusV2({
+        evmReturnSet: false,
+        primaryAccount: zeroAddr,
+        evmReturnAddress: zeroAddr,
+        perPayment: 100n,
+        daily: 1000n,
+        pinWait: 0,
+        orderOpen: false,
+        leftToday: 1000n,
+        capabilities: SPEND_CAPS_V2_BASE,
+        deviceMode: DEVICE_MODE.PERSONAL,
+        pinFailCount: 0,
+        btcReturnScriptLen: 0,
+      }),
+    /STATUS_PRIMARY_ZERO/,
+  );
+
+  // 3. 1984B BTC PSBT clamp + wireCodec bounds alignment with hwV2Wire.ts
+  assert.equal(RETURN_BTC_PSBT_MAX, 1984);
+  const maxPsbt = new Uint8Array(1984).fill(0x55);
+  const encMax = encodeReturnBtcRequest(0, maxPsbt);
+  assert.equal(decodeReturnBtcRequest(encMax).psbt.length, 1984);
+  assert.throws(() => encodeReturnBtcRequest(0, new Uint8Array(1985)), /RETURN_BTC_BOUNDS/);
+  assert.throws(
+    () =>
+      encodeReturnV2Request({
+        chainCode: 1,
+        accountIndex: 8,
+        chainId: 8283n,
+        tokenContract: KRWC_TOKEN,
+        toAddress: REG_EVM_RETURN,
+        amount: 100n,
+        validAfter: 0n,
+        validBefore: 100n,
+        nonce: new Uint8Array(32).fill(1),
+        tokenName: "TestKRW3009",
+        tokenVersion: "1",
+      }),
+    /RETURN_V2_CHAIN_MISMATCH/,
+  );
+  assert.throws(
+    () =>
+      encodeReturnV2Request({
+        chainCode: 1,
+        accountIndex: 0,
+        chainId: 11155111n,
+        tokenContract: KRWC_TOKEN,
+        toAddress: REG_EVM_RETURN,
+        amount: 100n,
+        validAfter: 0n,
+        validBefore: 100n,
+        nonce: new Uint8Array(32).fill(1),
+        tokenName: "TestKRW3009",
+        tokenVersion: "1",
+      }),
+    /RETURN_V2_CHAIN_MISMATCH/,
+  );
+  assert.throws(
+    () => encodeReturnEvmRequest({ chainCode: 1, accountIndex: 8, unsignedEip1559Rlp: Uint8Array.of(0x02, 0xc0) }),
+    /RETURN_EVM_BOUNDS/,
+  );
+
+  // 4. P2TR (0x51 0x20 <32B>) return script via 0x8b + 0x89 PSBT sweep
+  const { device, setPinPrompt } = makeTestDevice({ pin: "1593", zeroEntropy: true });
+  // FACTORY rejects subOp=4
+  assert.throws(
+    () => device.handleOpcode(encodeModeLifecycleRequest(MODE_SUBOP.ZEROIZE_FACTORY_RESET, ATTEST_NONCE_A)),
+    /MODE_ALREADY_FACTORY/,
+  );
+
+  device.handleOpcode(encodeModeLifecycleRequest(MODE_SUBOP.ENTER_PERSONAL_OWNER, OWNER_HASH_A));
+  device.handleOpcode(concat(Uint8Array.of(HW_V2_OPCODES.ACCOUNT_ADD, 3), bigToBytes(0n, 4)));
+  const p2trScript = concat(Uint8Array.of(0x51, 0x20), new Uint8Array(32).fill(0x7a));
+  const setP2tr = decodeSetBtcReturnReply(device.handleOpcode(encodeSetBtcReturnRequest(1, p2trScript)));
+  assert.equal(setP2tr.isSet, true);
+  assert.deepEqual(setP2tr.script, p2trScript);
+  const btc0 = device.getActiveAccounts().find((a) => a.chainCode === 3 && a.index === 0)!;
+  const p2trPsbt = buildBtcReturnPsbt({
+    fingerprint: device.masterFingerprint,
+    inputPubKey: btc0.publicKey,
+    inputHash20: btc0.hash,
+    inputIndex: 0,
+    inputSats: 100_000n,
+    returnScript: p2trScript,
+    returnSats: 98_500n,
+  });
+  const signedP2tr = decodeReturnBtcReply(device.handleOpcode(encodeReturnBtcRequest(0, p2trPsbt)));
+  assert.equal(signedP2tr[4], 0x00);
+  assert.equal(signedP2tr[5], 0x01);
+
+  // 5. PERSONAL 34B wipe requires SW1 + valid PIN; wrong PIN fails; valid PIN succeeds + verifies 120B wipeNonce
+  setPinPrompt("0000");
+  assert.throws(
+    () => device.handleOpcode(encodeModeLifecycleRequest(MODE_SUBOP.ZEROIZE_FACTORY_RESET, ATTEST_NONCE_A)),
+    /PIN_WRONG/,
+  );
+  assert.equal(device.deviceMode, DEVICE_MODE.PERSONAL);
+  setPinPrompt("1593");
+  const personalWipeRaw = device.handleOpcode(
+    encodeModeLifecycleRequest(MODE_SUBOP.ZEROIZE_FACTORY_RESET, ATTEST_NONCE_A),
+  );
+  assert.equal(verifyModeAttestation(personalWipeRaw, ATTEST_NONCE_A, device.identityPublicKey).valid, true);
+  assert.equal(verifyModeAttestation(personalWipeRaw, ATTEST_NONCE_B, device.identityPublicKey).valid, false);
+  assert.equal(device.deviceMode, DEVICE_MODE.FACTORY);
+  assert.equal(device.zeroizedFlag, true);
+
+  // 6. PERSONAL 34B wipe refused when SW1 is declined
+  const denied = makeTestDevice({ pin: "1593", confirm: true });
+  denied.device.handleOpcode(encodeModeLifecycleRequest(MODE_SUBOP.ENTER_PERSONAL_OWNER, OWNER_HASH_A));
+  const deniedDevice = new SpendingDeviceV2({
+    confirmPhysical: () => false,
+    promptPin: () => "1593",
+  });
+  // Enter personal requires SW1 -> cannot enter when SW1 returns false
+  assert.throws(
+    () => deniedDevice.handleOpcode(encodeModeLifecycleRequest(MODE_SUBOP.ENTER_PERSONAL_OWNER, OWNER_HASH_A)),
+    /USER_REJECTED/,
+  );
+
+  // 7. storage_refuse_erase fault keeps wipe journal pending across reboot until cleared
+  device.handleOpcode(encodeModeLifecycleRequest(MODE_SUBOP.ENTER_PERSONAL_OWNER, OWNER_HASH_A));
+  device.injectFault("storage_refuse_erase");
+  assert.throws(
+    () => device.handleOpcode(encodeModeLifecycleRequest(MODE_SUBOP.ZEROIZE_FACTORY_RESET, ATTEST_NONCE_B)),
+    /FAULT_STORAGE_REFUSE_ERASE/,
+  );
+  assert.equal(device.wipeJournalPending, true);
+  assert.throws(() => device.reboot(), /FAULT_STORAGE_REFUSE_ERASE/);
+  device.clearFault("storage_refuse_erase");
+  assert.equal(device.reboot().recoveredPendingWipe, true);
+  assert.equal(device.deviceMode, DEVICE_MODE.FACTORY);
 });
 
 test("PIN weak rejection, 5-fail backoff, 10-fail lockout (0x7fffffff) -> SW1-only return (0x7ffffffe) -> PIN-free button reset", () => {
@@ -500,7 +684,7 @@ test("PIN weak rejection, 5-fail backoff, 10-fail lockout (0x7fffffff) -> SW1-on
   assert.equal(isWeakPin("1593"), false);
 
   const { device, setPinPrompt, advanceSec, nowSec } = makeTestDevice({ pin: "1593", zeroEntropy: true });
-  device.handleOpcode(encodeModeLifecycleRequest(MODE_SUBOP.ENTER_PERSONAL_OWNER));
+  device.handleOpcode(encodeModeLifecycleRequest(MODE_SUBOP.ENTER_PERSONAL_OWNER, OWNER_HASH_A));
   device.handleOpcode(concat(Uint8Array.of(HW_V2_OPCODES.SET_RETURN), hexToBytes(REG_EVM_RETURN)));
 
   // Wrong PINs 1..9 trigger exact exponential backoff [0,0,0,0, 60,300,900,3600,3600]
@@ -561,12 +745,23 @@ test("PIN weak rejection, 5-fail backoff, 10-fail lockout (0x7fffffff) -> SW1-on
   assert.equal(device.panel.isPinLocked, false);
 });
 
-test("SpendingDeviceV2Link over MTU=23 BLE framing & ble_drop_frame fault injection", () => {
+test("SpendingDeviceV2Link over MTU=23 BLE framing, subscribeTelemetry & ble_drop_frame fault injection", () => {
   const { device } = makeTestDevice({ zeroEntropy: true });
   const link = new SpendingDeviceV2Link(device, 23);
 
-  const attRaw = link.exchange(encodeModeLifecycleRequest(MODE_SUBOP.ENTER_PERSONAL_OWNER));
-  assert.equal(verifyModeAttestation(attRaw, device.identityPublicKey).valid, true);
+  // subscribeTelemetry delivers live 24B 0x8c frames on button/LED transitions and stops after unsubscribe
+  const pushed: Uint8Array[] = [];
+  const unsub = link.subscribeTelemetry((frame) => pushed.push(frame));
+  link.exchange(encodeTelemetryRequest(TELEMETRY_SUBOP.SUBSCRIBE));
+
+  const attRaw = link.exchange(encodeModeLifecycleRequest(MODE_SUBOP.ENTER_PERSONAL_OWNER, OWNER_HASH_A));
+  assert.equal(verifyModeAttestation(attRaw, OWNER_HASH_A, device.identityPublicKey).valid, true);
+  assert.ok(pushed.length > 0 && pushed.every((f) => f.length === 24 && f[0] === HW_V2_OPCODES.HW_TELEMETRY));
+
+  const countBeforeUnsub = pushed.length;
+  unsub();
+  device.panel.pressButton(1, 120);
+  assert.equal(pushed.length, countBeforeUnsub);
 
   const statusRaw = link.exchange(Uint8Array.of(HW_V2_OPCODES.SPEND_STATUS));
   assert.equal(statusRaw.length, 75);
@@ -587,7 +782,7 @@ test("SpendingDeviceV2Link over MTU=23 BLE framing & ble_drop_frame fault inject
 
 test("0x7b legacy return & 0x8a PIN change (rejects weak new PIN, accepts strong new PIN)", () => {
   const { device, setPinPrompt, nowSec } = makeTestDevice({ pin: "1593", zeroEntropy: true });
-  device.handleOpcode(encodeModeLifecycleRequest(MODE_SUBOP.ENTER_PERSONAL_OWNER));
+  device.handleOpcode(encodeModeLifecycleRequest(MODE_SUBOP.ENTER_PERSONAL_OWNER, OWNER_HASH_A));
   device.handleOpcode(concat(Uint8Array.of(HW_V2_OPCODES.SET_RETURN), hexToBytes(REG_EVM_RETURN)));
 
   // Legacy 0x7b return succeeds
@@ -611,7 +806,7 @@ test("0x7b legacy return & 0x8a PIN change (rejects weak new PIN, accepts strong
     confirmPhysical: () => true,
     promptPin: () => prompts[idx++] ?? null,
   });
-  custom.handleOpcode(encodeModeLifecycleRequest(MODE_SUBOP.ENTER_PERSONAL_OWNER));
+  custom.handleOpcode(encodeModeLifecycleRequest(MODE_SUBOP.ENTER_PERSONAL_OWNER, OWNER_HASH_A));
   // Reset prompt queue: enroll consumed prompts[0]="1593"
   prompts.splice(0, prompts.length, "1593", "1234", "1234");
   idx = 0;

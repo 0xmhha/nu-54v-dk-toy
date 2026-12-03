@@ -1,9 +1,28 @@
 import {keccak_256} from '@noble/hashes/sha3';
 import {
-  bytesToHex, fromBoard, namedTokenAbiSha256, orderEscrowAbiSha256, paymentProfile, paymentToken, prepareCommercePayment, quoteV2Layout, utf8Encode,
-  type CommerceOrder, type CommercePaymentProfile, type CommerceQuote, type VerifiedCommercePayment,
+  bytesToHex,
+  DeploymentConfigError,
+  fromBoard,
+  namedTokenAbiSha256,
+  orderEscrowAbiSha256,
+  paymentProfile,
+  paymentToken,
+  prepareCommercePayment,
+  quoteV2Layout,
+  readDeploymentConfig,
+  stableNetCoin,
+  utf8Encode,
+  type CommerceOrder,
+  type CommercePaymentProfile,
+  type CommerceQuote,
+  type DeploymentConfig,
+  type DeploymentConfigErrorCode,
+  type PaymentToken,
+  type VerifiedCommercePayment,
 } from '@nu54/protocol';
+import {NETWORK} from '../setup/network.ts';
 import {checkEvmNetwork, type EvmRpc} from '../wallet/evmTransfer.ts';
+import type {DeploymentConfigSequenceStore} from '../wallet/walletStorage.ts';
 import {approvedOrderPayment, type OrderPaymentPin} from './customerEntranceDeployment.ts';
 
 // What a phone without any store registration trusts when it pays (use-case-review.md chapter 9): the chain, the
@@ -23,18 +42,415 @@ const merchantNumber = /^[0-9a-f]{64}$/;
 const selector = (signature: string) => bytesToHex(keccak_256(utf8Encode(signature)).subarray(0, 4), false);
 const merchantsCall = selector('merchants(bytes32)'), assetCall = selector('asset()');
 
-/** The pin as the app uses it, or undefined when a part is not what a release may bind. */
-export function orderPaymentPin(pin: OrderPaymentPin | undefined = approvedOrderPayment): OrderPaymentPin | undefined {
+/** OrderEscrow ABI hashes accepted for customer order payment entrance (excludes non-escrow SettlementV2). */
+export const orderPaymentAllowedAbiSha256: readonly string[] = [
+  orderEscrowAbiSha256,
+  namedTokenAbiSha256,
+];
+
+/** Order payment pin backed by a verified operator-signed deployment configuration. */
+export type VerifiedOrderPaymentPin = OrderPaymentPin & {
+  abiSha256: string;
+};
+
+export type DeploymentConfigFailureCode = DeploymentConfigErrorCode;
+
+export type SignedDeploymentConfigOptions = {
+  /** Trusted operator address; defaults to NETWORK.operator. */
+  operator?: string;
+  /** Optional allowlist of 64-char lowercase SHA-256 ABI hashes. Defaults to orderPaymentAllowedAbiSha256. */
+  allowedAbiSha256?: readonly string[];
+  /** Current unix timestamp in seconds; defaults to Math.floor(Date.now() / 1000). */
+  now?: number;
+  /** Last accepted deployment config sequence; defaults to the highest sequence accepted by this module. */
+  lastSequence?: number;
+  /** Optional callback invoked monotonically when a verified config advances the sequence watermark. */
+  keepSequence?: (sequence: number) => void;
+};
+
+export type SignedDeploymentConfigResult =
+  | {
+      ok: true;
+      entranceOpen: true;
+      pin: VerifiedOrderPaymentPin;
+      sequence: number;
+      issuedAt: number;
+      expiresAt: number;
+      config: DeploymentConfig;
+    }
+  | {
+      ok: false;
+      entranceOpen: false;
+      code: DeploymentConfigFailureCode;
+      reason: string;
+    };
+
+export type ResolveOrderPaymentPinInput = {
+  /** Raw operator-signed deployment config envelope JSON string. When omitted/null, falls back to build-time default. */
+  signedConfig?: string | null;
+  /** Trusted operator address; defaults to NETWORK.operator. */
+  operator?: string;
+  /** Optional ABI SHA-256 allowlist; defaults to orderPaymentAllowedAbiSha256. */
+  allowedAbiSha256?: readonly string[];
+  /** Current unix timestamp in seconds; defaults to Math.floor(Date.now() / 1000). */
+  now?: number;
+  /** Last accepted deployment config sequence; defaults to 0. */
+  lastSequence?: number;
+  /** Build-time fallback pin used only when signedConfig is undefined/null. Defaults to approvedOrderPayment. */
+  fallbackPin?: OrderPaymentPin | undefined;
+};
+
+export type ResolvedOrderPaymentPin =
+  | {
+      ok: true;
+      source: 'signed';
+      entranceOpen: true;
+      pin: VerifiedOrderPaymentPin;
+      sequence: number;
+      issuedAt: number;
+      expiresAt: number;
+      config: DeploymentConfig;
+    }
+  | {
+      ok: true;
+      source: 'fallback';
+      entranceOpen: boolean;
+      pin: OrderPaymentPin | undefined;
+      sequence: number;
+    }
+  | {
+      ok: false;
+      source: 'signed';
+      entranceOpen: false;
+      pin: undefined;
+      code: DeploymentConfigFailureCode;
+      reason: string;
+    };
+
+export type OrderPaymentEntranceState =
+  | {status: 'unset'; entranceOpen: boolean; pin?: OrderPaymentPin; sequence: number}
+  | {status: 'verified'; entranceOpen: true; pin: VerifiedOrderPaymentPin; sequence: number; issuedAt: number; expiresAt: number}
+  | {status: 'closed'; entranceOpen: false; code: DeploymentConfigFailureCode; reason: string; sequence: number};
+
+type ActiveDeploymentConfigState =
+  | {status: 'unset'; sequence: number}
+  | {status: 'verified'; pin: VerifiedOrderPaymentPin; sequence: number; issuedAt: number; expiresAt: number}
+  | {status: 'closed'; code: DeploymentConfigFailureCode; reason: string; sequence: number};
+
+let activeDeploymentConfig: ActiveDeploymentConfigState = {status: 'unset', sequence: 0};
+
+const deploymentConfigReasons: Record<DeploymentConfigFailureCode, string> = {
+  DEPLOYMENT_CONFIG_SIGNATURE: 'Signed deployment config signature does not match the trusted operator.',
+  DEPLOYMENT_CONFIG_TIME: 'Signed deployment config is expired or outside its valid time window.',
+  DEPLOYMENT_CONFIG_ROLLBACK: 'Signed deployment config sequence is older than the last accepted sequence.',
+  DEPLOYMENT_CONFIG_ABI: 'Signed deployment config references an unsupported or unknown contract ABI.',
+  DEPLOYMENT_CONFIG_SHAPE: 'Signed deployment config has an invalid format, unsupported chain, or unknown field.',
+};
+
+/** Explicit user/log-facing reason for why a signed deployment config closed order payment entrance. */
+export function deploymentConfigFailureReason(code: DeploymentConfigFailureCode): string {
+  return deploymentConfigReasons[code];
+}
+
+function isNonNegativeSafeInt(value: unknown): value is number {
+  return typeof value === 'number' && Number.isSafeInteger(value) && value >= 0;
+}
+
+function isAllowedOrderPaymentAbi(abiSha256: unknown, hasToken: boolean): abiSha256 is string {
+  if (typeof abiSha256 !== 'string') return false;
+  if (abiSha256 === orderEscrowAbiSha256) return true;
+  if (abiSha256 === namedTokenAbiSha256) return hasToken;
+  return false;
+}
+
+function validateOrderPaymentPin(
+  pin: (OrderPaymentPin & {abiSha256?: string}) | undefined,
+): OrderPaymentPin | undefined {
   try {
-    if (!pin || Object.keys(pin).some(key => !['chain', 'contract', 'asset', 'token', 'rpc'].includes(key)) || pin.contract === pin.asset) return undefined;
+    if (
+      !pin ||
+      Object.keys(pin).some(key => !['chain', 'contract', 'asset', 'token', 'rpc', 'abiSha256'].includes(key)) ||
+      pin.contract === pin.asset
+    ) {
+      return undefined;
+    }
+    if (pin.abiSha256 !== undefined && !isAllowedOrderPaymentAbi(pin.abiSha256, pin.token !== undefined)) {
+      return undefined;
+    }
+    const {abiSha256: providedAbi, ...rest} = pin;
     // The same rules as a store's payment profile: the chain, the address forms, the token and the read server.
-    const checked = paymentProfile(JSON.stringify({payment: {...pin, abiSha256: pin.token ? namedTokenAbiSha256 : orderEscrowAbiSha256,
+    const checked = paymentProfile(JSON.stringify({payment: {...rest, abiSha256: rest.token ? namedTokenAbiSha256 : orderEscrowAbiSha256,
       beneficiary: '0x' + '1'.repeat(40), signer: '0x' + '2'.repeat(40), merchantId: '3'.repeat(64), keyVersion: 1, beneficiaryVersion: 1, maxBaseUnits: '1'}}));
     if (!checked) return undefined;
-    return {chain: 8283, contract: checked.contract, asset: checked.asset, ...(checked.token ? {token: checked.token} : {}), ...(checked.rpc ? {rpc: checked.rpc} : {})};
+    return {
+      chain: 8283,
+      contract: checked.contract,
+      asset: checked.asset,
+      ...(checked.token ? {token: checked.token} : {}),
+      ...(checked.rpc ? {rpc: checked.rpc} : {}),
+      ...(providedAbi !== undefined ? {abiSha256: providedAbi} : {}),
+    };
   } catch {
     return undefined;
   }
+}
+
+/** Converts a verified protocol DeploymentConfig into a P02 OrderEscrow pin, failing closed on unsupported chain/ABI/shape. */
+export function deploymentConfigToPin(
+  config: DeploymentConfig,
+): {ok: true; pin: VerifiedOrderPaymentPin} | {ok: false; code: DeploymentConfigFailureCode; reason: string} {
+  if (config.chainId !== 8283) {
+    return {ok: false, code: 'DEPLOYMENT_CONFIG_SHAPE', reason: deploymentConfigFailureReason('DEPLOYMENT_CONFIG_SHAPE')};
+  }
+  if (config.abiSha256 !== orderEscrowAbiSha256 && config.abiSha256 !== namedTokenAbiSha256) {
+    return {ok: false, code: 'DEPLOYMENT_CONFIG_ABI', reason: deploymentConfigFailureReason('DEPLOYMENT_CONFIG_ABI')};
+  }
+  if (config.abiSha256 === namedTokenAbiSha256 && !config.token) {
+    return {ok: false, code: 'DEPLOYMENT_CONFIG_SHAPE', reason: deploymentConfigFailureReason('DEPLOYMENT_CONFIG_SHAPE')};
+  }
+  const token: PaymentToken | undefined = config.token
+    ? {
+        name: config.token.name,
+        symbol: config.token.symbol,
+        label: config.token.label ?? (config.token.symbol === stableNetCoin.symbol ? stableNetCoin.label : config.token.symbol),
+        decimals: config.token.decimals,
+        ...(config.token.boardDecimals !== undefined ? {boardDecimals: config.token.boardDecimals} : {}),
+      }
+    : undefined;
+  const candidate: VerifiedOrderPaymentPin = {
+    chain: 8283,
+    contract: config.contract,
+    asset: config.asset,
+    ...(token ? {token} : {}),
+    ...(config.rpc ? {rpc: config.rpc} : {}),
+    abiSha256: config.abiSha256,
+  };
+  const checked = validateOrderPaymentPin(candidate) as VerifiedOrderPaymentPin | undefined;
+  if (!checked) {
+    return {ok: false, code: 'DEPLOYMENT_CONFIG_SHAPE', reason: deploymentConfigFailureReason('DEPLOYMENT_CONFIG_SHAPE')};
+  }
+  return {ok: true, pin: checked};
+}
+
+/**
+ * Pure resolver for the order payment pin:
+ * - When `signedConfig` is omitted/null: falls back to `fallbackPin` (defaulting to `approvedOrderPayment`).
+ * - When `signedConfig` is provided: verifies via `readDeploymentConfig`; invalid configs FAIL CLOSED
+ *   and never fall back to `fallbackPin`.
+ */
+export function resolveOrderPaymentPin(input: ResolveOrderPaymentPinInput = {}): ResolvedOrderPaymentPin {
+  if (input.signedConfig === undefined || input.signedConfig === null) {
+    const rawFallback = Object.hasOwn(input, 'fallbackPin') ? input.fallbackPin : approvedOrderPayment;
+    const pin = validateOrderPaymentPin(rawFallback);
+    const sequence = isNonNegativeSafeInt(input.lastSequence) ? input.lastSequence : 0;
+    return {ok: true, source: 'fallback', entranceOpen: Boolean(pin), pin, sequence};
+  }
+  const operator = input.operator ?? NETWORK.operator;
+  const allowedAbiSha256 = input.allowedAbiSha256 ?? orderPaymentAllowedAbiSha256;
+  const now = input.now ?? Math.floor(Date.now() / 1000);
+  const lastSequence = input.lastSequence ?? 0;
+
+  let config: DeploymentConfig;
+  try {
+    config = readDeploymentConfig(input.signedConfig, {operator, allowedAbiSha256}, now, lastSequence);
+  } catch (error) {
+    const code: DeploymentConfigFailureCode = error instanceof DeploymentConfigError ? error.code : 'DEPLOYMENT_CONFIG_SHAPE';
+    return {ok: false, source: 'signed', entranceOpen: false, pin: undefined, code, reason: deploymentConfigFailureReason(code)};
+  }
+  const converted = deploymentConfigToPin(config);
+  if (!converted.ok) {
+    return {ok: false, source: 'signed', entranceOpen: false, pin: undefined, code: converted.code, reason: converted.reason};
+  }
+  return {
+    ok: true,
+    source: 'signed',
+    entranceOpen: true,
+    pin: converted.pin,
+    sequence: config.sequence,
+    issuedAt: config.issuedAt,
+    expiresAt: config.expiresAt,
+    config,
+  };
+}
+
+/**
+ * Verifies and activates an operator-signed deployment config for customer order payments.
+ * When valid: updates the active pin returned by `orderPaymentPin()` and reports monotonic sequence advances.
+ * When invalid: fails closed (closes `orderPaymentPin()` to undefined) and records the explicit failure reason.
+ */
+export function applySignedDeploymentConfig(
+  raw: string,
+  options: SignedDeploymentConfigOptions = {},
+): SignedDeploymentConfigResult {
+  const effectiveLastSequence =
+    options.lastSequence === undefined
+      ? activeDeploymentConfig.sequence
+      : isNonNegativeSafeInt(options.lastSequence)
+        ? Math.max(options.lastSequence, activeDeploymentConfig.sequence)
+        : options.lastSequence;
+
+  const resolved = resolveOrderPaymentPin({
+    signedConfig: raw,
+    operator: options.operator,
+    allowedAbiSha256: options.allowedAbiSha256,
+    now: options.now,
+    lastSequence: effectiveLastSequence,
+  });
+
+  if (!resolved.ok || resolved.source !== 'signed') {
+    const code: DeploymentConfigFailureCode = resolved.ok ? 'DEPLOYMENT_CONFIG_SHAPE' : resolved.code;
+    const reason = resolved.ok ? deploymentConfigFailureReason('DEPLOYMENT_CONFIG_SHAPE') : resolved.reason;
+    const keptSequence = isNonNegativeSafeInt(effectiveLastSequence)
+      ? Math.max(activeDeploymentConfig.sequence, effectiveLastSequence)
+      : activeDeploymentConfig.sequence;
+    activeDeploymentConfig = {status: 'closed', code, reason, sequence: keptSequence};
+    return {ok: false, entranceOpen: false, code, reason};
+  }
+
+  activeDeploymentConfig = {
+    status: 'verified',
+    pin: resolved.pin,
+    sequence: resolved.sequence,
+    issuedAt: resolved.issuedAt,
+    expiresAt: resolved.expiresAt,
+  };
+  if (resolved.sequence > effectiveLastSequence) {
+    options.keepSequence?.(resolved.sequence);
+  }
+  return {
+    ok: true,
+    entranceOpen: true,
+    pin: resolved.pin,
+    sequence: resolved.sequence,
+    issuedAt: resolved.issuedAt,
+    expiresAt: resolved.expiresAt,
+    config: resolved.config,
+  };
+}
+
+/**
+ * Verifies an operator-signed deployment config against durable monotonic `deploymentConfigSequence` storage,
+ * persisting sequence advances before opening/updating the active order payment pin. Fails closed on any
+ * verification error, storage read/write error, or concurrent higher-sequence rollback race.
+ */
+export async function applySignedDeploymentConfigWithStore(
+  raw: string,
+  store: DeploymentConfigSequenceStore,
+  options: Omit<SignedDeploymentConfigOptions, 'lastSequence' | 'keepSequence'> = {},
+): Promise<SignedDeploymentConfigResult> {
+  let storedSequence: number;
+  try {
+    storedSequence = await store.loadDeploymentConfigSequence();
+  } catch {
+    const code: DeploymentConfigFailureCode = 'DEPLOYMENT_CONFIG_SHAPE';
+    const reason = 'Failed to load persisted deployment config sequence.';
+    activeDeploymentConfig = {status: 'closed', code, reason, sequence: activeDeploymentConfig.sequence};
+    return {ok: false, entranceOpen: false, code, reason};
+  }
+  if (!isNonNegativeSafeInt(storedSequence)) {
+    const code: DeploymentConfigFailureCode = 'DEPLOYMENT_CONFIG_SHAPE';
+    const reason = 'Persisted deployment config sequence is invalid.';
+    activeDeploymentConfig = {status: 'closed', code, reason, sequence: activeDeploymentConfig.sequence};
+    return {ok: false, entranceOpen: false, code, reason};
+  }
+
+  const effectiveLastSequence = Math.max(storedSequence, activeDeploymentConfig.sequence);
+  const resolved = resolveOrderPaymentPin({
+    signedConfig: raw,
+    operator: options.operator,
+    allowedAbiSha256: options.allowedAbiSha256,
+    now: options.now,
+    lastSequence: effectiveLastSequence,
+  });
+
+  if (!resolved.ok || resolved.source !== 'signed') {
+    const code: DeploymentConfigFailureCode = resolved.ok ? 'DEPLOYMENT_CONFIG_SHAPE' : resolved.code;
+    const reason = resolved.ok ? deploymentConfigFailureReason('DEPLOYMENT_CONFIG_SHAPE') : resolved.reason;
+    activeDeploymentConfig = {status: 'closed', code, reason, sequence: effectiveLastSequence};
+    return {ok: false, entranceOpen: false, code, reason};
+  }
+
+  if (resolved.sequence > storedSequence) {
+    let persistedSequence: number;
+    try {
+      persistedSequence = await store.keepDeploymentConfigSequence(resolved.sequence);
+    } catch {
+      const code: DeploymentConfigFailureCode = 'DEPLOYMENT_CONFIG_ROLLBACK';
+      const reason = 'Failed to persist deployment config sequence.';
+      activeDeploymentConfig = {status: 'closed', code, reason, sequence: effectiveLastSequence};
+      return {ok: false, entranceOpen: false, code, reason};
+    }
+    if (!isNonNegativeSafeInt(persistedSequence) || persistedSequence > resolved.sequence) {
+      const code: DeploymentConfigFailureCode = 'DEPLOYMENT_CONFIG_ROLLBACK';
+      const reason = deploymentConfigFailureReason(code);
+      const watermark = isNonNegativeSafeInt(persistedSequence)
+        ? Math.max(effectiveLastSequence, persistedSequence)
+        : effectiveLastSequence;
+      activeDeploymentConfig = {status: 'closed', code, reason, sequence: watermark};
+      return {ok: false, entranceOpen: false, code, reason};
+    }
+  }
+
+  activeDeploymentConfig = {
+    status: 'verified',
+    pin: resolved.pin,
+    sequence: resolved.sequence,
+    issuedAt: resolved.issuedAt,
+    expiresAt: resolved.expiresAt,
+  };
+  return {
+    ok: true,
+    entranceOpen: true,
+    pin: resolved.pin,
+    sequence: resolved.sequence,
+    issuedAt: resolved.issuedAt,
+    expiresAt: resolved.expiresAt,
+    config: resolved.config,
+  };
+}
+
+/** Current status of the signed deployment config trust anchor (including explicit closed reason when rejected). */
+export function orderPaymentEntranceState(): OrderPaymentEntranceState {
+  if (activeDeploymentConfig.status === 'verified') {
+    return {
+      status: 'verified',
+      entranceOpen: true,
+      pin: activeDeploymentConfig.pin,
+      sequence: activeDeploymentConfig.sequence,
+      issuedAt: activeDeploymentConfig.issuedAt,
+      expiresAt: activeDeploymentConfig.expiresAt,
+    };
+  }
+  if (activeDeploymentConfig.status === 'closed') {
+    return {
+      status: 'closed',
+      entranceOpen: false,
+      code: activeDeploymentConfig.code,
+      reason: activeDeploymentConfig.reason,
+      sequence: activeDeploymentConfig.sequence,
+    };
+  }
+  const fallback = validateOrderPaymentPin(approvedOrderPayment);
+  return {
+    status: 'unset',
+    entranceOpen: Boolean(fallback),
+    ...(fallback ? {pin: fallback} : {}),
+    sequence: activeDeploymentConfig.sequence,
+  };
+}
+
+/** Resets in-memory signed deployment config state back to unset (for tests or clean session teardown). */
+export function resetSignedDeploymentConfig(): void {
+  activeDeploymentConfig = {status: 'unset', sequence: 0};
+}
+
+/** The pin as the app uses it, or undefined when a part is not what a release may bind or signed config failed closed. */
+export function orderPaymentPin(pin: OrderPaymentPin | undefined = approvedOrderPayment): OrderPaymentPin | undefined {
+  if (pin === approvedOrderPayment) {
+    if (activeDeploymentConfig.status === 'closed') return undefined;
+    if (activeDeploymentConfig.status === 'verified') return activeDeploymentConfig.pin;
+  }
+  return validateOrderPaymentPin(pin);
 }
 
 /** A store's record in the order contract, as the chain holds it. */
@@ -102,6 +518,10 @@ export const isPinnedPolicy = (policy: CommercePaymentProfile | undefined): bool
  * record read from its contract. The cap of one payment is the board's own (30,000,000 of its units).
  */
 export function pinnedPolicy(pin: OrderPaymentPin, merchantId: string, record: MerchantRecord): CommercePaymentProfile {
+  const abi = (pin as OrderPaymentPin & {abiSha256?: unknown}).abiSha256;
+  if (abi !== undefined && !isAllowedOrderPaymentAbi(abi, pin.token !== undefined)) {
+    throw new PaymentTrustError('CONTRACT_MISMATCH');
+  }
   const policy = paymentProfile(JSON.stringify({payment: {
     chain: pin.chain, contract: pin.contract, asset: pin.asset, ...(pin.token ? {token: pin.token} : {}), ...(pin.rpc ? {rpc: pin.rpc} : {}),
     abiSha256: pin.token ? namedTokenAbiSha256 : orderEscrowAbiSha256, merchantId, ...record,

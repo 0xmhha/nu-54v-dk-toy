@@ -65,7 +65,8 @@ nu54_v2_role nu54_v2_peer_role(nu54_v2_profile profile, nu54_v2_role local)
 static bool allowed(nu54_v2_profile profile, nu54_v2_role role, nu54_v2_command command)
 {
     if (role == profiles[profile].responder) return command == NU54_V2_REPLY ||
-        (profile == NU54_V2_MANAGEMENT && command == NU54_V2_APPROVAL_PROGRESS) ||
+        (profile == NU54_V2_MANAGEMENT &&
+         (command == NU54_V2_APPROVAL_PROGRESS || command == NU54_V2_TELEMETRY_NOTIFY)) ||
         (profile == NU54_V2_PAYMENT && command == NU54_V2_RENTAL_REVIEW);
     if (role != profiles[profile].initiator) return false;
     if (command == NU54_V2_STATUS) return true;
@@ -153,6 +154,7 @@ void nu54_v2_link_close(nu54_v2_link *link)
     memset(link->pending_review_challenge, 0, sizeof(link->pending_review_challenge));
     memset(link->pending_review_quote_hash, 0, sizeof(link->pending_review_quote_hash));
     link->approval_generation = 0;
+    link->telemetry_enabled = false;
     link->closed = true;
 }
 
@@ -170,8 +172,20 @@ int nu54_v2_link_enable_approval_progress(nu54_v2_link *link, uint64_t generatio
     return 0;
 }
 
+int nu54_v2_link_set_telemetry(nu54_v2_link *link, bool enabled)
+{
+    if (!link || link->closed || link->profile != NU54_V2_MANAGEMENT) return NU54_V2_ERROR;
+    link->telemetry_enabled = enabled;
+    return 0;
+}
+
 static bool matches_outstanding(const nu54_v2_link *link, const nu54_v2_request *request)
 {
+    if (request->command == NU54_V2_TELEMETRY_NOTIFY) {
+        return link->profile == NU54_V2_MANAGEMENT && link->telemetry_enabled &&
+            request->payload != NULL && request->payload_length == NU54_V2_TELEMETRY_SIZE &&
+            request->payload[0] == NU54_V2_TELEMETRY_OP && request->payload[1] <= 2u;
+    }
     if (request->command != NU54_V2_REPLY && request->command != NU54_V2_APPROVAL_PROGRESS &&
         request->command != NU54_V2_RENTAL_REVIEW)
         return !link->pending_expiry;
@@ -205,6 +219,7 @@ static bool matches_outstanding(const nu54_v2_link *link, const nu54_v2_request 
 
 static void update_outstanding(nu54_v2_link *link, const nu54_v2_request *request, bool fresh)
 {
+    if (request->command == NU54_V2_TELEMETRY_NOTIFY) return;
     if (request->command == NU54_V2_APPROVAL_PROGRESS || request->command == NU54_V2_RENTAL_REVIEW) {
         link->pending_reported = true;
         return;
@@ -323,7 +338,7 @@ nu54_v2_result nu54_v2_link_receive(nu54_v2_link *link, const uint8_t *frame, si
     out->payload_length = link->size - BODY_HEADER;
     if (!matches_outstanding(link, out)) return fail(link);
     nu54_v2_result result = out->command == NU54_V2_REPLY || out->command == NU54_V2_APPROVAL_PROGRESS ||
-        out->command == NU54_V2_RENTAL_REVIEW
+        out->command == NU54_V2_RENTAL_REVIEW || out->command == NU54_V2_TELEMETRY_NOTIFY
         ? NU54_V2_NEW : journal_record(link, out, now);
     if (result == NU54_V2_ERROR) return fail(link);
     link->part = link->count = 0;

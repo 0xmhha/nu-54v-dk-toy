@@ -3,9 +3,11 @@ import {Pressable, ScrollView, StyleSheet, Text, TextInput, View} from 'react-na
 import {Card, Chip, KitButton, Row} from '../ui/kit.tsx';
 import {color, font, inputPlaceholder, radius, space, type} from '../ui/theme.ts';
 import type {Place} from './catalog.ts';
+import {activeConsentFor, type Consent, type Purpose} from './privateClient.ts';
 import {
   formatDistanceKm,
   formatKrwInteger,
+  parseKrwIntegerBigInt,
   TravelV3Client,
   type HybridRecommendationResponse,
   type PreferredLang,
@@ -44,6 +46,11 @@ const BUDGET_PRESETS = [100_000, 150_000, 300_000] as const;
 export type TravelProfileScreenProps = {
   client?: TravelV3Client;
   consentRevision?: number;
+  recommendationConsentRevision?: number;
+  consents?: Consent[];
+  onGrantConsent?: (purpose: Purpose) => Promise<Consent | undefined>;
+  taxFreeBranches?: string[];
+  onTaxFreeBranchesDiscovered?: (branches: string[]) => void;
   catalogVersion?: number;
   initialProfile?: Partial<TravelerProfile>;
   onSelectPlace?: (place: Place) => void;
@@ -66,7 +73,12 @@ function makePlanUuid(): string {
 
 export function TravelProfileScreen({
   client: providedClient,
-  consentRevision = 1,
+  consentRevision: explicitProfileConsentRevision,
+  recommendationConsentRevision: explicitRecommendationConsentRevision,
+  consents: providedConsents,
+  onGrantConsent,
+  taxFreeBranches,
+  onTaxFreeBranchesDiscovered,
   catalogVersion = 1,
   initialProfile,
   onSelectPlace,
@@ -74,6 +86,8 @@ export function TravelProfileScreen({
   onBack,
 }: TravelProfileScreenProps) {
   const [client] = useState(() => providedClient ?? new TravelV3Client());
+  const [consents, setConsents] = useState<Consent[]>(providedConsents ?? []);
+  const [consentsChecked, setConsentsChecked] = useState(providedConsents !== undefined);
   const [travelStyle, setTravelStyle] = useState<TravelStyle>(initialProfile?.travelStyle ?? 'foodie');
   const [tripPurpose, setTripPurpose] = useState<TripPurpose>(initialProfile?.tripPurpose ?? 'leisure');
   const [stayRegion, setStayRegion] = useState(initialProfile?.stayRegion ?? 'seoul');
@@ -94,6 +108,83 @@ export function TravelProfileScreen({
   const [errorText, setErrorText] = useState('');
 
   const ko = preferredLang === 'ko';
+
+  useEffect(() => {
+    if (providedConsents !== undefined) {
+      setConsents(providedConsents);
+      setConsentsChecked(true);
+    }
+  }, [providedConsents]);
+
+  useEffect(() => {
+    if (providedConsents !== undefined || typeof client.getConsents !== 'function') return;
+    let active = true;
+    client
+      .getConsents()
+      .then(list => {
+        if (!active) return;
+        setConsents(list);
+        setConsentsChecked(true);
+      })
+      .catch(() => {
+        // Leave unchecked if backend consent endpoint is unreachable in standalone mocks.
+      });
+    return () => {
+      active = false;
+    };
+  }, [client, providedConsents]);
+
+  const activeProfileConsent = activeConsentFor(consents, 'profile');
+  const activeRecommendationConsent = activeConsentFor(consents, 'recommendation');
+  const effectiveProfileConsentRevision = explicitProfileConsentRevision ?? activeProfileConsent?.revision;
+  const effectiveRecommendationConsentRevision =
+    explicitRecommendationConsentRevision ?? activeRecommendationConsent?.revision ?? effectiveProfileConsentRevision;
+  const missingConsentPurposes: Purpose[] = consentsChecked
+    ? [
+        ...(effectiveProfileConsentRevision === undefined ? (['profile'] as Purpose[]) : []),
+        ...(effectiveRecommendationConsentRevision === undefined ? (['recommendation'] as Purpose[]) : []),
+      ]
+    : [];
+
+  async function grantMissingConsents(): Promise<void> {
+    if (busy) return;
+    setBusy(true);
+    setErrorText('');
+    try {
+      const targets: Purpose[] =
+        missingConsentPurposes.length > 0 ? missingConsentPurposes : ['profile', 'recommendation'];
+      const updated = [...consents];
+      for (const purpose of targets) {
+        let granted: Consent | undefined;
+        if (onGrantConsent) {
+          granted = await onGrantConsent(purpose);
+        } else if (typeof client.grantConsent === 'function') {
+          const prev = updated.find(c => c.purpose === purpose);
+          granted = await client.grantConsent({
+            purpose,
+            expectedRevision: prev?.revision ?? 0,
+            policyVersion: prev?.policyVersion ?? 1,
+            recipient: prev?.recipient ?? 'travel-records',
+            requestKey: makePlanUuid(),
+            accept: true,
+            expiresAt: new Date(Date.now() + 14 * 24 * 3600_000).toISOString(),
+          });
+        }
+        if (granted) {
+          const idx = updated.findIndex(c => c.purpose === granted!.purpose);
+          if (idx >= 0) updated[idx] = granted;
+          else updated.push(granted);
+        }
+      }
+      setConsents(updated);
+      setConsentsChecked(true);
+      setNotice(ko ? '맞춤 여행 프로필 및 추천 동의를 완료했습니다.' : 'Travel profile & recommendation consent granted.');
+    } catch {
+      setErrorText(ko ? '동의를 저장하지 못했습니다. 잠시 후 다시 시도하세요.' : 'Could not save consent. Please retry.');
+    } finally {
+      setBusy(false);
+    }
+  }
 
   useEffect(() => {
     if (initialProfile) return;
@@ -122,13 +213,13 @@ export function TravelProfileScreen({
     };
   }, [client, initialProfile]);
 
-  function buildProfilePayload(): TravelerProfile {
+  function buildProfilePayload(revisionOverride?: number): TravelerProfile {
     const budgetInt = Number.parseInt(dailyBudgetText.replace(/,/g, '').trim(), 10);
     const safeBudget = Number.isFinite(budgetInt) && budgetInt > 0 ? budgetInt : 150000;
     const arrivalIso = /^\d{4}-\d{2}-\d{2}$/.test(arrivalDate) ? `${arrivalDate}T00:00:00Z` : undefined;
     const departureIso = /^\d{4}-\d{2}-\d{2}$/.test(departureDate) ? `${departureDate}T23:59:59Z` : undefined;
     return {
-      consentRevision,
+      consentRevision: revisionOverride ?? effectiveProfileConsentRevision ?? 1,
       travelStyle,
       tripPurpose,
       companions: tripPurpose === 'honeymoon' ? 'couple' : tripPurpose === 'family' ? 'family' : 'solo',
@@ -147,11 +238,15 @@ export function TravelProfileScreen({
 
   async function saveProfile() {
     if (busy) return;
+    if (consentsChecked && effectiveProfileConsentRevision === undefined) {
+      setErrorText(ko ? '먼저 맞춤 여행 프로필 저장 동의가 필요합니다.' : 'Profile consent is required before saving.');
+      return;
+    }
     setBusy(true);
     setErrorText('');
     setNotice('');
     try {
-      const payload = buildProfilePayload();
+      const payload = buildProfilePayload(effectiveProfileConsentRevision);
       const saved = await client.saveProfile(payload);
       setSavedProfile(saved);
       if (saved.stayLat !== undefined && saved.stayLng !== undefined) {
@@ -167,11 +262,15 @@ export function TravelProfileScreen({
 
   async function runHybridRecommendations() {
     if (busy) return;
+    if (consentsChecked && effectiveRecommendationConsentRevision === undefined) {
+      setErrorText(ko ? '먼저 맞춤 AI 추천 동의가 필요합니다.' : 'Recommendation consent is required first.');
+      return;
+    }
     setBusy(true);
     setErrorText('');
     setNotice('');
     try {
-      const profile = buildProfilePayload();
+      const profile = buildProfilePayload(effectiveProfileConsentRevision ?? effectiveRecommendationConsentRevision);
       const nowMs = Date.now();
       const start = new Date(nowMs + 3600_000).toISOString();
       const end = new Date(nowMs + 9 * 3600_000).toISOString();
@@ -179,7 +278,7 @@ export function TravelProfileScreen({
       const res = await client.hybridRecommend({
         id: makePlanUuid(),
         region: stayRegion,
-        consentRevision,
+        consentRevision: effectiveRecommendationConsentRevision ?? 1,
         catalogVersion,
         expectedRevision: 0,
         expiresAt,
@@ -190,10 +289,17 @@ export function TravelProfileScreen({
         budgetUnit: 'KRW',
         preference: 'all',
         profile,
+        ...(taxFreeBranches && taxFreeBranches.length > 0 ? {taxFreeBranches} : {}),
         maxResults: 12,
       });
       setRecommendation(res);
       setSelectedDay(res.days?.[0]?.day ?? 1);
+      if (onTaxFreeBranchesDiscovered) {
+        const discovered = res.ranked
+          .filter(item => item.taxFreeEligible && typeof item.place.branchRef === 'string')
+          .map(item => item.place.branchRef as string);
+        if (discovered.length > 0) onTaxFreeBranchesDiscovered(discovered);
+      }
       setNotice(
         ko
           ? `개인화 AI 추천 ${res.ranked.length}곳을 찾았습니다 (${res.rankingMode === 'hybrid_70_30' ? '하이브리드 AI' : '결정론 추천'}).`
@@ -207,6 +313,7 @@ export function TravelProfileScreen({
   }
 
   const activeDayPlan = recommendation?.days?.find(d => d.day === selectedDay);
+  const safeProjectedCost = parseKrwIntegerBigInt(activeDayPlan?.projectedCost);
 
   return (
     <ScrollView contentContainerStyle={styles.root} keyboardShouldPersistTaps="handled" testID="travel-profile-screen">
@@ -232,6 +339,27 @@ export function TravelProfileScreen({
             : 'Set your style, stay anchor, and daily KRW budget to get nearby KRWC booking & Instant Tax-Free itineraries.'}
         </Text>
       </Card>
+
+      {missingConsentPurposes.length > 0 && (
+        <Card style={styles.consentBanner} testID="travel-profile-consent-banner">
+          <Text style={type.label}>
+            {ko ? '맞춤 여행 프로필·AI 추천 동의가 필요합니다' : 'Consent Required for Profile & AI Recommendations'}
+          </Text>
+          <Text style={type.small}>
+            {ko
+              ? `활성 동의가 없는 항목(${missingConsentPurposes.join(', ')})을 아래 버튼으로 바로 동의하면 프로필 저장과 개인화 추천을 사용할 수 있습니다.`
+              : `Grant consent (${missingConsentPurposes.join(', ')}) below to save your travel profile and generate personalized recommendations.`}
+          </Text>
+          <KitButton
+            label={busy ? (ko ? '동의 처리 중...' : 'Granting Consent...') : ko ? '프로필·추천 동의하고 시작하기' : 'Grant Consent & Continue'}
+            run={() => {
+              grantMissingConsents().catch(() => {});
+            }}
+            disabled={busy}
+            testID="travel-profile-grant-consent-btn"
+          />
+        </Card>
+      )}
 
       {/* Travel Style & Purpose */}
       <Card>
@@ -445,8 +573,8 @@ export function TravelProfileScreen({
                     </Text>
                   </View>
                 ))}
-                {!!activeDayPlan.projectedCost && (
-                  <Row label={ko ? '예상 비용' : 'Estimated Cost'} value={formatKrwInteger(Number(activeDayPlan.projectedCost), ko ? 'ko' : 'en')} />
+                {safeProjectedCost !== undefined && (
+                  <Row label={ko ? '예상 비용' : 'Estimated Cost'} value={formatKrwInteger(safeProjectedCost, ko ? 'ko' : 'en')} />
                 )}
               </View>
             )}
@@ -524,6 +652,7 @@ const styles = StyleSheet.create({
   buttonStack: {gap: 8, marginTop: 4},
   noticeBox: {backgroundColor: color.mintSoft, borderRadius: radius.m, padding: 12},
   noticeText: {fontFamily: font, fontSize: 14, fontWeight: '700', color: color.deep},
+  consentBanner: {backgroundColor: color.amberBg, borderColor: color.amber},
   errorBox: {backgroundColor: color.dangerBg, borderRadius: radius.m, padding: 12},
   errorText: {fontFamily: font, fontSize: 14, color: color.danger},
   dayStops: {gap: 8, paddingTop: 6},

@@ -3,14 +3,22 @@ package main
 import (
 	"context"
 	"crypto/ecdsa"
+	"crypto/ed25519"
+	"crypto/rand"
+	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"log"
 	"math/big"
+	"net"
 	"net/http"
 	"os"
 	"regexp"
+	"slices"
+	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -25,16 +33,75 @@ import (
 )
 
 const (
-	devBranchID   = "00000000-0000-4000-8000-000000000001"
-	devOperatorID = "00000000-0000-4000-8000-000000000002"
-	devTenantID   = "00000000-0000-4000-8000-000000000003"
-	devDeviceID   = "00000000-0000-4000-8000-000000000010"
+	devBranchID      = "00000000-0000-4000-8000-000000000001"
+	devOperatorID    = "00000000-0000-4000-8000-000000000002"
+	devTenantID      = "00000000-0000-4000-8000-000000000003"
+	devDeviceID      = "00000000-0000-4000-8000-000000000010"
+	devOrderReadyID  = "00000000-0000-4000-8000-000000000101"
+	devOrderMakingID = "00000000-0000-4000-8000-000000000102"
 )
 
 var (
-	devUUIDPattern = regexp.MustCompile(`^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$`)
-	devShopPattern = regexp.MustCompile(`^[0-9A-Za-z-]{4,40}$`)
+	devUUIDPattern     = regexp.MustCompile(`^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}$`)
+	devShopPattern     = regexp.MustCompile(`^[0-9A-Za-z-]{4,40}$`)
+	devCalendarPattern = regexp.MustCompile(`^20[0-9]{2}-(0[1-9]|1[0-2])-(0[1-9]|[12][0-9]|3[01])$`)
+	devWallClock       = regexp.MustCompile(`^([01][0-9]|2[0-3]):[0-5][0-9]$`)
+
+	devForbiddenProdEnvVars = []string{
+		"P05_COMMERCE_DATABASE_URL",
+		"P05_EXCHANGE_DATABASE_URL",
+		"P05_SUPPORT_DATABASE_URL",
+		"P05_RENTAL_REDEEM_DATABASE_URL",
+		"DATABASE_URL",
+		"P05_DATABASE_URL",
+		"PGHOST",
+		"PGDSN",
+	}
+
+	errDevModeUnsafeHost    = errors.New("dev mode refuses non-loopback listen address")
+	errDevModeProdEnvActive = errors.New("dev mode refuses startup while production database env var is set")
 )
+
+func isLoopbackListenAddr(addr string) bool {
+	host, port, err := net.SplitHostPort(strings.TrimSpace(addr))
+	if err != nil || port == "" || host == "" {
+		return false
+	}
+	if strings.EqualFold(host, "localhost") {
+		return true
+	}
+	ip := net.ParseIP(host)
+	return ip != nil && ip.IsLoopback()
+}
+
+// validateDevModeStartup enforces fail-closed dev startup invariants (Design v3.1 §4.4):
+// dev mode MUST only bind loopback addresses AND refuses to start if ANY production DSN env var is set.
+func validateDevModeStartup(addr string) error {
+	if os.Getenv("P05_DEV_MODE") != "1" {
+		return errDevModeDisabled
+	}
+	if !isLoopbackListenAddr(addr) {
+		return fmt.Errorf("%w: %q (use 127.0.0.1:<port> or localhost:<port>)", errDevModeUnsafeHost, addr)
+	}
+	for _, envName := range devForbiddenProdEnvVars {
+		if strings.TrimSpace(os.Getenv(envName)) != "" {
+			return fmt.Errorf("%w: %s", errDevModeProdEnvActive, envName)
+		}
+	}
+	return nil
+}
+
+type devClosedDayEntry struct {
+	Day     string    `json:"day"`
+	AddedBy string    `json:"addedBy"`
+	AddedAt time.Time `json:"addedAt"`
+}
+
+type devSoldOutEntry struct {
+	SKU string    `json:"sku"`
+	By  string    `json:"by"`
+	At  time.Time `json:"at"`
+}
 
 type devBranchState struct {
 	Mode             string                    `json:"mode"`
@@ -43,8 +110,8 @@ type devBranchState struct {
 	ChangedBy        string                    `json:"changedBy"`
 	ChangedAt        time.Time                 `json:"changedAt"`
 	Today            string                    `json:"today"`
-	ClosedDays       []any                     `json:"closedDays"`
-	SoldOut          []any                     `json:"soldOut"`
+	ClosedDays       []devClosedDayEntry       `json:"closedDays"`
+	SoldOut          []devSoldOutEntry         `json:"soldOut"`
 	AutoKitchen      bool                      `json:"autoKitchen"`
 	TaxFreeShop      *devTaxFreeShop           `json:"taxFreeShop"`
 	InstantTaxRefund *devInstantTaxRefundState `json:"instantTaxRefund"`
@@ -75,16 +142,91 @@ type devStateLogEntry struct {
 	Change map[string]any `json:"change"`
 }
 
+type devOrderItem struct {
+	SKU         string `json:"sku,omitempty"`
+	Label       string `json:"label"`
+	Option      string `json:"option,omitempty"`
+	OptionLabel string `json:"optionLabel,omitempty"`
+	Quantity    int    `json:"quantity"`
+}
+
+type devOrder struct {
+	Sale         string                     `json:"sale"`
+	Number       int                        `json:"number"`
+	Stage        string                     `json:"stage"`
+	Revision     int64                      `json:"revision"`
+	Amount       string                     `json:"amount"`
+	Asset        string                     `json:"asset"`
+	Refund       string                     `json:"refund,omitempty"`
+	ByKitchen    bool                       `json:"byKitchen,omitempty"`
+	CancelledBy  string                     `json:"cancelledBy,omitempty"`
+	RecordedAt   int64                      `json:"recordedAt,omitempty"`
+	Items        []devOrderItem             `json:"items"`
+	TaxBreakdown *commerce.TaxBreakdownJSON `json:"taxBreakdown,omitempty"`
+}
+
+type devCatalogItem struct {
+	SKU       string         `json:"sku"`
+	Option    string         `json:"option"`
+	Label     string         `json:"label"`
+	Asset     string         `json:"asset"`
+	Price     string         `json:"price"`
+	Available int            `json:"available"`
+	Tax       string         `json:"tax"`
+	TakeAway  bool           `json:"takeAway"`
+	TaxRefund bool           `json:"taxRefund"`
+	Metadata  map[string]any `json:"metadata,omitempty"`
+}
+
+type devStorePage struct {
+	Name       string    `json:"name"`
+	Saved      bool      `json:"saved"`
+	Published  bool      `json:"published"`
+	Listed     bool      `json:"listed"`
+	Kind       string    `json:"kind"`
+	Intro      string    `json:"intro"`
+	Address    string    `json:"address"`
+	Directions string    `json:"directions"`
+	Phone      string    `json:"phone"`
+	Amenities  string    `json:"amenities"`
+	Parking    string    `json:"parking"`
+	ClosedNote string    `json:"closedNote"`
+	Hours      any       `json:"hours"`
+	ChangedBy  string    `json:"changedBy"`
+	ChangedAt  time.Time `json:"changedAt"`
+}
+
+type devAuditEvent struct {
+	Kind      string `json:"kind"`
+	At        string `json:"at"`
+	Reference string `json:"reference,omitempty"`
+	Actor     string `json:"actor,omitempty"`
+	Before    string `json:"before"`
+	After     string `json:"after"`
+}
+
 // DevServer encapsulates the standalone local development / Chrome CDP demo backend.
 type DevServer struct {
-	Handler       http.Handler
-	Exchange      *exchange.Engine
-	Support       *commerce.SupportOps
-	RentalRedeem  *settlement.RentalRedeemOrchestrator
-	SupportSecret []byte
+	Handler          http.Handler
+	Exchange         *exchange.Engine
+	Support          *commerce.SupportOps
+	RentalRedeem     *settlement.RentalRedeemOrchestrator
+	SupportSecret    []byte
+	DevDevicePubKey  ed25519.PublicKey
+	DevDevicePrivKey ed25519.PrivateKey
+	DevBoardAddr     common.Address
 
-	mu          sync.RWMutex
-	branchState map[string]*devBranchState
+	mu             sync.RWMutex
+	branchLabels   map[string]string
+	branchState    map[string]*devBranchState
+	branchOrders   map[string]map[string]*devOrder
+	branchCatalog  map[string][]devCatalogItem
+	catalogVersion map[string]int64
+	storePages     map[string]*devStorePage
+	auditEvents    map[string][]devAuditEvent
+	nextOrderNum   int
+	wonAssetAddr   string
+	receiptScope   string
 }
 
 func devDeterministicKey(seed string) *ecdsa.PrivateKey {
@@ -96,8 +238,25 @@ func devDeterministicKey(seed string) *ecdsa.PrivateKey {
 	return key
 }
 
-// NewDevServer builds a self-contained P05 v3 HTTP server with separated exchange keys,
-// simulated dual-chain Sepolia/StableNet state, instant tax-free store state, support queue,
+func devDeterministicEd25519(seed string) (ed25519.PublicKey, ed25519.PrivateKey) {
+	sum := sha256.Sum256([]byte("nu54-dev-device-ed25519-v3:" + seed))
+	priv := ed25519.NewKeyFromSeed(sum[:])
+	pub := priv.Public().(ed25519.PublicKey)
+	return pub, priv
+}
+
+func devRandomUUIDv4() string {
+	var b [16]byte
+	_, _ = rand.Read(b[:])
+	b[6] = (b[6] & 0x0f) | 0x40
+	b[8] = (b[8] & 0x3f) | 0x80
+	h := hex.EncodeToString(b[:])
+	return h[:8] + "-" + h[8:12] + "-" + h[12:16] + "-" + h[16:20] + "-" + h[20:]
+}
+
+// NewDevServer builds a self-contained P05 v3.1 HTTP server with separated exchange keys,
+// simulated dual-chain Sepolia/StableNet state, deterministic test Ed25519 hardware key,
+// full P05 Web dev parity routes, instant tax-free store state & checkout, support queue,
 // and rental redeem-wipe endpoints. Intended ONLY for explicit P05_DEV_MODE=1 / --dev local runs.
 func NewDevServer(ctx context.Context, allowedOrigin string) (*DevServer, error) {
 	now := time.Now().UTC()
@@ -106,6 +265,7 @@ func NewDevServer(ctx context.Context, allowedOrigin string) (*DevServer, error)
 	rKey := devDeterministicKey("relayer")
 	payerKey := devDeterministicKey("demo-payer")
 	boardKey := devDeterministicKey("demo-board")
+	devPub, devPriv := devDeterministicEd25519(devDeviceID)
 
 	deploy := exchange.DefaultDeploymentConfig()
 	sim := exchange.NewSimulatedDualChain(
@@ -152,9 +312,12 @@ func NewDevServer(ctx context.Context, allowedOrigin string) (*DevServer, error)
 		}
 	}
 
-	secret := strings.TrimSpace(os.Getenv("P05_SUPPORT_HMAC_SECRET"))
-	if secret == "" {
-		secret = "dev-nu54-support-hmac-secret"
+	secretBytes, err := loadSupportHMACSecret()
+	if err != nil {
+		return nil, err
+	}
+	if len(secretBytes) == 0 {
+		secretBytes = []byte("dev-nu54-support-hmac-secret-v31-32bytes")
 	}
 	supStore := commerce.NewMemorySupportStore(nil)
 	_, _, _ = supStore.Escalate(ctx, commerce.EscalateSupportRequest{
@@ -169,30 +332,54 @@ func NewDevServer(ctx context.Context, allowedOrigin string) (*DevServer, error)
 	})
 	supOps := &commerce.SupportOps{
 		Store:      supStore,
-		HMACSecret: []byte(secret),
+		HMACSecret: secretBytes,
 		DevMode:    true,
 	}
 
 	rentalStore := settlement.NewMemoryRentalRedeemStore(nil)
 	rentalOrch := &settlement.RentalRedeemOrchestrator{
+		Store:      rentalStore,
+		OpenOrders: staticOpenOrdersChecker{counts: map[common.Address]int{}},
+		Balances: staticBoardBalanceReader{balances: map[common.Address]*big.Int{
+			boardAddr: big.NewInt(1_400_000), // 14,000.00 KRW seeded residual balance
+		}},
 		Swapper: eng,
-		Store:   rentalStore,
+		DeviceKeys: func(branch, device string) ed25519.PublicKey {
+			if strings.EqualFold(branch, devBranchID) || strings.EqualFold(device, devDeviceID) {
+				return append(ed25519.PublicKey(nil), devPub...)
+			}
+			return nil
+		},
+		Now:     time.Now,
 		DevMode: true,
 	}
 
+	wonAssetHex := strings.ToLower(deploy.WonAssetAddr.Hex())
+	receiptScopeSum := sha256.Sum256([]byte("nu54-dev-receipt-scope:" + devBranchID))
+	receiptScope := hex.EncodeToString(receiptScopeSum[:])
+
 	ds := &DevServer{
-		Exchange:      eng,
-		Support:       supOps,
-		RentalRedeem:  rentalOrch,
-		SupportSecret: []byte(secret),
+		Exchange:         eng,
+		Support:          supOps,
+		RentalRedeem:     rentalOrch,
+		SupportSecret:    secretBytes,
+		DevDevicePubKey:  devPub,
+		DevDevicePrivKey: devPriv,
+		DevBoardAddr:     boardAddr,
+		wonAssetAddr:     wonAssetHex,
+		receiptScope:     receiptScope,
+		nextOrderNum:     103,
+		branchLabels: map[string]string{
+			devBranchID: "NU54 Seoul Flagship Cafe",
+		},
 		branchState: map[string]*devBranchState{
 			devBranchID: {
 				Mode:        "open",
 				ChangedBy:   devOperatorID,
 				ChangedAt:   now,
 				Today:       now.Format("2006-01-02"),
-				ClosedDays:  []any{},
-				SoldOut:     []any{},
+				ClosedDays:  []devClosedDayEntry{},
+				SoldOut:     []devSoldOutEntry{},
 				AutoKitchen: true,
 				TaxFreeShop: &devTaxFreeShop{
 					Designation:    "123-45-67890-001",
@@ -213,6 +400,84 @@ func NewDevServer(ctx context.Context, allowedOrigin string) (*DevServer, error)
 				Me:  devOperatorID,
 			},
 		},
+		branchOrders: map[string]map[string]*devOrder{
+			devBranchID: {
+				devOrderReadyID: {
+					Sale:      devOrderReadyID,
+					Number:    101,
+					Stage:     "ready",
+					Revision:  2,
+					Amount:    "2000000",
+					Asset:     wonAssetHex,
+					ByKitchen: true,
+					Items: []devOrderItem{
+						{SKU: "beans", Label: "Single Origin Coffee Beans 250g", Option: "standard", Quantity: 1},
+					},
+				},
+				devOrderMakingID: {
+					Sale:      devOrderMakingID,
+					Number:    102,
+					Stage:     "preparing",
+					Revision:  1,
+					Amount:    "500000",
+					Asset:     wonAssetHex,
+					ByKitchen: true,
+					Items: []devOrderItem{
+						{SKU: "americano", Label: "Iced Americano", Option: "iced", OptionLabel: "아이스", Quantity: 1},
+					},
+				},
+			},
+		},
+		branchCatalog: map[string][]devCatalogItem{
+			devBranchID: {
+				{
+					SKU: "beans", Option: "standard", Label: "Single Origin Coffee Beans 250g",
+					Asset: wonAssetHex, Price: "2200000", Available: 25,
+					Tax: "vat10", TakeAway: true, TaxRefund: true,
+					Metadata: map[string]any{"tax": "vat10", "takeAway": true, "taxRefund": true},
+				},
+				{
+					SKU: "americano", Option: "iced", Label: "Iced Americano",
+					Asset: wonAssetHex, Price: "500000", Available: 80,
+					Tax: "vat10", TakeAway: false, TaxRefund: false,
+					Metadata: map[string]any{"tax": "vat10", "takeAway": false, "taxRefund": false},
+				},
+			},
+		},
+		catalogVersion: map[string]int64{
+			devBranchID: 1,
+		},
+		storePages: map[string]*devStorePage{
+			devBranchID: {
+				Name:       "NU54 Seoul Flagship Cafe",
+				Saved:      true,
+				Published:  true,
+				Listed:     true,
+				Kind:       "카페",
+				Intro:      "서울 명동 즉시 면세 지원 스페셜티 카페",
+				Address:    "서울특별시 중구 명동길 54",
+				Directions: "명동역 6번 출구 도보 3분",
+				Phone:      "02-555-0154",
+				Amenities:  "무선 인터넷, 외국인 즉시 면세",
+				Parking:    "인근 공영주차장 이용",
+				ClosedNote: "연중무휴",
+				Hours:      nil,
+				ChangedBy:  devOperatorID,
+				ChangedAt:  now,
+			},
+		},
+		auditEvents: map[string][]devAuditEvent{
+			devBranchID: {
+				{
+					Kind:      "instant_tax_refund_enabled",
+					At:        now.Format(time.RFC3339),
+					Reference: devBranchID,
+					Actor:     devOperatorID,
+					Before:    "disabled",
+					After:     "enabled (15000..1000000 KRW, 0 bps)",
+				},
+			},
+		},
 	}
 
 	mux := http.NewServeMux()
@@ -220,23 +485,17 @@ func NewDevServer(ctx context.Context, allowedOrigin string) (*DevServer, error)
 		w.WriteHeader(http.StatusOK)
 		_, _ = w.Write([]byte("ok\n"))
 	})
-	mux.HandleFunc("GET /v2/operations/scopes", func(w http.ResponseWriter, _ *http.Request) {
-		writeDevJSON(w, http.StatusOK, []map[string]any{
-			{
-				"branch": devBranchID,
-				"label":  "NU54 Seoul Flagship Cafe",
-				"role":   "operator",
-				"asset": map[string]any{
-					"address":  strings.ToLower(deploy.WonAssetAddr.Hex()),
-					"symbol":   "tKRW",
-					"decimals": 2,
-					"chainId":  8283,
-				},
-			},
-		})
-	})
+
+	// Scopes & dev introspection
+	mux.HandleFunc("GET /v2/operations/scopes", ds.handleOperatorScopes)
+	mux.HandleFunc("GET /v2/finance/scopes", ds.handleFinanceScopes)
+	mux.HandleFunc("GET /v2/operations/dev/info", ds.handleDevInfo)
+
+	// Store State, Orders, Pickup Scan & Tax Preview
 	mux.HandleFunc("GET /v2/operations/state/{branch}", ds.handleGetState)
+	mux.HandleFunc("GET /v2/operations/state/{branch}/order", ds.handleFindOrder)
 	mux.HandleFunc("POST /v2/operations/state/{branch}/{action}", ds.handlePostState)
+	mux.HandleFunc("POST /v2/operations/pickup-scan/{branch}/{sale}", ds.handlePickupScan)
 
 	commerceHTTP := commerce.HTTP{
 		Profiles: map[string]commerce.Profile{
@@ -250,6 +509,48 @@ func NewDevServer(ctx context.Context, allowedOrigin string) (*DevServer, error)
 	mux.HandleFunc("POST /v2/operations/state/{branch}/tax-preview", commerceHTTP.HandleTaxPreview)
 	mux.HandleFunc("POST /v2/customer/stores/{branch}/tax-preview", commerceHTTP.HandleTaxPreview)
 
+	// Catalog, Access, Audit, Store Page, Payout, Experience, Legacy, Fleet, Escrow/Finance parity
+	mux.HandleFunc("GET /v2/operations/catalog/{branch}", ds.handleGetCatalog)
+	mux.HandleFunc("POST /v2/operations/catalog/{branch}/photo", ds.handleCatalogPhotoUpload)
+	mux.HandleFunc("GET /v2/operations/catalog/{branch}/photo/{digest}", ds.handleCatalogPhotoGet)
+	mux.HandleFunc("POST /v2/operations/catalog/{branch}/{operation}", ds.handlePostCatalog)
+
+	mux.HandleFunc("GET /v2/operations/access/{branch}", ds.handleGetAccess)
+	mux.HandleFunc("GET /v2/operations/access/{branch}/handoffs", ds.handleGetAccessHandoffs)
+	mux.HandleFunc("POST /v2/operations/access/{branch}/name", ds.handlePostBranchName)
+	mux.HandleFunc("POST /v2/operations/access/{branch}/{action}", ds.handlePostAccessAction)
+	mux.HandleFunc("GET /v2/operations/audit/{branch}", ds.handleGetAudit)
+
+	mux.HandleFunc("GET /v2/operations/store-page/{branch}", ds.handleGetStorePage)
+	mux.HandleFunc("POST /v2/operations/store-page/{branch}", ds.handlePostStorePage)
+
+	mux.HandleFunc("GET /v2/operations/payout/{branch}", ds.handlePayout)
+	mux.HandleFunc("POST /v2/operations/payout/{branch}/{operation}", ds.handlePayout)
+
+	mux.HandleFunc("GET /v2/operations/experience/{branch}", ds.handleExperience)
+	mux.HandleFunc("POST /v2/operations/experience/{branch}/cancel", ds.handleExperience)
+
+	mux.HandleFunc("GET /v2/operations/legacy/{branch}", ds.handleLegacy)
+	mux.HandleFunc("POST /v2/operations/legacy/{branch}/{action}", ds.handleLegacy)
+
+	mux.HandleFunc("GET /v2/operations/rental/{branch}/{device}", ds.handleGetRentalDevice)
+	mux.HandleFunc("POST /v2/operations/rental/{branch}/{device}/{action}", ds.handlePostRentalDeviceAction)
+	mux.HandleFunc("GET /v2/operations/fota/{branch}/{device}", ds.handleFota)
+	mux.HandleFunc("POST /v2/operations/fota/{branch}/{device}/{action}", ds.handleFota)
+
+	mux.HandleFunc("GET /v2/operations/escrow/{branch}", ds.handleGetEscrow)
+	mux.HandleFunc("GET /v2/operations/claims/{branch}", ds.handleGetClaims)
+	mux.HandleFunc("GET /v2/operations/disputes/{branch}", ds.handleGetDisputes)
+	mux.HandleFunc("GET /v2/finance/overview", ds.handleFinanceOverview)
+	mux.HandleFunc("POST /v2/finance/{operation}", ds.handleFinancePost)
+
+	// Customer Commerce (instant tax-free reserve) & Public Store/Menu dev parity
+	mux.HandleFunc("POST /v2/customer/commerce", ds.handleCustomerCommerce)
+	mux.HandleFunc("GET /v2/customer/stores", ds.handleCustomerStores)
+	mux.HandleFunc("GET /v2/customer/stores/{branch}", ds.handleCustomerStore)
+	mux.HandleFunc("GET /v2/customer/stores/{branch}/menu/{page}", ds.handleCustomerMenu)
+
+	// Exchange, Support (including HMAC-authenticated /v2/internal/support/tickets/{id}/messages), Rental Redeem-Wipe
 	eng.RegisterPublic(mux)
 	eng.RegisterOperations(mux, nil, allowedOrigin)
 	supOps.RegisterInternal(mux)
@@ -258,6 +559,92 @@ func NewDevServer(ctx context.Context, allowedOrigin string) (*DevServer, error)
 
 	ds.Handler = withDevCORS(mux, allowedOrigin)
 	return ds, nil
+}
+
+func devAllCapabilities() []string {
+	return []string{
+		"catalog",
+		"pickup_manage",
+		"rental_manage",
+		"exchange_ops",
+		"support_ops",
+		"reconcile_read",
+		"legacy_ledger",
+		"report_read",
+		"refund_request",
+		"refund_approve",
+		"refund_submit",
+		"escrow_claim",
+		"escrow_dispute_request",
+		"escrow_dispute_approve",
+		"experience_read",
+		"payout_propose",
+		"payout_approve",
+		"payout_notice",
+		"firmware_manage",
+		"firmware_station",
+	}
+}
+
+func (ds *DevServer) handleOperatorScopes(w http.ResponseWriter, _ *http.Request) {
+	ds.mu.RLock()
+	label := ds.branchLabels[devBranchID]
+	asset := ds.wonAssetAddr
+	ds.mu.RUnlock()
+	writeDevJSON(w, http.StatusOK, []map[string]any{
+		{
+			"branch":       devBranchID,
+			"label":        label,
+			"role":         "operator",
+			"timezone":     "Asia/Seoul",
+			"capabilities": devAllCapabilities(),
+			"asset": map[string]any{
+				"address":  asset,
+				"symbol":   "tKRW",
+				"decimals": 2,
+				"chainId":  8283,
+			},
+		},
+	})
+}
+
+func (ds *DevServer) handleFinanceScopes(w http.ResponseWriter, _ *http.Request) {
+	ds.mu.RLock()
+	label := ds.branchLabels[devBranchID]
+	asset := ds.wonAssetAddr
+	ds.mu.RUnlock()
+	writeDevJSON(w, http.StatusOK, []map[string]any{
+		{
+			"id":           devBranchID,
+			"label":        label,
+			"timezone":     "Asia/Seoul",
+			"capabilities": devAllCapabilities(),
+			"asset":        asset,
+			"token": map[string]any{
+				"name":     "NU54 Test KRW",
+				"symbol":   "tKRW",
+				"label":    "tKRW",
+				"decimals": 2,
+			},
+		},
+	})
+}
+
+func (ds *DevServer) handleDevInfo(w http.ResponseWriter, _ *http.Request) {
+	writeDevJSON(w, http.StatusOK, map[string]any{
+		"status":          "ok",
+		"devMode":         true,
+		"branchId":        devBranchID,
+		"operatorId":      devOperatorID,
+		"deviceId":        devDeviceID,
+		"boardAddr":       strings.ToLower(ds.DevBoardAddr.Hex()),
+		"devicePubKeyHex": "0x" + hex.EncodeToString(ds.DevDevicePubKey),
+		"roles": map[string]string{
+			"quoter":  strings.ToLower(ds.Exchange.Quoter.Address().Hex()),
+			"witness": strings.ToLower(ds.Exchange.Witness.Address().Hex()),
+			"relayer": strings.ToLower(ds.Exchange.Relayer.Address().Hex()),
+		},
+	})
 }
 
 func (ds *DevServer) handleGetState(w http.ResponseWriter, r *http.Request) {
@@ -274,6 +661,90 @@ func (ds *DevServer) handleGetState(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeDevJSON(w, http.StatusOK, st)
+}
+
+func (ds *DevServer) handleFindOrder(w http.ResponseWriter, r *http.Request) {
+	branch := r.PathValue("branch")
+	if !devUUIDPattern.MatchString(branch) {
+		http.NotFound(w, r)
+		return
+	}
+	num, err := strconv.Atoi(strings.TrimSpace(r.URL.Query().Get("number")))
+	if err != nil || num < 1 || num > 99999 {
+		writeDevJSON(w, http.StatusBadRequest, map[string]string{"status": "error", "error": string(service.BadRequest)})
+		return
+	}
+	ds.mu.RLock()
+	defer ds.mu.RUnlock()
+	orders, ok := ds.branchOrders[branch]
+	if !ok {
+		http.NotFound(w, r)
+		return
+	}
+	for _, ord := range orders {
+		if ord.Number == num {
+			writeDevJSON(w, http.StatusOK, ord)
+			return
+		}
+	}
+	http.NotFound(w, r)
+}
+
+func (ds *DevServer) handlePickupScan(w http.ResponseWriter, r *http.Request) {
+	branch := r.PathValue("branch")
+	sale := r.PathValue("sale")
+	if !devUUIDPattern.MatchString(branch) || !devUUIDPattern.MatchString(sale) {
+		http.NotFound(w, r)
+		return
+	}
+	var req struct {
+		Token string `json:"token"`
+	}
+	dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, 4<<10))
+	if err := dec.Decode(&req); err != nil || strings.TrimSpace(req.Token) == "" {
+		writeDevJSON(w, http.StatusBadRequest, map[string]string{"status": "error", "error": string(service.BadRequest), "reason": "expired"})
+		return
+	}
+	ds.mu.Lock()
+	defer ds.mu.Unlock()
+	orders, ok := ds.branchOrders[branch]
+	if !ok {
+		http.NotFound(w, r)
+		return
+	}
+	ord, ok := orders[sale]
+	if !ok {
+		writeDevJSON(w, http.StatusBadRequest, map[string]string{"status": "error", "error": string(service.Mismatch), "reason": "other_order"})
+		return
+	}
+	nowUnix := time.Now().UTC().Unix()
+	if ord.Stage == "collected" {
+		writeDevJSON(w, http.StatusConflict, map[string]any{
+			"status":     "error",
+			"error":      string(service.CheckoutConflict),
+			"reason":     "already_used",
+			"recordedAt": ord.RecordedAt,
+		})
+		return
+	}
+	if ord.Stage != "ready" {
+		writeDevJSON(w, http.StatusConflict, map[string]any{
+			"status": "error",
+			"error":  string(service.CheckoutConflict),
+			"reason": "not_ready",
+		})
+		return
+	}
+	ord.Stage = "collected"
+	ord.Revision++
+	ord.RecordedAt = nowUnix
+	writeDevJSON(w, http.StatusOK, map[string]any{
+		"saleRef":    ord.Sale,
+		"revision":   ord.Revision,
+		"pickupNo":   ord.Number,
+		"recordedAt": ord.RecordedAt,
+		"items":      ord.Items,
+	})
 }
 
 func (ds *DevServer) handlePostState(w http.ResponseWriter, r *http.Request) {
@@ -306,9 +777,126 @@ func (ds *DevServer) handlePostState(w http.ResponseWriter, r *http.Request) {
 			writeDevJSON(w, http.StatusBadRequest, map[string]string{"status": "error", "error": string(service.BadRequest)})
 			return
 		}
+		var busyMinutes *int
+		var resumeAt *string
+		change := map[string]any{"mode": mode}
+		if mode == "busy" {
+			mins := 15
+			if raw, exists := body["busyMinutes"]; exists && raw != nil {
+				f, ok := raw.(float64)
+				if !ok || int(f) < 5 || int(f) > 60 {
+					writeDevJSON(w, http.StatusBadRequest, map[string]string{"status": "error", "error": string(service.BadRequest)})
+					return
+				}
+				mins = int(f)
+			}
+			busyMinutes = &mins
+			change["busyMinutes"] = mins
+		}
+		if mode == "paused" {
+			if raw, exists := body["resumeAt"]; exists && raw != nil {
+				s, ok := raw.(string)
+				if !ok || (s != "" && !devWallClock.MatchString(s)) {
+					writeDevJSON(w, http.StatusBadRequest, map[string]string{"status": "error", "error": string(service.BadRequest)})
+					return
+				}
+				if s != "" {
+					resumeAt = &s
+					change["resumeAt"] = s
+				}
+			}
+		}
 		st.Mode = mode
+		st.BusyMinutes = busyMinutes
+		st.ResumeAt = resumeAt
+		st.ChangedBy = devOperatorID
 		st.ChangedAt = now
-		st.Log = append([]devStateLogEntry{{By: devOperatorID, At: now, Change: map[string]any{"mode": mode}}}, st.Log...)
+		st.Log = append([]devStateLogEntry{{By: devOperatorID, At: now, Change: change}}, st.Log...)
+
+	case "closed-day":
+		day, _ := body["day"].(string)
+		closed, hasClosed := body["closed"].(bool)
+		if !devCalendarPattern.MatchString(day) || !hasClosed {
+			writeDevJSON(w, http.StatusBadRequest, map[string]string{"status": "error", "error": string(service.BadRequest)})
+			return
+		}
+		filtered := make([]devClosedDayEntry, 0, len(st.ClosedDays))
+		for _, entry := range st.ClosedDays {
+			if entry.Day != day {
+				filtered = append(filtered, entry)
+			}
+		}
+		if closed {
+			filtered = append(filtered, devClosedDayEntry{Day: day, AddedBy: devOperatorID, AddedAt: now})
+		}
+		sort.Slice(filtered, func(i, j int) bool { return filtered[i].Day < filtered[j].Day })
+		st.ClosedDays = filtered
+		st.Log = append([]devStateLogEntry{{
+			By: devOperatorID, At: now, Change: map[string]any{"closedDay": day, "closed": closed},
+		}}, st.Log...)
+
+	case "sold-out":
+		rawProds, ok1 := body["products"].([]any)
+		soldOut, ok2 := body["soldOut"].(bool)
+		if !ok1 || len(rawProds) == 0 || len(rawProds) > 200 || !ok2 {
+			writeDevJSON(w, http.StatusBadRequest, map[string]string{"status": "error", "error": string(service.BadRequest)})
+			return
+		}
+		prods := make([]string, 0, len(rawProds))
+		for _, p := range rawProds {
+			s, ok := p.(string)
+			if !ok || strings.TrimSpace(s) == "" {
+				writeDevJSON(w, http.StatusBadRequest, map[string]string{"status": "error", "error": string(service.BadRequest)})
+				return
+			}
+			prods = append(prods, strings.TrimSpace(s))
+		}
+		existing := make(map[string]devSoldOutEntry, len(st.SoldOut))
+		for _, entry := range st.SoldOut {
+			existing[entry.SKU] = entry
+		}
+		for _, sku := range prods {
+			if soldOut {
+				existing[sku] = devSoldOutEntry{SKU: sku, By: devOperatorID, At: now}
+			} else {
+				delete(existing, sku)
+			}
+		}
+		nextSold := make([]devSoldOutEntry, 0, len(existing))
+		for _, entry := range existing {
+			nextSold = append(nextSold, entry)
+		}
+		sort.Slice(nextSold, func(i, j int) bool { return nextSold[i].SKU < nextSold[j].SKU })
+		st.SoldOut = nextSold
+		st.Log = append([]devStateLogEntry{{
+			By: devOperatorID, At: now, Change: map[string]any{"products": prods, "soldOut": soldOut},
+		}}, st.Log...)
+
+	case "cancel":
+		sale, _ := body["sale"].(string)
+		key, _ := body["key"].(string)
+		revFloat, hasRev := body["revision"].(float64)
+		if !devUUIDPattern.MatchString(sale) || !devUUIDPattern.MatchString(key) || !hasRev {
+			writeDevJSON(w, http.StatusBadRequest, map[string]string{"status": "error", "error": string(service.BadRequest)})
+			return
+		}
+		orders := ds.branchOrders[branch]
+		ord, exists := orders[sale]
+		if !exists {
+			http.NotFound(w, r)
+			return
+		}
+		if ord.Stage == "collected" || ord.Revision != int64(revFloat) {
+			writeDevJSON(w, http.StatusConflict, map[string]string{"status": "error", "error": string(service.Conflict)})
+			return
+		}
+		ord.Stage = "unfulfillable"
+		ord.Refund = "final"
+		ord.CancelledBy = devOperatorID
+		ord.Revision++
+		writeDevJSON(w, http.StatusOK, map[string]any{"revision": ord.Revision})
+		return
+
 	case "tax-free":
 		desig, _ := body["designation"].(string)
 		if desig == "" {
@@ -326,6 +914,7 @@ func (ds *DevServer) handlePostState(w http.ResponseWriter, r *http.Request) {
 			st.TaxFreeShop = &devTaxFreeShop{Designation: desig, DesignatedOn: on, RefundOperator: op, By: devOperatorID, At: now}
 		}
 		st.Log = append([]devStateLogEntry{{By: devOperatorID, At: now, Change: map[string]any{"taxFreeShop": desig}}}, st.Log...)
+
 	case "instant-tax-refund":
 		enabled, hasEnabled := body["enabled"].(bool)
 		if !hasEnabled {
@@ -369,11 +958,823 @@ func (ds *DevServer) handlePostState(w http.ResponseWriter, r *http.Request) {
 				"instantTaxRefund": map[string]any{"enabled": enabled, "minWon": minWon, "maxWon": maxWon, "feeBps": feeBps},
 			},
 		}}, st.Log...)
+
 	default:
 		http.NotFound(w, r)
 		return
 	}
 	writeDevJSON(w, http.StatusOK, st)
+}
+
+func (ds *DevServer) catalogSiteLocked(branch string) map[string]any {
+	items := ds.branchCatalog[branch]
+	rows := make([]map[string]any, 0, len(items))
+	breakdown := make([]map[string]any, 0, len(items))
+	for _, it := range items {
+		rows = append(rows, map[string]any{
+			"sku":       it.SKU,
+			"option":    it.Option,
+			"label":     it.Label,
+			"asset":     it.Asset,
+			"price":     it.Price,
+			"available": it.Available,
+		})
+		displayPrice := it.Price
+		if pBig, ok := new(big.Int).SetString(it.Price, 10); ok {
+			displayPrice = new(big.Int).Quo(pBig, big.NewInt(100)).String()
+		}
+		breakdown = append(breakdown, map[string]any{
+			"sku":          it.SKU,
+			"option":       it.Option,
+			"displayPrice": displayPrice,
+			"tax":          "0",
+			"discount":     "0",
+			"metadata":     it.Metadata,
+		})
+	}
+	return map[string]any{
+		"branch":       branch,
+		"receiptScope": ds.receiptScope,
+		"asset": map[string]any{
+			"address":  ds.wonAssetAddr,
+			"symbol":   "tKRW",
+			"label":    "tKRW",
+			"decimals": 2,
+			"chainId":  8283,
+		},
+		"photos": []any{},
+		"catalog": map[string]any{
+			"version":   ds.catalogVersion[branch],
+			"timezone":  "Asia/Seoul",
+			"expiresAt": time.Now().UTC().Add(24 * time.Hour).Format(time.RFC3339),
+			"rows":      rows,
+			"breakdown": breakdown,
+			"options":   []any{},
+		},
+	}
+}
+
+func (ds *DevServer) handleGetCatalog(w http.ResponseWriter, r *http.Request) {
+	branch := r.PathValue("branch")
+	if !devUUIDPattern.MatchString(branch) {
+		http.NotFound(w, r)
+		return
+	}
+	ds.mu.RLock()
+	_, ok := ds.branchState[branch]
+	var site map[string]any
+	if ok {
+		site = ds.catalogSiteLocked(branch)
+	}
+	ds.mu.RUnlock()
+	if !ok {
+		http.NotFound(w, r)
+		return
+	}
+	writeDevJSON(w, http.StatusOK, site)
+}
+
+func (ds *DevServer) handlePostCatalog(w http.ResponseWriter, r *http.Request) {
+	branch := r.PathValue("branch")
+	operation := r.PathValue("operation")
+	if !devUUIDPattern.MatchString(branch) {
+		http.NotFound(w, r)
+		return
+	}
+	var body map[string]any
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 32<<10)).Decode(&body); err != nil {
+		writeDevJSON(w, http.StatusBadRequest, map[string]string{"status": "error", "error": string(service.BadRequest)})
+		return
+	}
+	ds.mu.Lock()
+	defer ds.mu.Unlock()
+	if _, ok := ds.branchState[branch]; !ok {
+		http.NotFound(w, r)
+		return
+	}
+	switch operation {
+	case "publish":
+		ds.catalogVersion[branch]++
+	case "stock", "option-stock":
+		sku, _ := body["sku"].(string)
+		delta, _ := body["delta"].(float64)
+		for i := range ds.branchCatalog[branch] {
+			if ds.branchCatalog[branch][i].SKU == sku {
+				next := ds.branchCatalog[branch][i].Available + int(delta)
+				if next < 0 {
+					next = 0
+				}
+				ds.branchCatalog[branch][i].Available = next
+			}
+		}
+	default:
+		http.NotFound(w, r)
+		return
+	}
+	writeDevJSON(w, http.StatusOK, ds.catalogSiteLocked(branch))
+}
+
+func (ds *DevServer) handleCatalogPhotoUpload(w http.ResponseWriter, r *http.Request) {
+	branch := r.PathValue("branch")
+	if !devUUIDPattern.MatchString(branch) {
+		http.NotFound(w, r)
+		return
+	}
+	digest := strings.Repeat("a", 64)
+	writeDevJSON(w, http.StatusOK, map[string]any{
+		"photo":       digest,
+		"thumb":       digest,
+		"bytes":       0,
+		"confirmedAt": time.Now().UTC().Format(time.RFC3339),
+	})
+}
+
+func (ds *DevServer) handleCatalogPhotoGet(w http.ResponseWriter, r *http.Request) {
+	branch := r.PathValue("branch")
+	if !devUUIDPattern.MatchString(branch) {
+		http.NotFound(w, r)
+		return
+	}
+	w.Header().Set("Content-Type", "image/png")
+	w.WriteHeader(http.StatusOK)
+}
+
+func (ds *DevServer) handleGetAccess(w http.ResponseWriter, r *http.Request) {
+	branch := r.PathValue("branch")
+	if !devUUIDPattern.MatchString(branch) {
+		http.NotFound(w, r)
+		return
+	}
+	ds.mu.RLock()
+	_, ok := ds.branchState[branch]
+	ds.mu.RUnlock()
+	if !ok {
+		http.NotFound(w, r)
+		return
+	}
+	writeDevJSON(w, http.StatusOK, []any{})
+}
+
+func (ds *DevServer) handleGetAccessHandoffs(w http.ResponseWriter, r *http.Request) {
+	branch := r.PathValue("branch")
+	if !devUUIDPattern.MatchString(branch) {
+		http.NotFound(w, r)
+		return
+	}
+	writeDevJSON(w, http.StatusOK, []any{})
+}
+
+func (ds *DevServer) handlePostBranchName(w http.ResponseWriter, r *http.Request) {
+	branch := r.PathValue("branch")
+	if !devUUIDPattern.MatchString(branch) {
+		http.NotFound(w, r)
+		return
+	}
+	var req struct {
+		Name  string `json:"name"`
+		Label string `json:"label"`
+	}
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 4<<10)).Decode(&req); err != nil {
+		writeDevJSON(w, http.StatusBadRequest, map[string]string{"status": "error", "error": string(service.BadRequest)})
+		return
+	}
+	nextName := strings.TrimSpace(req.Name)
+	if nextName == "" {
+		nextName = strings.TrimSpace(req.Label)
+	}
+	if nextName == "" || len(nextName) > 80 {
+		writeDevJSON(w, http.StatusBadRequest, map[string]string{"status": "error", "error": string(service.BadRequest)})
+		return
+	}
+	ds.mu.Lock()
+	defer ds.mu.Unlock()
+	if _, ok := ds.branchState[branch]; !ok {
+		http.NotFound(w, r)
+		return
+	}
+	prev := ds.branchLabels[branch]
+	ds.branchLabels[branch] = nextName
+	if pg, ok := ds.storePages[branch]; ok {
+		pg.Name = nextName
+	}
+	ds.auditEvents[branch] = append([]devAuditEvent{{
+		Kind:      "branch_name_updated",
+		At:        time.Now().UTC().Format(time.RFC3339),
+		Reference: branch,
+		Actor:     devOperatorID,
+		Before:    prev,
+		After:     nextName,
+	}}, ds.auditEvents[branch]...)
+	writeDevJSON(w, http.StatusOK, map[string]any{"branch": branch, "label": nextName, "name": nextName})
+}
+
+func (ds *DevServer) handlePostAccessAction(w http.ResponseWriter, r *http.Request) {
+	branch := r.PathValue("branch")
+	action := r.PathValue("action")
+	if !devUUIDPattern.MatchString(branch) {
+		http.NotFound(w, r)
+		return
+	}
+	switch action {
+	case "revoke-review":
+		writeDevJSON(w, http.StatusOK, map[string]any{
+			"reviewKey": devRandomUUIDv4(),
+			"orderRefs": []string{},
+			"handoffTo": nil,
+		})
+	default:
+		writeDevJSON(w, http.StatusOK, map[string]any{
+			"requestKey": devRandomUUIDv4(),
+			"target":     devOperatorID,
+			"role":       "terminal",
+			"operation":  action,
+			"openOrders": 0,
+			"canApprove": false,
+		})
+	}
+}
+
+func (ds *DevServer) handleGetAudit(w http.ResponseWriter, r *http.Request) {
+	branch := r.PathValue("branch")
+	if !devUUIDPattern.MatchString(branch) {
+		http.NotFound(w, r)
+		return
+	}
+	ds.mu.RLock()
+	events, ok := ds.auditEvents[branch]
+	ds.mu.RUnlock()
+	if !ok {
+		http.NotFound(w, r)
+		return
+	}
+	writeDevJSON(w, http.StatusOK, events)
+}
+
+func (ds *DevServer) handleGetStorePage(w http.ResponseWriter, r *http.Request) {
+	branch := r.PathValue("branch")
+	if !devUUIDPattern.MatchString(branch) {
+		http.NotFound(w, r)
+		return
+	}
+	ds.mu.RLock()
+	pg, ok := ds.storePages[branch]
+	ds.mu.RUnlock()
+	if !ok {
+		http.NotFound(w, r)
+		return
+	}
+	writeDevJSON(w, http.StatusOK, pg)
+}
+
+func (ds *DevServer) handlePostStorePage(w http.ResponseWriter, r *http.Request) {
+	branch := r.PathValue("branch")
+	if !devUUIDPattern.MatchString(branch) {
+		http.NotFound(w, r)
+		return
+	}
+	var req struct {
+		Published  bool   `json:"published"`
+		Listed     bool   `json:"listed"`
+		Kind       string `json:"kind"`
+		Intro      string `json:"intro"`
+		Address    string `json:"address"`
+		Directions string `json:"directions"`
+		Phone      string `json:"phone"`
+		Amenities  string `json:"amenities"`
+		Parking    string `json:"parking"`
+		ClosedNote string `json:"closedNote"`
+		Hours      any    `json:"hours"`
+	}
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 16<<10)).Decode(&req); err != nil {
+		writeDevJSON(w, http.StatusBadRequest, map[string]string{"status": "error", "error": string(service.BadRequest)})
+		return
+	}
+	if strings.TrimSpace(req.Kind) == "" {
+		writeDevJSON(w, http.StatusBadRequest, map[string]string{"status": "error", "error": string(service.BadRequest)})
+		return
+	}
+	ds.mu.Lock()
+	defer ds.mu.Unlock()
+	pg, ok := ds.storePages[branch]
+	if !ok {
+		http.NotFound(w, r)
+		return
+	}
+	pg.Published = req.Published
+	pg.Listed = req.Listed
+	pg.Kind = strings.TrimSpace(req.Kind)
+	pg.Intro = strings.TrimSpace(req.Intro)
+	pg.Address = strings.TrimSpace(req.Address)
+	pg.Directions = strings.TrimSpace(req.Directions)
+	pg.Phone = strings.TrimSpace(req.Phone)
+	pg.Amenities = strings.TrimSpace(req.Amenities)
+	pg.Parking = strings.TrimSpace(req.Parking)
+	pg.ClosedNote = strings.TrimSpace(req.ClosedNote)
+	pg.Hours = req.Hours
+	pg.Saved = true
+	pg.ChangedBy = devOperatorID
+	pg.ChangedAt = time.Now().UTC()
+	writeDevJSON(w, http.StatusOK, pg)
+}
+
+func (ds *DevServer) handlePayout(w http.ResponseWriter, r *http.Request) {
+	branch := r.PathValue("branch")
+	if !devUUIDPattern.MatchString(branch) {
+		http.NotFound(w, r)
+		return
+	}
+	writeDevJSON(w, http.StatusOK, map[string]any{
+		"currentAddress":     strings.ToLower(ds.Exchange.Deployment.WonPoolAddr.Hex()),
+		"currentVersion":     1,
+		"phase":              "active",
+		"quoteTracking":      "issuer-profile",
+		"oldQuotes":          []any{},
+		"oldQuoteCount":      0,
+		"reserveWithdrawals": []any{},
+	})
+}
+
+func (ds *DevServer) handleExperience(w http.ResponseWriter, r *http.Request) {
+	branch := r.PathValue("branch")
+	if !devUUIDPattern.MatchString(branch) {
+		http.NotFound(w, r)
+		return
+	}
+	writeDevJSON(w, http.StatusOK, map[string]any{
+		"receiptScope":  ds.receiptScope,
+		"bookings":      []any{},
+		"subscriptions": []any{},
+	})
+}
+
+func (ds *DevServer) handleLegacy(w http.ResponseWriter, r *http.Request) {
+	branch := r.PathValue("branch")
+	if !devUUIDPattern.MatchString(branch) {
+		http.NotFound(w, r)
+		return
+	}
+	writeDevJSON(w, http.StatusOK, map[string]any{
+		"version":     "v1",
+		"canWithdraw": false,
+		"canResume":   false,
+		"ledger": map[string]any{
+			"contract":         strings.ToLower(ds.Exchange.Deployment.WonPoolAddr.Hex()),
+			"asset":            ds.wonAssetAddr,
+			"merchant":         branch,
+			"registeredPayout": strings.ToLower(ds.Exchange.Deployment.WonPoolAddr.Hex()),
+			"balance":          "0",
+		},
+	})
+}
+
+func (ds *DevServer) handleGetRentalDevice(w http.ResponseWriter, r *http.Request) {
+	branch := r.PathValue("branch")
+	device := r.PathValue("device")
+	if !devUUIDPattern.MatchString(branch) || strings.TrimSpace(device) == "" {
+		http.NotFound(w, r)
+		return
+	}
+	writeDevJSON(w, http.StatusOK, map[string]any{
+		"status":          "ok",
+		"branch":          branch,
+		"device":          device,
+		"generation":      1,
+		"mode":            "RENTAL",
+		"boardAddr":       strings.ToLower(ds.DevBoardAddr.Hex()),
+		"devicePubKeyHex": "0x" + hex.EncodeToString(ds.DevDevicePubKey),
+		"openOrders":      0,
+		"remainingKrwc":   "1400000",
+	})
+}
+
+func (ds *DevServer) handlePostRentalDeviceAction(w http.ResponseWriter, r *http.Request) {
+	branch := r.PathValue("branch")
+	device := r.PathValue("device")
+	action := r.PathValue("action")
+	if !devUUIDPattern.MatchString(branch) || strings.TrimSpace(device) == "" {
+		http.NotFound(w, r)
+		return
+	}
+	writeDevJSON(w, http.StatusOK, map[string]any{
+		"status": "ok",
+		"branch": branch,
+		"device": device,
+		"action": action,
+	})
+}
+
+func (ds *DevServer) handleFota(w http.ResponseWriter, r *http.Request) {
+	branch := r.PathValue("branch")
+	device := r.PathValue("device")
+	if !devUUIDPattern.MatchString(branch) || strings.TrimSpace(device) == "" {
+		http.NotFound(w, r)
+		return
+	}
+	writeDevJSON(w, http.StatusOK, map[string]any{
+		"status":   "ok",
+		"branch":   branch,
+		"device":   device,
+		"campaign": nil,
+		"releases": []any{},
+	})
+}
+
+func (ds *DevServer) handleGetEscrow(w http.ResponseWriter, r *http.Request) {
+	branch := r.PathValue("branch")
+	if !devUUIDPattern.MatchString(branch) {
+		http.NotFound(w, r)
+		return
+	}
+	writeDevJSON(w, http.StatusOK, ds.devEscrowPage())
+}
+
+func (ds *DevServer) handleGetClaims(w http.ResponseWriter, r *http.Request) {
+	branch := r.PathValue("branch")
+	if !devUUIDPattern.MatchString(branch) {
+		http.NotFound(w, r)
+		return
+	}
+	writeDevJSON(w, http.StatusOK, map[string]any{
+		"status":     "ok",
+		"branch":     branch,
+		"items":      []any{},
+		"batches":    []any{},
+		"nextCursor": nil,
+		"totals":     map[string]string{"claimable": "0", "waiting": "0", "disputed": "0", "held": "0"},
+	})
+}
+
+func (ds *DevServer) handleGetDisputes(w http.ResponseWriter, r *http.Request) {
+	branch := r.PathValue("branch")
+	if !devUUIDPattern.MatchString(branch) {
+		http.NotFound(w, r)
+		return
+	}
+	writeDevJSON(w, http.StatusOK, map[string]any{
+		"status":     "ok",
+		"branch":     branch,
+		"items":      []any{},
+		"nextCursor": nil,
+		"totals":     map[string]string{"claimable": "0", "waiting": "0", "disputed": "0", "held": "0"},
+	})
+}
+
+func (ds *DevServer) devEscrowPage() map[string]any {
+	return map[string]any{
+		"receiptScope": ds.receiptScope,
+		"items":        []any{},
+		"totals":       map[string]string{"claimable": "0", "waiting": "0", "disputed": "0", "held": "0"},
+		"nextCursor":   nil,
+		"tokenAsset":   ds.wonAssetAddr,
+		"token": map[string]any{
+			"name":     "NU54 Test KRW",
+			"symbol":   "tKRW",
+			"label":    "tKRW",
+			"decimals": 2,
+		},
+	}
+}
+
+func (ds *DevServer) handleFinanceOverview(w http.ResponseWriter, _ *http.Request) {
+	ds.mu.RLock()
+	orderCount := len(ds.branchOrders[devBranchID])
+	ds.mu.RUnlock()
+	writeDevJSON(w, http.StatusOK, map[string]any{
+		"status":          "ok",
+		"branch":          devBranchID,
+		"day":             time.Now().UTC().Format("2006-01-02"),
+		"zone":            "Asia/Seoul",
+		"asset":           ds.wonAssetAddr,
+		"gross":           "2500000",
+		"refunds":         "0",
+		"net":             "2500000",
+		"activeRefunds":   0,
+		"openFulfillment": orderCount,
+		"receiptScope":    ds.receiptScope,
+	})
+}
+
+func (ds *DevServer) handleFinancePost(w http.ResponseWriter, r *http.Request) {
+	op := r.PathValue("operation")
+	today := time.Now().UTC().Format("2006-01-02")
+	tokenMeta := map[string]any{"name": "NU54 Test KRW", "symbol": "tKRW", "label": "tKRW", "decimals": 2}
+	switch op {
+	case "escrow-orders":
+		writeDevJSON(w, http.StatusOK, ds.devEscrowPage())
+	case "escrow-batches":
+		writeDevJSON(w, http.StatusOK, map[string]any{"batches": []any{}, "nextCursor": nil})
+	case "escrow-claim":
+		writeDevJSON(w, http.StatusOK, map[string]any{
+			"batchId": devRandomUUIDv4(), "state": "final", "createdAt": time.Now().UTC().Unix(),
+			"orders": 0, "requested": "0", "paid": "0", "skipped": []any{},
+		})
+	case "report", "report-close":
+		writeDevJSON(w, http.StatusOK, map[string]any{
+			"receiptScope": ds.receiptScope, "day": today, "zone": "Asia/Seoul",
+			"gross": "2500000", "refunds": "0", "net": "2500000",
+			"activeRefunds": 0, "openFulfillment": 1, "closeRevision": nil,
+			"asset": ds.wonAssetAddr, "tokenAsset": ds.wonAssetAddr, "token": tokenMeta,
+		})
+	case "reconciliation":
+		writeDevJSON(w, http.StatusOK, map[string]any{
+			"events": []any{}, "receipts": []any{}, "status": "matched",
+			"chainGross": "2500000", "chainRefunds": "0", "height": 1000,
+		})
+	case "refund-queue":
+		writeDevJSON(w, http.StatusOK, map[string]any{"items": []any{}, "nextCursor": nil, "tokenAsset": ds.wonAssetAddr, "token": tokenMeta})
+	case "deployment-profile":
+		writeDevJSON(w, http.StatusOK, map[string]any{
+			"status": "verified", "chain": 8283,
+			"contract": strings.ToLower(ds.Exchange.Deployment.WonPoolAddr.Hex()),
+			"asset":    ds.wonAssetAddr, "beneficiaryVersion": 1,
+		})
+	case "payment-evidence":
+		writeDevJSON(w, http.StatusOK, map[string]any{
+			"status": "verified", "chain": 8283, "asset": ds.wonAssetAddr,
+			"tokenAsset": ds.wonAssetAddr, "token": tokenMeta,
+		})
+	default:
+		writeDevJSON(w, http.StatusOK, map[string]any{
+			"status": "ok", "operation": op, "receiptScope": ds.receiptScope,
+			"tokenAsset": ds.wonAssetAddr, "token": tokenMeta,
+		})
+	}
+}
+
+type devCustomerCommerceRequest struct {
+	Operation        string                          `json:"operation,omitempty"`
+	Branch           string                          `json:"branch,omitempty"`
+	Command          json.RawMessage                 `json:"command,omitempty"`
+	Cart             *commerce.Cart                  `json:"cart,omitempty"`
+	TouristTaxRefund *commerce.TouristTaxDeclaration `json:"touristTaxRefund,omitempty"`
+}
+
+func (ds *DevServer) handleCustomerCommerce(w http.ResponseWriter, r *http.Request) {
+	var req devCustomerCommerceRequest
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 16<<10)).Decode(&req); err != nil {
+		writeDevJSON(w, http.StatusBadRequest, map[string]string{"status": "error", "error": string(service.BadRequest)})
+		return
+	}
+	op := strings.TrimSpace(req.Operation)
+	branch := strings.TrimSpace(req.Branch)
+	if len(req.Command) > 0 {
+		var cmd struct {
+			Domain    string `json:"domain"`
+			Operation string `json:"operation"`
+		}
+		if err := json.Unmarshal(req.Command, &cmd); err == nil {
+			if op == "" {
+				op = cmd.Operation
+			}
+			if branch == "" {
+				branch = cmd.Domain
+			}
+		}
+	}
+	if branch == "" {
+		branch = devBranchID
+	}
+	if op == "" && req.Cart != nil {
+		op = "reserve"
+	}
+	if op != "reserve" && op != "order.create" {
+		writeDevJSON(w, http.StatusBadRequest, map[string]string{"status": "error", "error": string(service.BadRequest)})
+		return
+	}
+	if req.Cart == nil || len(req.Cart.Items) == 0 {
+		writeDevJSON(w, http.StatusBadRequest, map[string]string{"status": "error", "error": string(service.BadRequest)})
+		return
+	}
+	if req.TouristTaxRefund != nil {
+		if err := commerce.ValidateTouristTaxDeclaration(req.TouristTaxRefund); err != nil {
+			writeDevJSON(w, http.StatusBadRequest, map[string]string{"status": "error", "error": string(service.BadRequest)})
+			return
+		}
+	}
+
+	ds.mu.Lock()
+	defer ds.mu.Unlock()
+	st, ok := ds.branchState[branch]
+	if !ok {
+		http.NotFound(w, r)
+		return
+	}
+	catalog := ds.branchCatalog[branch]
+	catalogByKey := make(map[string]devCatalogItem, len(catalog))
+	for _, item := range catalog {
+		catalogByKey[item.SKU+"/"+item.Option] = item
+		if _, exists := catalogByKey[item.SKU]; !exists {
+			catalogByKey[item.SKU] = item
+		}
+	}
+	taxLines := make([]commerce.TaxLineInput, 0, len(req.Cart.Items))
+	orderItems := make([]devOrderItem, 0, len(req.Cart.Items))
+	for _, line := range req.Cart.Items {
+		if line.Qty < 1 {
+			writeDevJSON(w, http.StatusBadRequest, map[string]string{"status": "error", "error": string(service.BadRequest)})
+			return
+		}
+		item, found := catalogByKey[line.SKU+"/"+line.Option]
+		if !found {
+			item, found = catalogByKey[line.SKU]
+		}
+		if !found {
+			writeDevJSON(w, http.StatusBadRequest, map[string]string{"status": "error", "error": string(service.BadRequest)})
+			return
+		}
+		price, ok := new(big.Int).SetString(item.Price, 10)
+		if !ok {
+			writeDevJSON(w, http.StatusInternalServerError, map[string]string{"status": "error", "error": string(service.Unknown)})
+			return
+		}
+		taxLines = append(taxLines, commerce.TaxLineInput{
+			SKU:       item.SKU,
+			OptionKey: item.Option,
+			UnitPrice: price,
+			Quantity:  line.Qty,
+			Tax:       item.Tax,
+			TakeAway:  item.TakeAway,
+			TaxRefund: item.TaxRefund,
+		})
+		orderItems = append(orderItems, devOrderItem{
+			SKU:      item.SKU,
+			Label:    item.Label,
+			Option:   item.Option,
+			Quantity: int(line.Qty),
+		})
+	}
+
+	shopCode := ""
+	if st.TaxFreeShop != nil {
+		shopCode = st.TaxFreeShop.Designation
+	}
+	var policy *commerce.InstantTaxRefundPolicy
+	if st.InstantTaxRefund != nil {
+		policy = &commerce.InstantTaxRefundPolicy{
+			Enabled: st.InstantTaxRefund.Enabled,
+			MinWon:  st.InstantTaxRefund.MinWon,
+			MaxWon:  st.InstantTaxRefund.MaxWon,
+			FeeBps:  st.InstantTaxRefund.FeeBps,
+		}
+	}
+	tkrw := commerce.Token{Name: "NU54 Test KRW", Symbol: "tKRW", Label: "tKRW", Decimals: 2}
+	breakdown, err := commerce.CalculateInstantTaxBreakdown(taxLines, tkrw, shopCode, policy, req.TouristTaxRefund)
+	if err != nil {
+		writeDevJSON(w, http.StatusBadRequest, map[string]string{"status": "error", "error": string(service.BadRequest)})
+		return
+	}
+	saleID := devRandomUUIDv4()
+	var bdJSON *commerce.TaxBreakdownJSON
+	if req.TouristTaxRefund != nil {
+		bdJSON = breakdown.ToJSON(shopCode, req.TouristTaxRefund)
+		bdJSON.SaleID = saleID
+	}
+	orderNum := ds.nextOrderNum
+	ds.nextOrderNum++
+	if ds.branchOrders[branch] == nil {
+		ds.branchOrders[branch] = make(map[string]*devOrder)
+	}
+	ds.branchOrders[branch][saleID] = &devOrder{
+		Sale:         saleID,
+		Number:       orderNum,
+		Stage:        "accepted",
+		Revision:     1,
+		Amount:       breakdown.NetPayable.String(),
+		Asset:        ds.wonAssetAddr,
+		Items:        orderItems,
+		TaxBreakdown: bdJSON,
+	}
+
+	reply := map[string]any{
+		"status":    "ok",
+		"resultRef": saleID,
+		"saleId":    saleID,
+		"pickupNo":  orderNum,
+		"amount":    breakdown.NetPayable.String(),
+	}
+	if bdJSON != nil {
+		reply["taxBreakdown"] = bdJSON
+	}
+	writeDevJSON(w, http.StatusOK, reply)
+}
+
+func (ds *DevServer) handleCustomerStores(w http.ResponseWriter, _ *http.Request) {
+	ds.mu.RLock()
+	pg := ds.storePages[devBranchID]
+	st := ds.branchState[devBranchID]
+	ds.mu.RUnlock()
+	store := map[string]any{
+		"branch": devBranchID,
+		"name":   pg.Name,
+		"kind":   pg.Kind,
+		"intro":  pg.Intro,
+	}
+	if st.TaxFreeShop != nil {
+		store["taxFreeShop"] = st.TaxFreeShop.Designation
+	}
+	if st.InstantTaxRefund != nil && st.InstantTaxRefund.Enabled && st.TaxFreeShop != nil {
+		store["instantTaxRefund"] = map[string]any{
+			"enabled": true,
+			"minWon":  st.InstantTaxRefund.MinWon,
+			"maxWon":  st.InstantTaxRefund.MaxWon,
+			"feeBps":  st.InstantTaxRefund.FeeBps,
+		}
+	}
+	writeDevJSON(w, http.StatusOK, map[string]any{"stores": []any{store}})
+}
+
+func (ds *DevServer) handleCustomerStore(w http.ResponseWriter, r *http.Request) {
+	branch := r.PathValue("branch")
+	ds.mu.RLock()
+	pg, ok := ds.storePages[branch]
+	st := ds.branchState[branch]
+	ds.mu.RUnlock()
+	if !ok {
+		http.NotFound(w, r)
+		return
+	}
+	resp := map[string]any{
+		"branch":  branch,
+		"name":    pg.Name,
+		"kind":    pg.Kind,
+		"intro":   pg.Intro,
+		"address": pg.Address,
+		"phone":   pg.Phone,
+		"mode":    st.Mode,
+	}
+	if st.TaxFreeShop != nil {
+		resp["taxFreeShop"] = st.TaxFreeShop.Designation
+	}
+	if st.InstantTaxRefund != nil && st.InstantTaxRefund.Enabled && st.TaxFreeShop != nil {
+		resp["instantTaxRefund"] = map[string]any{
+			"enabled": true,
+			"minWon":  st.InstantTaxRefund.MinWon,
+			"maxWon":  st.InstantTaxRefund.MaxWon,
+			"feeBps":  st.InstantTaxRefund.FeeBps,
+		}
+	}
+	writeDevJSON(w, http.StatusOK, resp)
+}
+
+func (ds *DevServer) handleCustomerMenu(w http.ResponseWriter, r *http.Request) {
+	branch := r.PathValue("branch")
+	ds.mu.RLock()
+	defer ds.mu.RUnlock()
+	st, ok := ds.branchState[branch]
+	if !ok {
+		http.NotFound(w, r)
+		return
+	}
+	soldOutSet := make([]string, 0, len(st.SoldOut))
+	for _, s := range st.SoldOut {
+		soldOutSet = append(soldOutSet, s.SKU)
+	}
+	items := make([]map[string]any, 0, len(ds.branchCatalog[branch]))
+	for _, it := range ds.branchCatalog[branch] {
+		avail := it.Available
+		if slices.Contains(soldOutSet, it.SKU) {
+			avail = 0
+		}
+		items = append(items, map[string]any{
+			"version":      ds.catalogVersion[branch],
+			"sku":          it.SKU,
+			"optionKey":    it.Option,
+			"label":        it.Label,
+			"asset":        it.Asset,
+			"unitPrice":    it.Price,
+			"available":    avail,
+			"skuAvailable": avail,
+			"metadata":     it.Metadata,
+		})
+	}
+	orderState := map[string]any{
+		"mode":        st.Mode,
+		"autoKitchen": st.AutoKitchen,
+	}
+	if st.BusyMinutes != nil {
+		orderState["busyMinutes"] = *st.BusyMinutes
+	}
+	if st.ResumeAt != nil {
+		orderState["resumeAt"] = *st.ResumeAt
+	}
+	if st.TaxFreeShop != nil {
+		orderState["taxFreeShop"] = st.TaxFreeShop.Designation
+	}
+	if st.InstantTaxRefund != nil && st.InstantTaxRefund.Enabled && st.TaxFreeShop != nil {
+		orderState["instantTaxRefund"] = map[string]any{
+			"enabled": true,
+			"minWon":  st.InstantTaxRefund.MinWon,
+			"maxWon":  st.InstantTaxRefund.MaxWon,
+			"feeBps":  st.InstantTaxRefund.FeeBps,
+		}
+	}
+	writeDevJSON(w, http.StatusOK, map[string]any{
+		"branch":         branch,
+		"label":          ds.branchLabels[branch],
+		"catalogVersion": ds.catalogVersion[branch],
+		"catalog":        items,
+		"orderState":     orderState,
+	})
 }
 
 func withDevCORS(next http.Handler, allowedOrigin string) http.Handler {
@@ -404,8 +1805,8 @@ func writeDevJSON(w http.ResponseWriter, status int, payload any) {
 }
 
 func serveDevMode(ctx context.Context, addr string) error {
-	if os.Getenv("P05_DEV_MODE") != "1" {
-		return errDevModeDisabled
+	if err := validateDevModeStartup(addr); err != nil {
+		return err
 	}
 	ds, err := NewDevServer(ctx, os.Getenv("P05_OPERATOR_ORIGIN"))
 	if err != nil {
@@ -424,8 +1825,9 @@ func serveDevMode(ctx context.Context, addr string) error {
 		defer cancel()
 		_ = srv.Shutdown(shutCtx)
 	}()
-	log.Printf("opsd DEV mode listening on http://%s (branch=%s, quoter=%s, witness=%s, relayer=%s)",
-		strings.TrimPrefix(addr, "http://"), devBranchID,
+	log.Printf("opsd DEV mode listening on http://%s (branch=%s, device=%s, devicePubKey=0x%s, quoter=%s, witness=%s, relayer=%s)",
+		strings.TrimPrefix(addr, "http://"), devBranchID, devDeviceID,
+		hex.EncodeToString(ds.DevDevicePubKey),
 		ds.Exchange.Quoter.Address().Hex(), ds.Exchange.Witness.Address().Hex(), ds.Exchange.Relayer.Address().Hex())
 	err = srv.ListenAndServe()
 	if errors.Is(err, http.ErrServerClosed) {

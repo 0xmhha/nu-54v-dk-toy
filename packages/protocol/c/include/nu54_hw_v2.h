@@ -80,7 +80,7 @@
 
 /* ---- 0x89 BTC PSBT Return wire sizes ---- */
 #define NU54_RETURN_BTC_HEADER_SIZE       8u
-#define NU54_RETURN_BTC_PSBT_MAX          4096u
+#define NU54_RETURN_BTC_PSBT_MAX          1984u /* 8 + 1984 = 1992 <= NU54_V2_BODY_MAX (2048) - 25B header */
 #define NU54_RETURN_BTC_REPLY_HEADER_SIZE 3u
 #define NU54_RETURN_BTC_SIGNED_MAX        800u
 
@@ -133,14 +133,23 @@
 #define NU54_MODE_SUBOP_ENTER_RENTAL_PROV    3u
 #define NU54_MODE_SUBOP_ZEROIZE_FACTORY      4u
 
-#define NU54_MODE_ATTEST_BODY_SIZE     64u
-#define NU54_MODE_ATTEST_SIG_SIZE      64u
-#define NU54_MODE_ATTEST_SIZE          128u
-#define NU54_MODE_ATTEST_DOMAIN_SIZE   24u
-#define NU54_MODE_ATTEST_PREIMAGE_SIZE (NU54_MODE_ATTEST_DOMAIN_SIZE + NU54_MODE_ATTEST_BODY_SIZE)
-#define NU54_MODE_ATTEST_DOMAIN        "NU54 mode attest v2"
+#define NU54_MODE_ATTEST_BODY_SIZE         64u
+#define NU54_MODE_ATTEST_SIG_SIZE          64u
+#define NU54_MODE_ATTEST_SIZE              128u
+#define NU54_MODE_ATTEST_DOMAIN_SIZE       24u
+#define NU54_MODE_ATTEST_CHALLENGE_SIZE    32u
+#define NU54_MODE_ATTEST_PREIMAGE_SIZE                                                                         \
+	(NU54_MODE_ATTEST_DOMAIN_SIZE + NU54_MODE_ATTEST_CHALLENGE_SIZE + NU54_MODE_ATTEST_BODY_SIZE) /* 120u */
+#define NU54_MODE_ATTEST_DOMAIN            "NU54 mode attest v2"
+#define NU54_MODE_RENTAL_CHAL_DOMAIN       "NU54 rental chal v2"
+#define NU54_MODE_RENTAL_CHAL_DOMAIN_LEN   19u
+#define NU54_MODE_RENTAL_CHAL_INPUT_SIZE   (NU54_MODE_RENTAL_CHAL_DOMAIN_LEN + 8u + 32u) /* 59u */
+#define NU54_MODE_RENTAL_WIPE_DOMAIN       "NU54 wipe rental v1"
+#define NU54_MODE_RENTAL_WIPE_DOMAIN_SIZE  20u /* Includes trailing NUL byte */
+#define NU54_MODE_RENTAL_WIPE_INPUT_SIZE   (NU54_MODE_RENTAL_WIPE_DOMAIN_SIZE + 16u + 8u + 32u) /* 76u */
 
 #define NU54_MODE_RENTAL_PROV_PAYLOAD_SIZE 72u /* rentalGen(8) || operatorSig(64) */
+#define NU54_MODE_ZEROIZE_OWNER_SIZE       32u /* wipeNonce(32) */
 #define NU54_MODE_ZEROIZE_PAYLOAD_SIZE     96u /* wipeNonce(32) || authSig(64) */
 
 /* PSA ITS UIDs for V2 crash-safe zeroization and BTC return script */
@@ -231,11 +240,12 @@ typedef struct {
 typedef struct {
 	uint8_t sub_op;
 	uint64_t rental_gen;          /* sub_op == 3 */
-	uint8_t nonce[32];            /* sub_op == 1 (optional) or sub_op == 4 */
-	uint8_t owner_hash[32];       /* sub_op == 2 (optional) */
-	uint8_t signature[64];        /* sub_op == 3 or 4 */
+	uint8_t nonce[32];            /* sub_op == 1 or sub_op == 4 */
+	uint8_t owner_hash[32];       /* sub_op == 2 */
+	uint8_t signature[64];        /* sub_op == 3 or sub_op == 4 (when has_op_sig) */
 	bool has_nonce;
 	bool has_owner_hash;
+	bool has_op_sig;              /* sub_op == 4: true for 98B operator-signed, false for 34B owner */
 } nu54_hw_v2_mode_req;
 
 typedef struct {
@@ -298,22 +308,32 @@ int nu54_hw_v2_mode_req_decode(const uint8_t *raw, size_t len, nu54_hw_v2_mode_r
 int nu54_hw_v2_mode_rental_statement(const uint8_t hw_uid[16], uint64_t rental_gen, uint8_t out[48]);
 int nu54_hw_v2_mode_wipe_statement(const uint8_t hw_uid[16], uint64_t rental_gen, const uint8_t wipe_nonce[32],
 				   uint8_t out[80]);
+int nu54_hw_v2_mode_rental_challenge_input(uint64_t rental_gen, const uint8_t operator_pub[32],
+					   uint8_t out[NU54_MODE_RENTAL_CHAL_INPUT_SIZE]);
+int nu54_hw_v2_mode_rental_wipe_input(const uint8_t hw_uid[16], uint64_t rental_gen, const uint8_t wipe_nonce[32],
+				      uint8_t out[NU54_MODE_RENTAL_WIPE_INPUT_SIZE]);
 int nu54_hw_v2_mode_attest_body(uint8_t sub_op, const nu54_hw_v2_mode_state *st,
 				uint8_t out[NU54_MODE_ATTEST_BODY_SIZE]);
-int nu54_hw_v2_mode_attest_preimage(const uint8_t body[NU54_MODE_ATTEST_BODY_SIZE],
-				    uint8_t out[NU54_MODE_ATTEST_PREIMAGE_SIZE]);
-int nu54_hw_v2_mode_attest_encode(uint8_t sub_op, const nu54_hw_v2_mode_state *st, nu54_hw_v2_sign_fn sign_fn,
-				  void *sign_ctx, uint8_t out[NU54_MODE_ATTEST_SIZE]);
+int nu54_hw_v2_mode_attest_preimage_v2(const uint8_t body[NU54_MODE_ATTEST_BODY_SIZE],
+				       const uint8_t challenge_hash[NU54_MODE_ATTEST_CHALLENGE_SIZE],
+				       uint8_t out[NU54_MODE_ATTEST_PREIMAGE_SIZE]);
+int nu54_hw_v2_mode_attest_encode(uint8_t sub_op, const nu54_hw_v2_mode_state *st,
+				  const uint8_t challenge_hash[NU54_MODE_ATTEST_CHALLENGE_SIZE],
+				  nu54_hw_v2_sign_fn sign_fn, void *sign_ctx, uint8_t out[NU54_MODE_ATTEST_SIZE]);
 int nu54_hw_v2_mode_attest_decode(const uint8_t raw[NU54_MODE_ATTEST_SIZE], uint8_t *sub_op,
 				  nu54_hw_v2_mode_state *st, uint8_t sig64[NU54_MODE_ATTEST_SIG_SIZE]);
 
-/* Lifecycle transitions & crash-safe zeroization */
+/* Lifecycle transitions, dual-auth wipe gate & crash-safe zeroization */
 int nu54_hw_v2_boot_check(nu54_hw_v2_mode_state *state, const nu54_hw_v2_wipe_ops *ops);
 int nu54_hw_v2_enter_personal(nu54_hw_v2_mode_state *state, bool sw1_approved,
 			      int (*save_mode)(void *, const nu54_hw_v2_mode_state *), void *ctx);
 int nu54_hw_v2_enter_rental(nu54_hw_v2_mode_state *state, uint64_t rental_gen, const uint8_t operator_sig[64],
 			    nu54_hw_v2_verify_fn verify_operator, void *verify_ctx,
 			    int (*save_mode)(void *, const nu54_hw_v2_mode_state *), void *save_ctx);
+int nu54_hw_v2_authorize_wipe(const nu54_hw_v2_mode_state *state, const nu54_hw_v2_mode_req *req,
+			      bool sw1_approved, bool pin_verified,
+			      int (*sha256_fn)(const uint8_t *, size_t, uint8_t [32]),
+			      nu54_hw_v2_verify_fn verify_operator, void *verify_ctx);
 int nu54_hw_v2_zeroize(nu54_hw_v2_mode_state *state, const uint8_t prev_seed_hash[32], const uint8_t wipe_nonce[32],
 		       const nu54_hw_v2_wipe_ops *ops);
 

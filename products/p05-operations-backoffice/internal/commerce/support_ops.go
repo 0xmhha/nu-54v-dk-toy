@@ -5,37 +5,79 @@ import (
 	"crypto/hmac"
 	"crypto/rand"
 	"crypto/sha256"
+	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"net/http"
+	"regexp"
 	"slices"
 	"sort"
 	"strconv"
 	"strings"
 	"sync"
 	"time"
+	"unicode/utf8"
 
 	"github.com/0xmhha/nu-54v-dk-toy/packages/protocol/go/service"
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 )
 
 const (
 	supportBodyLimit       = 32 << 10
 	supportReplayWindowSec = 300
+	supportMaxMessageRunes = 2000
+	supportMaxSummaryRunes = 500
 )
 
 var (
-	validSupportSources    = []string{"p09", "p02", "p04"}
-	validSupportCategories = []string{"order_delay", "pickup_missed", "escrow_dispute", "tax_refund", "board_pin_lock", "swap_stuck", "general"}
-	validSupportSeverities = []string{"low", "medium", "high", "critical"}
-	validSupportStatuses   = []string{"open", "triaging", "in_progress", "resolved", "closed"}
-	validSupportActions    = []string{"assign", "triage", "reply", "resolve", "close"}
+	validSupportSources     = []string{"p09", "p02", "p04"}
+	validSupportCategories  = []string{"order_delay", "pickup_missed", "escrow_dispute", "tax_refund", "board_pin_lock", "swap_stuck", "general"}
+	validSupportSeverities  = []string{"low", "medium", "high", "critical"}
+	validSupportStatuses    = []string{"open", "triaging", "in_progress", "resolved", "closed"}
+	validSupportActions     = []string{"assign", "triage", "reply", "resolve", "close"}
+	validSupportSenderRoles = []string{"tourist_ai", "operator", "system"}
+
+	// Strict RFC-4122 UUID format (version 1-8, variant 8/9/a/b, case-insensitive; normalized to lowercase).
+	supportUUIDPattern = regexp.MustCompile(`^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}$`)
 
 	ErrSupportNotFound = errors.New("support ticket not found")
 )
+
+// ParseHMACSecret parses a configured HMAC secret string consistently across P05 and P09.
+// If the value is prefixed with "base64:", the remainder is decoded as standard (or unpadded) base64.
+// Otherwise the trimmed UTF-8 bytes are returned directly. Empty input returns nil, nil.
+func ParseHMACSecret(raw string) ([]byte, error) {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return nil, nil
+	}
+	if strings.HasPrefix(trimmed, "base64:") {
+		encoded := strings.TrimSpace(strings.TrimPrefix(trimmed, "base64:"))
+		if encoded == "" {
+			return nil, errors.New("empty base64 HMAC secret")
+		}
+		decoded, err := base64.StdEncoding.DecodeString(encoded)
+		if err != nil {
+			decoded, err = base64.RawStdEncoding.DecodeString(encoded)
+			if err != nil {
+				return nil, fmt.Errorf("invalid base64 HMAC secret: %w", err)
+			}
+		}
+		if len(decoded) == 0 {
+			return nil, errors.New("empty decoded HMAC secret")
+		}
+		return decoded, nil
+	}
+	return []byte(trimmed), nil
+}
+
+func isValidSupportUUID(s string) bool {
+	return supportUUIDPattern.MatchString(s)
+}
 
 // SupportMessage represents one message in an escalated support ticket thread.
 type SupportMessage struct {
@@ -66,7 +108,7 @@ type SupportTicket struct {
 	Messages           []SupportMessage `json:"messages"`
 }
 
-// EscalateSupportRequest is the HMAC-authenticated payload from P09 Travel AI.
+// EscalateSupportRequest is the canonical HMAC-authenticated payload from P09 Travel AI (Design v3.1 §4.2).
 type EscalateSupportRequest struct {
 	EscalationRef   string          `json:"escalationRef,omitempty"`
 	SourceProduct   string          `json:"sourceProduct,omitempty"`
@@ -98,7 +140,7 @@ type SupportStore interface {
 	Act(ctx context.Context, id, actor string, req SupportTicketActionRequest) (SupportTicket, error)
 }
 
-// PostgresSupportStore persists tickets through migration 131 SECURITY DEFINER functions.
+// PostgresSupportStore persists tickets through migration 131/132 SECURITY DEFINER functions.
 type PostgresSupportStore struct {
 	DB *pgxpool.Pool
 }
@@ -108,20 +150,22 @@ func (p *PostgresSupportStore) Escalate(ctx context.Context, req EscalateSupport
 		return SupportTicket{}, false, service.Unknown
 	}
 	var raw []byte
-	var existingID *string
+	var existingID, branchArg, saleArg, bookingArg, boardArg *string
 	if req.EscalationRef != "" {
-		// Detect whether escalationRef already exists after insert/upsert by checking CreatedAt == UpdatedAt.
-		existingID = &req.EscalationRef
+		ref := strings.ToLower(req.EscalationRef)
+		existingID = &ref
 	}
-	var branchArg, saleArg, bookingArg, boardArg *string
 	if req.BranchID != "" {
-		branchArg = &req.BranchID
+		b := strings.ToLower(req.BranchID)
+		branchArg = &b
 	}
 	if req.SaleID != "" {
-		saleArg = &req.SaleID
+		s := strings.ToLower(req.SaleID)
+		saleArg = &s
 	}
 	if req.BookingRef != "" {
-		bookingArg = &req.BookingRef
+		bk := strings.ToLower(req.BookingRef)
+		bookingArg = &bk
 	}
 	if req.BoardAddr != "" {
 		lower := strings.ToLower(req.BoardAddr)
@@ -143,11 +187,18 @@ func (p *PostgresSupportStore) Escalate(ctx context.Context, req EscalateSupport
 	if err != nil {
 		return SupportTicket{}, false, domainError(err)
 	}
-	var ticket SupportTicket
-	if err := json.Unmarshal(raw, &ticket); err != nil {
+	var row struct {
+		SupportTicket
+		Created *bool `json:"created"`
+	}
+	if err := json.Unmarshal(raw, &row); err != nil {
 		return SupportTicket{}, false, err
 	}
-	return ticket, true, nil
+	created := true
+	if row.Created != nil {
+		created = *row.Created
+	}
+	return row.SupportTicket, created, nil
 }
 
 func (p *PostgresSupportStore) List(ctx context.Context, status, branchID string, limit int) ([]SupportTicket, error) {
@@ -156,7 +207,8 @@ func (p *PostgresSupportStore) List(ctx context.Context, status, branchID string
 		statusArg = &status
 	}
 	if branchID != "" {
-		branchArg = &branchID
+		b := strings.ToLower(branchID)
+		branchArg = &b
 	}
 	var raw []byte
 	if err := p.DB.QueryRow(ctx, `SELECT ledger.list_support_tickets($1,$2,$3)`, statusArg, branchArg, limit).Scan(&raw); err != nil {
@@ -171,7 +223,7 @@ func (p *PostgresSupportStore) List(ctx context.Context, status, branchID string
 
 func (p *PostgresSupportStore) Get(ctx context.Context, id string) (SupportTicket, error) {
 	var raw []byte
-	if err := p.DB.QueryRow(ctx, `SELECT ledger.get_support_ticket($1)`, id).Scan(&raw); err != nil {
+	if err := p.DB.QueryRow(ctx, `SELECT ledger.get_support_ticket($1)`, strings.ToLower(id)).Scan(&raw); err != nil {
 		return SupportTicket{}, domainError(err)
 	}
 	if len(raw) == 0 || string(raw) == "null" {
@@ -195,16 +247,22 @@ func (p *PostgresSupportStore) Act(ctx context.Context, id, actor string, req Su
 		playbookArg = &pb
 	}
 	if req.AssignedOperator != "" {
-		assignedArg = &req.AssignedOperator
+		a := strings.ToLower(req.AssignedOperator)
+		assignedArg = &a
 	}
 	var actorArg *string
-	if operatorRef.MatchString(actor) {
-		actorArg = &actor
+	if isValidSupportUUID(actor) {
+		a := strings.ToLower(actor)
+		actorArg = &a
 	}
 	var raw []byte
 	err := p.DB.QueryRow(ctx, `SELECT ledger.act_support_ticket($1,$2,$3,$4,$5,$6)`,
-		id, actorArg, req.Action, bodyArg, playbookArg, assignedArg).Scan(&raw)
+		strings.ToLower(id), actorArg, req.Action, bodyArg, playbookArg, assignedArg).Scan(&raw)
 	if err != nil {
+		var pg *pgconn.PgError
+		if errors.As(err, &pg) && pg.Code == "P0002" {
+			return SupportTicket{}, ErrSupportNotFound
+		}
 		return SupportTicket{}, domainError(err)
 	}
 	var ticket SupportTicket
@@ -246,8 +304,9 @@ func randomUUIDv4() string {
 func (m *MemorySupportStore) Escalate(_ context.Context, req EscalateSupportRequest) (SupportTicket, bool, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	if req.EscalationRef != "" {
-		if id, ok := m.byRef[req.EscalationRef]; ok {
+	escRef := strings.ToLower(req.EscalationRef)
+	if escRef != "" {
+		if id, ok := m.byRef[escRef]; ok {
 			return cloneSupportTicket(m.tickets[id]), false, nil
 		}
 	}
@@ -260,10 +319,10 @@ func (m *MemorySupportStore) Escalate(_ context.Context, req EscalateSupportRequ
 	ticket := SupportTicket{
 		ID:              id,
 		SourceProduct:   req.SourceProduct,
-		EscalationRef:   req.EscalationRef,
-		BranchID:        req.BranchID,
-		SaleID:          req.SaleID,
-		BookingRef:      req.BookingRef,
+		EscalationRef:   escRef,
+		BranchID:        strings.ToLower(req.BranchID),
+		SaleID:          strings.ToLower(req.SaleID),
+		BookingRef:      strings.ToLower(req.BookingRef),
 		BoardAddr:       strings.ToLower(req.BoardAddr),
 		SubjectAlias:    req.SubjectAlias,
 		Category:        req.Category,
@@ -287,8 +346,8 @@ func (m *MemorySupportStore) Escalate(_ context.Context, req EscalateSupportRequ
 		})
 	}
 	m.tickets[id] = ticket
-	if req.EscalationRef != "" {
-		m.byRef[req.EscalationRef] = id
+	if escRef != "" {
+		m.byRef[escRef] = id
 	}
 	return cloneSupportTicket(ticket), true, nil
 }
@@ -299,12 +358,13 @@ func (m *MemorySupportStore) List(_ context.Context, status, branchID string, li
 	if limit <= 0 || limit > 200 {
 		limit = 100
 	}
+	branchFilter := strings.ToLower(branchID)
 	out := make([]SupportTicket, 0, len(m.tickets))
 	for _, t := range m.tickets {
 		if status != "" && t.Status != status {
 			continue
 		}
-		if branchID != "" && t.BranchID != branchID {
+		if branchFilter != "" && strings.ToLower(t.BranchID) != branchFilter {
 			continue
 		}
 		out = append(out, cloneSupportTicket(t))
@@ -324,7 +384,7 @@ func (m *MemorySupportStore) List(_ context.Context, status, branchID string, li
 func (m *MemorySupportStore) Get(_ context.Context, id string) (SupportTicket, error) {
 	m.mu.RLock()
 	defer m.mu.RUnlock()
-	t, ok := m.tickets[id]
+	t, ok := m.tickets[strings.ToLower(id)]
 	if !ok {
 		return SupportTicket{}, ErrSupportNotFound
 	}
@@ -334,7 +394,8 @@ func (m *MemorySupportStore) Get(_ context.Context, id string) (SupportTicket, e
 func (m *MemorySupportStore) Act(_ context.Context, id, actor string, req SupportTicketActionRequest) (SupportTicket, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	t, ok := m.tickets[id]
+	key := strings.ToLower(id)
+	t, ok := m.tickets[key]
 	if !ok {
 		return SupportTicket{}, ErrSupportNotFound
 	}
@@ -397,7 +458,7 @@ func (m *MemorySupportStore) Act(_ context.Context, id, actor string, req Suppor
 		})
 	}
 	t.UpdatedAt = now
-	m.tickets[id] = t
+	m.tickets[key] = t
 	return cloneSupportTicket(t), nil
 }
 
@@ -410,12 +471,13 @@ func cloneSupportTicket(t SupportTicket) SupportTicket {
 	return out
 }
 
-// SupportOps serves HMAC-authenticated escalation intake and operator ticket queue endpoints.
+// SupportOps serves HMAC-authenticated escalation intake / reply sync and operator ticket queue endpoints.
 type SupportOps struct {
 	Store      SupportStore
 	HMACSecret []byte
 	Now        func() time.Time
-	// DevMode relaxes mTLS/Origin checks for local Chrome CDP demos ONLY when explicitly enabled.
+	// DevMode relaxes mTLS/Origin checks on operator routes ONLY when explicitly enabled.
+	// Internal HMAC endpoints ALWAYS enforce X-NU54-Timestamp and X-NU54-Signature even in DevMode.
 	DevMode bool
 }
 
@@ -426,14 +488,12 @@ func (s *SupportOps) now() time.Time {
 	return time.Now()
 }
 
-// SignSupportRequest computes the hex HMAC-SHA256 signature for POST /v2/internal/support/escalate.
-// When timestamp > 0, signs "<timestamp>.<body>"; otherwise signs raw body.
+// SignSupportRequest computes the lowercase hex HMAC-SHA256 signature over "<timestamp>.<body>"
+// (or "<timestamp>." for GET requests with empty body) matching Design v3.1 Section 4.1.
 func SignSupportRequest(secret []byte, timestamp int64, body []byte) string {
 	mac := hmac.New(sha256.New, secret)
-	if timestamp > 0 {
-		mac.Write([]byte(strconv.FormatInt(timestamp, 10)))
-		mac.Write([]byte("."))
-	}
+	mac.Write([]byte(strconv.FormatInt(timestamp, 10)))
+	mac.Write([]byte("."))
 	mac.Write(body)
 	return hex.EncodeToString(mac.Sum(nil))
 }
@@ -442,39 +502,45 @@ func (s *SupportOps) verifyHMAC(r *http.Request, body []byte) bool {
 	if len(s.HMACSecret) == 0 {
 		return false // fail closed when secret is unset
 	}
+	// X-NU54-Timestamp is strictly mandatory to prevent replay attacks (Design v3.1 §4.1).
+	tsHeader := strings.TrimSpace(r.Header.Get("X-NU54-Timestamp"))
+	if tsHeader == "" {
+		return false
+	}
+	ts, err := strconv.ParseInt(tsHeader, 10, 64)
+	if err != nil || ts <= 0 {
+		return false
+	}
+	diff := s.now().Unix() - ts
+	if diff < -supportReplayWindowSec || diff > supportReplayWindowSec {
+		return false
+	}
+
 	sigHeader := strings.TrimSpace(r.Header.Get("X-NU54-Signature"))
 	sigHeader = strings.TrimPrefix(sigHeader, "sha256=")
 	provided, err := hex.DecodeString(strings.ToLower(sigHeader))
 	if err != nil || len(provided) != sha256.Size {
 		return false
 	}
-	tsHeader := strings.TrimSpace(r.Header.Get("X-NU54-Timestamp"))
-	var ts int64
-	if tsHeader != "" {
-		parsed, err := strconv.ParseInt(tsHeader, 10, 64)
-		if err != nil || parsed <= 0 {
-			return false
-		}
-		diff := s.now().Unix() - parsed
-		if diff < -supportReplayWindowSec || diff > supportReplayWindowSec {
-			return false
-		}
-		ts = parsed
-	}
 	expectedHex := SignSupportRequest(s.HMACSecret, ts, body)
 	expected, _ := hex.DecodeString(expectedHex)
 	return hmac.Equal(provided, expected)
 }
 
-// RegisterInternal wires the P09 -> P05 HMAC-authenticated escalation intake route.
+// RegisterInternal wires P09 <-> P05 HMAC-authenticated escalation intake & operator reply pull routes.
 func (s *SupportOps) RegisterInternal(mux *http.ServeMux) {
 	mux.HandleFunc("POST /v2/internal/support/escalate", s.HandleEscalate)
+	mux.HandleFunc("GET /v2/internal/support/tickets/{id}/messages", s.HandleGetTicketMessages)
 }
 
 // RegisterOperator wires operator-authenticated support queue endpoints.
 func (s *SupportOps) RegisterOperator(mux *http.ServeMux, auth func(*http.Request) (service.Principal, bool), origin string) {
 	mux.HandleFunc("GET /v2/operations/support/tickets", func(w http.ResponseWriter, r *http.Request) {
 		if !s.DevMode {
+			if auth == nil {
+				http.NotFound(w, r)
+				return
+			}
 			if _, ok := auth(r); !ok {
 				http.NotFound(w, r)
 				return
@@ -485,6 +551,10 @@ func (s *SupportOps) RegisterOperator(mux *http.ServeMux, auth func(*http.Reques
 	mux.HandleFunc("POST /v2/operations/support/tickets/{id}/action", func(w http.ResponseWriter, r *http.Request) {
 		actor := "00000000-0000-4000-8000-000000000001"
 		if !s.DevMode {
+			if auth == nil {
+				http.NotFound(w, r)
+				return
+			}
 			principal, ok := auth(r)
 			if !ok || origin == "" || r.Header.Get("Origin") != origin || !strings.HasPrefix(strings.TrimSpace(r.Header.Get("Content-Type")), "application/json") {
 				http.NotFound(w, r)
@@ -518,6 +588,10 @@ func (s *SupportOps) HandleEscalate(w http.ResponseWriter, r *http.Request) {
 		errorResponse(w, service.BadRequest, nil)
 		return
 	}
+	if _, err := dec.Token(); err != io.EOF {
+		errorResponse(w, service.BadRequest, nil)
+		return
+	}
 	if req.SourceProduct == "" {
 		req.SourceProduct = "p09"
 	}
@@ -528,23 +602,23 @@ func (s *SupportOps) HandleEscalate(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	req.SubjectAlias = strings.TrimSpace(req.SubjectAlias)
-	if len(req.SubjectAlias) == 0 || len(req.SubjectAlias) > 120 {
+	if len(req.SubjectAlias) == 0 || utf8.RuneCountInString(req.SubjectAlias) > 120 {
 		errorResponse(w, service.BadRequest, nil)
 		return
 	}
-	if req.EscalationRef != "" && !operatorRef.MatchString(req.EscalationRef) {
+	if req.EscalationRef != "" && !isValidSupportUUID(req.EscalationRef) {
 		errorResponse(w, service.BadRequest, nil)
 		return
 	}
-	if req.BranchID != "" && !operatorRef.MatchString(req.BranchID) {
+	if req.BranchID != "" && !isValidSupportUUID(req.BranchID) {
 		errorResponse(w, service.BadRequest, nil)
 		return
 	}
-	if req.SaleID != "" && !operatorRef.MatchString(req.SaleID) {
+	if req.SaleID != "" && !isValidSupportUUID(req.SaleID) {
 		errorResponse(w, service.BadRequest, nil)
 		return
 	}
-	if req.BookingRef != "" && !operatorRef.MatchString(req.BookingRef) {
+	if req.BookingRef != "" && !isValidSupportUUID(req.BookingRef) {
 		errorResponse(w, service.BadRequest, nil)
 		return
 	}
@@ -552,10 +626,18 @@ func (s *SupportOps) HandleEscalate(w http.ResponseWriter, r *http.Request) {
 		errorResponse(w, service.BadRequest, nil)
 		return
 	}
-	if len(req.Message) > 2000 || len(req.Summary) > 2000 {
+	if utf8.RuneCountInString(req.Message) > supportMaxMessageRunes || utf8.RuneCountInString(req.Summary) > supportMaxSummaryRunes {
 		errorResponse(w, service.BadRequest, nil)
 		return
 	}
+	if len(req.ContextSnapshot) > 0 {
+		var obj map[string]any
+		if err := json.Unmarshal(req.ContextSnapshot, &obj); err != nil {
+			errorResponse(w, service.BadRequest, nil)
+			return
+		}
+	}
+
 	ticket, created, err := s.Store.Escalate(r.Context(), req)
 	if err != nil {
 		errorResponse(w, err, nil)
@@ -573,6 +655,50 @@ func (s *SupportOps) HandleEscalate(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
+// HandleGetTicketMessages handles GET /v2/internal/support/tickets/{id}/messages (HMAC-authenticated)
+// so P09 recordsd can pull operator & system replies for escalated traveler concierge threads.
+func (s *SupportOps) HandleGetTicketMessages(w http.ResponseWriter, r *http.Request) {
+	if s.Store == nil {
+		errorResponse(w, service.Capability, nil)
+		return
+	}
+	if !s.verifyHMAC(r, nil) {
+		writeJSON(w, http.StatusUnauthorized, map[string]string{"status": "error", "error": string(service.Forbidden)})
+		return
+	}
+	id := strings.TrimSpace(r.PathValue("id"))
+	if !isValidSupportUUID(id) {
+		errorResponse(w, service.BadRequest, nil)
+		return
+	}
+	roleFilter := strings.TrimSpace(r.URL.Query().Get("senderRole"))
+	if roleFilter != "" && !slices.Contains(validSupportSenderRoles, roleFilter) {
+		errorResponse(w, service.BadRequest, nil)
+		return
+	}
+	ticket, err := s.Store.Get(r.Context(), id)
+	if errors.Is(err, ErrSupportNotFound) {
+		http.NotFound(w, r)
+		return
+	}
+	if err != nil {
+		errorResponse(w, err, nil)
+		return
+	}
+	msgs := make([]SupportMessage, 0, len(ticket.Messages))
+	for _, m := range ticket.Messages {
+		if roleFilter != "" && m.SenderRole != roleFilter {
+			continue
+		}
+		msgs = append(msgs, m)
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"ticketId": ticket.ID,
+		"status":   ticket.Status,
+		"messages": msgs,
+	})
+}
+
 // HandleListTickets handles GET /v2/operations/support/tickets.
 func (s *SupportOps) HandleListTickets(w http.ResponseWriter, r *http.Request) {
 	if s.Store == nil {
@@ -585,7 +711,7 @@ func (s *SupportOps) HandleListTickets(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	branchFilter := strings.TrimSpace(r.URL.Query().Get("branchId"))
-	if branchFilter != "" && !operatorRef.MatchString(branchFilter) {
+	if branchFilter != "" && !isValidSupportUUID(branchFilter) {
 		errorResponse(w, service.BadRequest, nil)
 		return
 	}
@@ -610,7 +736,7 @@ func (s *SupportOps) HandleTicketAction(w http.ResponseWriter, r *http.Request, 
 		return
 	}
 	id := r.PathValue("id")
-	if !operatorRef.MatchString(id) {
+	if !isValidSupportUUID(id) {
 		http.NotFound(w, r)
 		return
 	}
@@ -619,11 +745,11 @@ func (s *SupportOps) HandleTicketAction(w http.ResponseWriter, r *http.Request, 
 		errorResponse(w, service.BadRequest, nil)
 		return
 	}
-	if len(req.Body) > 2000 || len(req.Playbook) > 120 {
+	if utf8.RuneCountInString(req.Body) > supportMaxMessageRunes || utf8.RuneCountInString(req.Playbook) > 120 {
 		errorResponse(w, service.BadRequest, nil)
 		return
 	}
-	if req.AssignedOperator != "" && !operatorRef.MatchString(req.AssignedOperator) {
+	if req.AssignedOperator != "" && !isValidSupportUUID(req.AssignedOperator) {
 		errorResponse(w, service.BadRequest, nil)
 		return
 	}

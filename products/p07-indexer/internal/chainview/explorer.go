@@ -7,7 +7,9 @@ import (
 	"errors"
 	"io"
 	"net/http"
+	"os"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -116,6 +118,7 @@ type OperatorStore struct {
 	db          *pgxpool.Pool
 	requests    *pgxpool.Pool
 	QuoteOrigin *QuoteOriginReader
+	CORSOrigin  string
 }
 
 func OpenOperator(ctx context.Context, url string) (*OperatorStore, error) {
@@ -136,7 +139,7 @@ func OpenOperator(ctx context.Context, url string) (*OperatorStore, error) {
 		db.Close()
 		return nil, errors.New("operations explorer requires its read-only database capability")
 	}
-	return &OperatorStore{db: db}, nil
+	return &OperatorStore{db: db, CORSOrigin: strings.TrimSpace(os.Getenv("P07_CORS_ORIGIN"))}, nil
 }
 
 func (s *OperatorStore) Close() {
@@ -162,6 +165,9 @@ func (s *OperatorStore) HandlerWithLookup(lookup func(string) (OperatorGrant, bo
 		s.monitor(w, r, lookup)
 	})
 	mux.HandleFunc("GET /v2/explorer/exchange", func(w http.ResponseWriter, r *http.Request) {
+		s.exchange(w, r, lookup)
+	})
+	mux.HandleFunc("OPTIONS /v2/explorer/exchange", func(w http.ResponseWriter, r *http.Request) {
 		s.exchange(w, r, lookup)
 	})
 	boundary := func(w http.ResponseWriter, r *http.Request) { s.boundary(w, r, lookup) }

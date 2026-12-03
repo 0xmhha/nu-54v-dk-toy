@@ -1,10 +1,17 @@
 package records
 
 import (
+	"bytes"
 	"context"
+	"crypto/hmac"
+	"crypto/sha256"
+	"encoding/base64"
+	"encoding/hex"
 	"encoding/json"
 	"io"
 	"net/http"
+	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
@@ -14,21 +21,23 @@ import (
 )
 
 type memConciergeStore struct {
-	mu       sync.Mutex
-	consents map[string]int64
-	sessions map[string]map[string]ConciergeSession
-	messages map[string][]ConciergeMessage
-	outbox   map[string]EscalationOutboxItem
-	now      func() time.Time
+	mu         sync.Mutex
+	consents   map[string]int64
+	sessions   map[string]map[string]ConciergeSession
+	messages   map[string][]ConciergeMessage
+	seenExtIDs map[string]bool
+	outbox     map[string]EscalationOutboxItem
+	now        func() time.Time
 }
 
 func newMemConciergeStore(now func() time.Time) *memConciergeStore {
 	return &memConciergeStore{
-		consents: make(map[string]int64),
-		sessions: make(map[string]map[string]ConciergeSession),
-		messages: make(map[string][]ConciergeMessage),
-		outbox:   make(map[string]EscalationOutboxItem),
-		now:      now,
+		consents:   make(map[string]int64),
+		sessions:   make(map[string]map[string]ConciergeSession),
+		messages:   make(map[string][]ConciergeMessage),
+		seenExtIDs: make(map[string]bool),
+		outbox:     make(map[string]EscalationOutboxItem),
+		now:        now,
 	}
 }
 
@@ -148,6 +157,57 @@ func (m *memConciergeStore) MarkEscalationWorker(_ context.Context, outboxID, ti
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	return m.markLocked(outboxID, ticketID, state, nextRetry, errText)
+}
+
+func (m *memConciergeStore) OpenEscalatedSessions(_ context.Context, limit int) ([]EscalatedSessionRef, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	out := make([]EscalatedSessionRef, 0)
+	for subject, byID := range m.sessions {
+		active := m.consents[subject]
+		if active == 0 {
+			continue
+		}
+		for _, sess := range byID {
+			if sess.State == "escalated" && sess.EscalationTicketID != "" && sess.ConsentRevision == active {
+				out = append(out, EscalatedSessionRef{
+					Subject:     subject,
+					SessionID:   sess.ID,
+					P05TicketID: sess.EscalationTicketID,
+				})
+				if len(out) >= limit {
+					return out, nil
+				}
+			}
+		}
+	}
+	return out, nil
+}
+
+func (m *memConciergeStore) AppendOperatorMessage(_ context.Context, subject, sessionID, externalMessageID, body string, createdAt time.Time) (bool, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	active := m.consents[subject]
+	sess, ok := m.sessions[subject][sessionID]
+	if !ok || active == 0 || sess.ConsentRevision != active {
+		return false, nil
+	}
+	dedupKey := subject + ":" + sessionID + ":" + externalMessageID
+	if m.seenExtIDs[dedupKey] {
+		return false, nil
+	}
+	m.seenExtIDs[dedupKey] = true
+	msgKey := subject + ":" + sessionID
+	msg := ConciergeMessage{
+		Seq:       len(m.messages[msgKey]) + 1,
+		Role:      "operator",
+		Body:      body,
+		CreatedAt: createdAt.UTC(),
+	}
+	m.messages[msgKey] = append(m.messages[msgKey], msg)
+	sess.LastMessageAt = msg.CreatedAt
+	m.sessions[subject][sessionID] = sess
+	return true, nil
 }
 
 func (m *memConciergeStore) markLocked(outboxID, ticketID, state string, nextRetry *time.Time, errText string) error {
@@ -378,7 +438,9 @@ func TestConciergeSessionMessagesOllamaFallbackAndHMACEscalation(t *testing.T) {
 			t.Error("tampered escalation body verified")
 		}
 		receivedSigOK = true
-		if err := json.Unmarshal(body, &receivedPayload); err != nil {
+		dec := json.NewDecoder(bytes.NewReader(body))
+		dec.DisallowUnknownFields()
+		if err := dec.Decode(&receivedPayload); err != nil {
 			w.WriteHeader(http.StatusBadRequest)
 			return
 		}
@@ -492,15 +554,16 @@ func TestConciergeSessionMessagesOllamaFallbackAndHMACEscalation(t *testing.T) {
 	if !receivedSigOK || receivedPath != "/v2/internal/support/escalate" {
 		t.Fatalf("P05 HMAC escalation verification failed: sigOK=%v path=%s", receivedSigOK, receivedPath)
 	}
-	if receivedPayload.SourceProduct != "p09" || receivedPayload.P09EscalationRef != outboxID ||
-		receivedPayload.Category != "escrow_dispute" || receivedPayload.SaleID != saleID {
+	if receivedPayload.SourceProduct != "p09" || receivedPayload.EscalationRef != outboxID ||
+		receivedPayload.Category != "escrow_dispute" || receivedPayload.SaleID != saleID ||
+		receivedPayload.ContextSnapshot.SessionID != sessionID || receivedPayload.ContextSnapshot.OrderRef != "ORD-2026-001" {
 		t.Fatalf("unexpected P05 payload: %+v", receivedPayload)
 	}
 	if receivedPayload.SubjectAlias == ids[0].subject || !strings.HasPrefix(receivedPayload.SubjectAlias, "trv_") {
 		t.Fatalf("raw subject leaked or alias invalid: %s", receivedPayload.SubjectAlias)
 	}
-	if strings.Contains(receivedPayload.Summary, "bob@example.com") {
-		t.Fatalf("email PII leaked into P05 escalation summary: %s", receivedPayload.Summary)
+	if strings.Contains(receivedPayload.Summary, "bob@example.com") || strings.Contains(receivedPayload.Message, "bob@example.com") {
+		t.Fatalf("email PII leaked into P05 escalation summary/message: %s / %s", receivedPayload.Summary, receivedPayload.Message)
 	}
 
 	// Session now reflects persisted P05 ticketId!
@@ -513,5 +576,366 @@ func TestConciergeSessionMessagesOllamaFallbackAndHMACEscalation(t *testing.T) {
 	store.SetConsent(ids[0].subject, 0)
 	if gone := doAuthRequest(t, mux, &ids[0], http.MethodGet, "/v1/private/concierge/sessions/"+sessionID, nil); gone.Code != 404 {
 		t.Fatalf("withdrawn concierge session remained accessible: %d", gone.Code)
+	}
+}
+
+func TestScrubPIIThreeDecimalCoordsAndTitleScrubbing(t *testing.T) {
+	// 3+ decimal GPS coordinates must be redacted while normal decimal figures remain intact.
+	raw := "Meet near 37.579, 126.977 or -33.868,151.209; fare is 3.50 USD and 15,000 KRW; call 112."
+	scrubbed := ScrubPII(raw)
+	if strings.Contains(scrubbed, "37.579") || strings.Contains(scrubbed, "126.977") ||
+		strings.Contains(scrubbed, "-33.868") || strings.Contains(scrubbed, "151.209") {
+		t.Fatalf("3-decimal GPS coordinates leaked: %s", scrubbed)
+	}
+	for _, keep := range []string{"3.50 USD", "15,000 KRW", "112"} {
+		if !strings.Contains(scrubbed, keep) {
+			t.Fatalf("expected %q preserved, got: %s", keep, scrubbed)
+		}
+	}
+
+	// Session creation must scrub req.Title before persistence!
+	now := time.Now().UTC().Truncate(time.Second)
+	svc, mux, ids := newTestServiceHarness(t, now)
+	store := newMemConciergeStore(func() time.Time { return now })
+	store.SetConsent(ids[0].subject, 1)
+	svc.SetConciergeStore(store)
+
+	sessionID := "eeeeeeee-1111-4111-8111-eeeeeeeeeeee"
+	rec := doAuthRequest(t, mux, &ids[0], http.MethodPost, "/v1/private/concierge/sessions", map[string]any{
+		"id":              sessionID,
+		"consentRevision": 1,
+		"title":           "Lost M12345678 near 37.579, 126.977 email alice@example.com",
+		"category":        "emergency",
+		"preferredLang":   "en",
+	})
+	if rec.Code != 200 {
+		t.Fatalf("create session failed: %d %s", rec.Code, rec.Body.String())
+	}
+	sess, _, found, err := store.GetSession(context.Background(), ids[0].subject, sessionID)
+	if err != nil || !found {
+		t.Fatalf("expected persisted session, found=%v err=%v", found, err)
+	}
+	for _, secret := range []string{"M12345678", "37.579", "126.977", "alice@example.com"} {
+		if strings.Contains(sess.Title, secret) {
+			t.Fatalf("PII token %q persisted in concierge session title: %s", secret, sess.Title)
+		}
+	}
+	if !strings.Contains(sess.Title, "[REDACTED_PASSPORT]") || !strings.Contains(sess.Title, "[REDACTED_COORDS]") || !strings.Contains(sess.Title, "[REDACTED_EMAIL]") {
+		t.Fatalf("expected redaction markers in scrubbed title, got: %s", sess.Title)
+	}
+}
+
+func TestConciergeHMACCanonicalizationAndSecretLoader(t *testing.T) {
+	secret := []byte("dev-nu54-support-hmac-secret")
+	ts := "1733200000"
+	body := []byte(`{"escalationRef":"11111111-1111-4111-8111-111111111111"}`)
+
+	// Canonical signing MUST match P05 "<ts>.<body>" and MUST NOT match legacy "<ts>\n<body>".
+	mac := hmac.New(sha256.New, secret)
+	mac.Write([]byte(ts + "."))
+	mac.Write(body)
+	wantDot := "sha256=" + hex.EncodeToString(mac.Sum(nil))
+
+	got := SignEscalationPayload(secret, ts, body)
+	if got != wantDot {
+		t.Fatalf("SignEscalationPayload = %s, want %s (<ts>.<body>)", got, wantDot)
+	}
+	if !VerifyEscalationSignature(secret, ts, body, got) {
+		t.Fatal("valid signature rejected")
+	}
+
+	legacyMac := hmac.New(sha256.New, secret)
+	legacyMac.Write([]byte(ts + "\n"))
+	legacyMac.Write(body)
+	legacySig := "sha256=" + hex.EncodeToString(legacyMac.Sum(nil))
+	if VerifyEscalationSignature(secret, ts, body, legacySig) {
+		t.Fatal("legacy newline-delimited signature must be rejected")
+	}
+	if VerifyEscalationSignature(secret, "", body, got) || VerifyEscalationSignature(secret, "0", body, got) || VerifyEscalationSignature(secret, "not-a-ts", body, got) {
+		t.Fatal("empty/invalid timestamp must be rejected")
+	}
+
+	// Empty body (GET reply poller) signs "<ts>.".
+	getMac := hmac.New(sha256.New, secret)
+	getMac.Write([]byte(ts + "."))
+	wantGet := "sha256=" + hex.EncodeToString(getMac.Sum(nil))
+	if gotGet := SignEscalationPayload(secret, ts, nil); gotGet != wantGet {
+		t.Fatalf("GET signature = %s, want %s", gotGet, wantGet)
+	}
+
+	// ParseHMACSecret supports raw UTF-8 and base64: prefix.
+	rawKey, err := ParseHMACSecret("  dev-nu54-support-hmac-secret\n")
+	if err != nil || string(rawKey) != "dev-nu54-support-hmac-secret" {
+		t.Fatalf("ParseHMACSecret raw UTF-8 failed: %q err=%v", string(rawKey), err)
+	}
+	b32 := bytes.Repeat([]byte{0x42}, 32)
+	b64Spec := "base64:" + base64.StdEncoding.EncodeToString(b32)
+	decoded, err := ParseHMACSecret(b64Spec)
+	if err != nil || !bytes.Equal(decoded, b32) {
+		t.Fatalf("ParseHMACSecret base64 failed: len=%d err=%v", len(decoded), err)
+	}
+	if _, err := ParseHMACSecret("short"); err == nil {
+		t.Fatal("expected error for short secret")
+	}
+	if _, err := ParseHMACSecret("base64:%%%invalid%%%"); err == nil {
+		t.Fatal("expected error for invalid base64 secret")
+	}
+
+	// LoadHMACSecret supports 0600 files (compatible with LoadKey), rejects 0644 files, and enforces minBytes.
+	tmpDir := t.TempDir()
+	keyPath := filepath.Join(tmpDir, "hmac.key")
+	if err := os.WriteFile(keyPath, []byte(base64.StdEncoding.EncodeToString(b32)), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	loaded, err := LoadHMACSecret(keyPath, 32)
+	if err != nil || !bytes.Equal(loaded, b32) {
+		t.Fatalf("LoadHMACSecret 0600 file failed: err=%v", err)
+	}
+	insecurePath := filepath.Join(tmpDir, "world.key")
+	if err := os.WriteFile(insecurePath, []byte(base64.StdEncoding.EncodeToString(b32)), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := LoadHMACSecret(insecurePath, 32); err == nil {
+		t.Fatal("expected error for world-readable 0644 key file")
+	}
+	if _, err := LoadHMACSecret("dev-nu54-support-hmac-secret", 32); err == nil {
+		t.Fatal("expected error when 28-byte dev secret is loaded with 32-byte prod minimum")
+	}
+	if devLoaded, err := LoadHMACSecret("dev-nu54-support-hmac-secret", 16); err != nil || len(devLoaded) != 28 {
+		t.Fatalf("expected 28-byte dev secret allowed with minBytes=16, got len=%d err=%v", len(devLoaded), err)
+	}
+}
+
+func TestConciergeEscalationP05SchemaDisallowUnknownFieldsAndBookingRef(t *testing.T) {
+	// Exact mirror of P05 commerce.EscalateSupportRequest (strict DisallowUnknownFields).
+	type p05EscalateSupportRequest struct {
+		EscalationRef   string          `json:"escalationRef,omitempty"`
+		SourceProduct   string          `json:"sourceProduct,omitempty"`
+		BranchID        string          `json:"branchId,omitempty"`
+		SaleID          string          `json:"saleId,omitempty"`
+		BookingRef      string          `json:"bookingRef,omitempty"`
+		BoardAddr       string          `json:"boardAddr,omitempty"`
+		SubjectAlias    string          `json:"subjectAlias"`
+		Category        string          `json:"category"`
+		Severity        string          `json:"severity"`
+		Message         string          `json:"message,omitempty"`
+		Summary         string          `json:"summary,omitempty"`
+		ContextSnapshot json.RawMessage `json:"contextSnapshot,omitempty"`
+	}
+
+	now := time.Now().UTC().Truncate(time.Second)
+	svc, mux, ids := newTestServiceHarness(t, now)
+	store := newMemConciergeStore(func() time.Time { return now })
+	store.SetConsent(ids[0].subject, 1)
+	svc.SetConciergeStore(store)
+
+	hmacSecret := []byte("0123456789abcdef0123456789abcdef")
+	var captured []p05EscalateSupportRequest
+	mockP05 := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var body []byte
+		if r.Body != nil {
+			body, _ = io.ReadAll(r.Body)
+		}
+		if !VerifyEscalationSignature(hmacSecret, r.Header.Get("X-NU54-Timestamp"), body, r.Header.Get("X-NU54-Signature")) {
+			w.WriteHeader(http.StatusUnauthorized)
+			return
+		}
+		var req p05EscalateSupportRequest
+		dec := json.NewDecoder(bytes.NewReader(body))
+		dec.DisallowUnknownFields()
+		if err := dec.Decode(&req); err != nil {
+			t.Errorf("P05 DisallowUnknownFields rejected P09 payload: %v body=%s", err, string(body))
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		if len(req.Message) > 2000 || len(req.Summary) > 2000 {
+			t.Errorf("P05 text length exceeded 2000 bytes: msg=%d sum=%d", len(req.Message), len(req.Summary))
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		captured = append(captured, req)
+		reply(w, http.StatusCreated, map[string]string{"ticketId": "77777777-7777-4777-8777-777777777777"})
+	})
+	if err := svc.EnableSupportEscalation("http://127.0.0.1:8090/v2/internal/support/escalate", hmacSecret, &http.Client{
+		Transport: handlerRoundTripper{handler: mockP05},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	defer svc.Close()
+
+	// Case 1: Non-UUID linkedBookingRef must NOT be placed in top-level bookingRef; must move to contextSnapshot.orderRef.
+	sess1 := "11111111-aaaa-4aaa-8aaa-111111111111"
+	if rec := doAuthRequest(t, mux, &ids[0], http.MethodPost, "/v1/private/concierge/sessions", map[string]any{
+		"id":               sess1,
+		"consentRevision":  1,
+		"title":            "Late arrival",
+		"category":         "booking",
+		"linkedBookingRef": "BK-SEOUL-2026-09",
+	}); rec.Code != 200 {
+		t.Fatalf("create session 1 failed: %d %s", rec.Code, rec.Body.String())
+	}
+	longKorean := strings.Repeat("예약시간변경요청 ", 120) // > 2000 UTF-8 bytes, < 1000 runes? 9 runes * 100 = 900 runes = 2500+ bytes
+	longKorean = truncateRunes(longKorean, 950)
+	if rec := doAuthRequest(t, mux, &ids[0], http.MethodPost, "/v1/private/concierge/escalate", map[string]any{
+		"sessionId":       sess1,
+		"consentRevision": 1,
+		"category":        "booking",
+		"reason":          longKorean,
+	}); rec.Code != 200 {
+		t.Fatalf("escalate session 1 failed: %d %s", rec.Code, rec.Body.String())
+	}
+
+	// Case 2: Valid UUID linkedBookingRef stays in top-level bookingRef.
+	sess2 := "22222222-bbbb-4bbb-8bbb-222222222222"
+	bookingUUID := "33333333-cccc-4ccc-8ccc-333333333333"
+	if rec := doAuthRequest(t, mux, &ids[0], http.MethodPost, "/v1/private/concierge/sessions", map[string]any{
+		"id":               sess2,
+		"consentRevision":  1,
+		"title":            "UUID booking help",
+		"category":         "booking",
+		"linkedBookingRef": bookingUUID,
+	}); rec.Code != 200 {
+		t.Fatalf("create session 2 failed: %d %s", rec.Code, rec.Body.String())
+	}
+	if rec := doAuthRequest(t, mux, &ids[0], http.MethodPost, "/v1/private/concierge/escalate", map[string]any{
+		"sessionId":       sess2,
+		"consentRevision": 1,
+	}); rec.Code != 200 {
+		t.Fatalf("escalate session 2 failed: %d %s", rec.Code, rec.Body.String())
+	}
+
+	if len(captured) != 2 {
+		t.Fatalf("expected 2 escalations captured, got %d", len(captured))
+	}
+	if captured[0].BookingRef != "" {
+		t.Fatalf("non-UUID bookingRef must not be sent at top level: %q", captured[0].BookingRef)
+	}
+	var snap1 EscalationContextSnapshot
+	if err := json.Unmarshal(captured[0].ContextSnapshot, &snap1); err != nil || snap1.OrderRef != "BK-SEOUL-2026-09" {
+		t.Fatalf("expected non-UUID bookingRef in contextSnapshot.orderRef, got %+v err=%v", snap1, err)
+	}
+	if captured[1].BookingRef != bookingUUID {
+		t.Fatalf("valid UUID bookingRef = %q, want %q", captured[1].BookingRef, bookingUUID)
+	}
+}
+
+func TestOperatorReplySyncIdempotency(t *testing.T) {
+	now := time.Now().UTC().Truncate(time.Second)
+	svc, mux, ids := newTestServiceHarness(t, now)
+	store := newMemConciergeStore(func() time.Time { return now })
+	store.SetConsent(ids[0].subject, 1)
+	svc.SetConciergeStore(store)
+
+	hmacSecret := []byte("0123456789abcdef0123456789abcdef")
+	ticketID := "99999999-9999-4999-8999-999999999991"
+
+	var p05Mu sync.Mutex
+	p05Messages := []OperatorReplyMessage{
+		{ID: "msg-ai-1", SenderRole: "tourist_ai", Body: "Initial escalation", CreatedAt: now},
+		{ID: "msg-op-1", SenderRole: "operator", Body: "Hello! We checked your escrow hold and confirmed auto-refund.", CreatedAt: now.Add(time.Minute)},
+		{ID: "msg-sys-1", SenderRole: "system", Body: "Ticket assigned to Seoul desk.", CreatedAt: now.Add(2 * time.Minute)},
+	}
+	var pollCount int
+	mockP05 := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var body []byte
+		if r.Body != nil {
+			body, _ = io.ReadAll(r.Body)
+		}
+		if !VerifyEscalationSignature(hmacSecret, r.Header.Get("X-NU54-Timestamp"), body, r.Header.Get("X-NU54-Signature")) {
+			w.WriteHeader(http.StatusUnauthorized)
+			return
+		}
+		if r.Method == http.MethodPost && r.URL.Path == "/v2/internal/support/escalate" {
+			reply(w, http.StatusCreated, map[string]string{"ticketId": ticketID, "status": "open"})
+			return
+		}
+		if r.Method == http.MethodGet && r.URL.Path == "/v2/internal/support/tickets/"+ticketID+"/messages" {
+			p05Mu.Lock()
+			pollCount++
+			msgs := append([]OperatorReplyMessage(nil), p05Messages...)
+			p05Mu.Unlock()
+			reply(w, http.StatusOK, TicketMessagesResponse{
+				TicketID: ticketID,
+				Status:   "in_progress",
+				Messages: msgs,
+			})
+			return
+		}
+		http.NotFound(w, r)
+	})
+	if err := svc.EnableSupportEscalation("http://127.0.0.1:8090/v2/internal/support/escalate", hmacSecret, &http.Client{
+		Transport: handlerRoundTripper{handler: mockP05},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	defer svc.Close()
+
+	sessionID := "44444444-4444-4444-8444-444444444444"
+	if rec := doAuthRequest(t, mux, &ids[0], http.MethodPost, "/v1/private/concierge/sessions", map[string]any{
+		"id": sessionID, "consentRevision": 1, "title": "Escrow refund check", "category": "payment",
+	}); rec.Code != 200 {
+		t.Fatalf("create session failed: %d", rec.Code)
+	}
+	if rec := doAuthRequest(t, mux, &ids[0], http.MethodPost, "/v1/private/concierge/escalate", map[string]any{
+		"sessionId": sessionID, "consentRevision": 1, "reason": "Check escrow",
+	}); rec.Code != 200 {
+		t.Fatalf("escalate failed: %d %s", rec.Code, rec.Body.String())
+	}
+
+	// First sync imports operator + system messages (2), ignoring tourist_ai.
+	n1, err := svc.SyncOperatorReplies(context.Background())
+	if err != nil || n1 != 2 {
+		t.Fatalf("first SyncOperatorReplies: n=%d err=%v, want 2", n1, err)
+	}
+	// Second and third syncs must be strict no-ops (0 duplicates).
+	n2, err := svc.SyncOperatorReplies(context.Background())
+	if err != nil || n2 != 0 {
+		t.Fatalf("second SyncOperatorReplies must be idempotent: n=%d err=%v", n2, err)
+	}
+	// Add a new operator reply on P05 -> next sync appends exactly 1 message.
+	p05Mu.Lock()
+	p05Messages = append(p05Messages, OperatorReplyMessage{
+		ID: "msg-op-2", SenderRole: "operator", Body: "Refund completed!", CreatedAt: now.Add(3 * time.Minute),
+	})
+	p05Mu.Unlock()
+	n3, err := svc.SyncOperatorReplies(context.Background())
+	if err != nil || n3 != 1 {
+		t.Fatalf("third SyncOperatorReplies: n=%d err=%v, want 1", n3, err)
+	}
+
+	// Verify GET session contains the 3 operator messages in order and zero tourist_ai echoes.
+	getRec := doAuthRequest(t, mux, &ids[0], http.MethodGet, "/v1/private/concierge/sessions/"+sessionID, nil)
+	if getRec.Code != 200 {
+		t.Fatalf("get session failed: %d", getRec.Code)
+	}
+	var view struct {
+		Session  ConciergeSession   `json:"session"`
+		Messages []ConciergeMessage `json:"messages"`
+	}
+	if err := json.Unmarshal(getRec.Body.Bytes(), &view); err != nil {
+		t.Fatal(err)
+	}
+	if len(view.Messages) != 3 {
+		t.Fatalf("expected 3 synced operator messages, got %d: %+v", len(view.Messages), view.Messages)
+	}
+	for _, m := range view.Messages {
+		if m.Role != "operator" {
+			t.Fatalf("expected role='operator', got %q", m.Role)
+		}
+	}
+	if pollCount != 3 {
+		t.Fatalf("expected 3 polls to P05 messages endpoint, got %d", pollCount)
+	}
+
+	// Withdrawing concierge consent stops syncing replies for that subject.
+	store.SetConsent(ids[0].subject, 0)
+	p05Mu.Lock()
+	p05Messages = append(p05Messages, OperatorReplyMessage{
+		ID: "msg-op-3", SenderRole: "operator", Body: "Post-withdrawal", CreatedAt: now.Add(4 * time.Minute),
+	})
+	p05Mu.Unlock()
+	n4, err := svc.SyncOperatorReplies(context.Background())
+	if err != nil || n4 != 0 {
+		t.Fatalf("expected 0 replies synced after consent withdrawal, got n=%d err=%v", n4, err)
 	}
 }

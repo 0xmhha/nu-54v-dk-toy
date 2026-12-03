@@ -66,4 +66,8 @@ void status_led_pin_locked(void);
 void status_led_reset_armed(bool on);
 void status_led_reset_done(void);
 
+/* Register an observer called whenever LED active mask or pattern changes (0x8c telemetry push). */
+typedef void (*nu54_hw_v2_led_cb_t)(void);
+void nu54_hw_v2_led_set_telemetry_cb(nu54_hw_v2_led_cb_t cb);
+
 #endif /* STATUS_LED_H */

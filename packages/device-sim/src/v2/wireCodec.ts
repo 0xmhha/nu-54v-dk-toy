@@ -1,6 +1,7 @@
 // Frozen NU-54V-DK Hardware Wallet V2 binary wire codec (Design v3, Sections 3 & 9).
 // Byte-for-byte identical to packages/protocol/c/include/nu54_hw_v2.h and core/src/nu54_hw_v2.c.
 
+import { sha256 } from "@noble/hashes/sha256";
 import { bigToBytes, bytesToBig, bytesToHex, concat, hexToBytes, utf8Decode, utf8Encode } from "@nu54/protocol";
 
 export const HW_V2_OPCODES = {
@@ -138,9 +139,12 @@ export const CHAIN_SPECS = {
 export const MAX_ACCOUNTS_PER_CHAIN = 8;
 export const RETURN_V2_HEADER_SIZE = 136;
 export const RETURN_V2_REPLY_SIZE = 67;
+export const RETURN_BTC_PSBT_MAX = 1984;
 export const TELEMETRY_FRAME_SIZE = 24;
 export const MODE_ATTESTATION_SIZE = 128;
 export const MODE_ATTESTATION_BODY_SIZE = 64;
+export const MODE_ATTESTATION_CHALLENGE_SIZE = 32;
+export const MODE_ATTESTATION_PREIMAGE_SIZE = 120;
 export const WIPE_JOURNAL_UID = 0x5575;
 export const BTC_RETURN_UID = 0x5576;
 
@@ -215,6 +219,9 @@ export function encodeSpendingStatusV2(st: SpendingStatusV2, extendedV2 = true):
     if (st.deviceMode > 2 || st.pinFailCount < 0 || st.pinFailCount > PIN_MAX_FAILURES) {
       throw new Error("STATUS_V2_BOUNDS");
     }
+    if (st.deviceMode !== DEVICE_MODE.FACTORY && isAllZero(primary)) {
+      throw new Error("STATUS_PRIMARY_ZERO");
+    }
     if (st.btcReturnScriptLen !== 0 && st.btcReturnScriptLen !== 22 && st.btcReturnScriptLen !== 34) {
       throw new Error("STATUS_BTC_LEN");
     }
@@ -249,6 +256,9 @@ export function decodeSpendingStatusV2(raw: Uint8Array): SpendingStatusV2 {
     if (raw[74] !== 0 && raw[74] !== 22 && raw[74] !== 34) throw new Error("SPENDING_STATUS");
     const capBtc = (raw[71] & SPEND_CAPS.BTC_RETURN_SET) !== 0;
     if (capBtc !== (raw[74] > 0)) throw new Error("SPENDING_STATUS");
+    if (raw[72] !== DEVICE_MODE.FACTORY && isAllZero(raw.subarray(2, 22))) {
+      throw new Error("SPENDING_STATUS");
+    }
     capabilities = raw[71];
     deviceMode = raw[72] as DeviceMode;
     pinFailCount = raw[73];
@@ -288,6 +298,11 @@ export interface ReturnV2Request {
 }
 
 export function encodeReturnV2Request(req: ReturnV2Request): Uint8Array {
+  if (req.chainCode !== 1 && req.chainCode !== 2) throw new Error("RETURN_V2_CHAIN");
+  if (!Number.isInteger(req.accountIndex) || req.accountIndex < 0 || req.accountIndex >= MAX_ACCOUNTS_PER_CHAIN) {
+    throw new Error("RETURN_V2_CHAIN_MISMATCH");
+  }
+  if (req.chainId !== CHAIN_SPECS[req.chainCode].chainId) throw new Error("RETURN_V2_CHAIN_MISMATCH");
   const nameBytes = utf8Encode(req.tokenName);
   const verBytes = utf8Encode(req.tokenVersion);
   if (!isValidTokenLabel(req.tokenName, 64) || !isValidTokenLabel(req.tokenVersion, 16)) {
@@ -296,7 +311,15 @@ export function encodeReturnV2Request(req: ReturnV2Request): Uint8Array {
   const token = hexToBytes(req.tokenContract);
   const to = hexToBytes(req.toAddress);
   if (token.length !== 20 || to.length !== 20 || req.nonce.length !== 32) throw new Error("RETURN_V2_SHAPE");
-  if (req.amount <= 0n || req.validBefore <= req.validAfter || isAllZero(req.nonce)) throw new Error("RETURN_V2_BOUNDS");
+  if (
+    isAllZero(token) ||
+    isAllZero(to) ||
+    req.amount <= 0n ||
+    req.validBefore <= req.validAfter ||
+    isAllZero(req.nonce)
+  ) {
+    throw new Error("RETURN_V2_BOUNDS");
+  }
   const out = new Uint8Array(RETURN_V2_HEADER_SIZE + nameBytes.length + verBytes.length);
   const view = dv(out);
   out[0] = HW_V2_OPCODES.RETURN_V2;
@@ -392,6 +415,10 @@ export interface ReturnEvmRequest {
 }
 
 export function encodeReturnEvmRequest(req: ReturnEvmRequest): Uint8Array {
+  if (req.chainCode !== 1 && req.chainCode !== 2) throw new Error("RETURN_EVM_CHAIN");
+  if (!Number.isInteger(req.accountIndex) || req.accountIndex < 0 || req.accountIndex >= MAX_ACCOUNTS_PER_CHAIN) {
+    throw new Error("RETURN_EVM_BOUNDS");
+  }
   if (req.unsignedEip1559Rlp.length < 2 || req.unsignedEip1559Rlp.length > 256) {
     throw new Error("RETURN_EVM_LEN");
   }
@@ -491,7 +518,13 @@ export interface ReturnBtcRequest {
 }
 
 export function encodeReturnBtcRequest(accountIndex: number, psbt: Uint8Array): Uint8Array {
-  if (accountIndex < 0 || accountIndex >= MAX_ACCOUNTS_PER_CHAIN || psbt.length === 0 || psbt.length > 4096) {
+  if (
+    !Number.isInteger(accountIndex) ||
+    accountIndex < 0 ||
+    accountIndex >= MAX_ACCOUNTS_PER_CHAIN ||
+    psbt.length === 0 ||
+    psbt.length > RETURN_BTC_PSBT_MAX
+  ) {
     throw new Error("RETURN_BTC_BOUNDS");
   }
   const out = new Uint8Array(8 + psbt.length);
@@ -511,7 +544,12 @@ export function decodeReturnBtcRequest(raw: Uint8Array): ReturnBtcRequest {
   const view = dv(raw);
   const accountIndex = view.getUint32(2);
   const psbtLen = view.getUint16(6);
-  if (accountIndex >= MAX_ACCOUNTS_PER_CHAIN || psbtLen === 0 || psbtLen > 4096 || raw.length !== 8 + psbtLen) {
+  if (
+    accountIndex >= MAX_ACCOUNTS_PER_CHAIN ||
+    psbtLen === 0 ||
+    psbtLen > RETURN_BTC_PSBT_MAX ||
+    raw.length !== 8 + psbtLen
+  ) {
     throw new Error("RETURN_BTC_BOUNDS");
   }
   return { chainCode: 3, accountIndex, psbt: raw.slice(8) };
@@ -667,11 +705,33 @@ export function modeWipeStatement(hwUid: Uint8Array, rentalGen: bigint, wipeNonc
   return out;
 }
 
-export function modeAttestationPreimage(body64: Uint8Array): Uint8Array {
+/** Challenge hash for 0x8d subOp=3 (ENTER_RENTAL_PROVISION): SHA-256("NU54 rental chal v2" || be64(rentalGen) || operatorPub32). */
+export function modeRentalChallengeHash(rentalGen: bigint, operatorPub32: Uint8Array): Uint8Array {
+  if (rentalGen <= 0n || operatorPub32.length !== 32 || isAllZero(operatorPub32)) {
+    throw new Error("MODE_RENTAL_CHAL");
+  }
+  return sha256(concat(utf8Encode("NU54 rental chal v2"), bigToBytes(rentalGen, 8), operatorPub32));
+}
+
+/** Operator authorization digest for 0x8d subOp=4 (98B): SHA-256("NU54 wipe rental v1\0" || hwUid(16) || be64(rentalGen) || wipeNonce(32)). */
+export function modeRentalWipeDigest(hwUid: Uint8Array, rentalGen: bigint, wipeNonce: Uint8Array): Uint8Array {
+  if (hwUid.length !== 16 || wipeNonce.length !== 32 || isAllZero(wipeNonce)) {
+    throw new Error("MODE_RENTAL_WIPE_DIGEST");
+  }
+  const domain = concat(utf8Encode("NU54 wipe rental v1"), Uint8Array.of(0));
+  return sha256(concat(domain, hwUid, bigToBytes(rentalGen, 8), wipeNonce));
+}
+
+/** Design v3.1 replay-safe 120B 0x8d preimage: domain[24] || challengeHash[32] || body[64]. */
+export function modeAttestationPreimage(body64: Uint8Array, challengeHash32: Uint8Array): Uint8Array {
   if (body64.length !== MODE_ATTESTATION_BODY_SIZE) throw new Error("MODE_ATTEST_BODY");
-  const out = new Uint8Array(24 + MODE_ATTESTATION_BODY_SIZE);
+  if (challengeHash32.length !== MODE_ATTESTATION_CHALLENGE_SIZE || isAllZero(challengeHash32)) {
+    throw new Error("MODE_ATTEST_CHALLENGE");
+  }
+  const out = new Uint8Array(MODE_ATTESTATION_PREIMAGE_SIZE);
   out.set(utf8Encode("NU54 mode attest v2"), 0);
-  out.set(body64, 24);
+  out.set(challengeHash32, 24);
+  out.set(body64, 56);
   return out;
 }
 

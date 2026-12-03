@@ -1,4 +1,5 @@
 import { parsePickupQr } from "@nu54/protocol";
+import { apiFetch, apiUrl } from "./api.ts";
 
 // The pickup QR check of one ready order (traveller-services.md chapter 9 item 8): staff open the order, scan the
 // customer's QR, and opsd records the handover only when the QR belongs to that order of this store.
@@ -25,10 +26,11 @@ export function checkedOrder(body: unknown): CheckedOrder | undefined {
  * Reads today's order by its number. An answer that cannot be read as an order (a page of a proxy, a body cut short,
  * another shape) is `failed`, like no answer at all: the caller always has something to tell the staff.
  */
-export async function readOrder(branch: string, number: string, get: typeof fetch = fetch): Promise<OrderRead> {
+export async function readOrder(branch: string, number: string, get?: typeof fetch): Promise<OrderRead> {
   let reply: Response;
   try {
-    reply = await get(orderUrl(branch, number), { credentials: "same-origin" });
+    const path = orderUrl(branch, number);
+    reply = get ? await get(apiUrl(path), { credentials: "same-origin" }) : await apiFetch(path);
   } catch {
     return { kind: "failed" };
   }
@@ -111,12 +113,17 @@ export function scanOutcome(status: number, body: unknown, sale: string): ScanOu
 }
 
 /** Sends the token with the branch and the order the staff opened. */
-export async function sendPickupScan(branch: string, sale: string, token: string, post: typeof fetch = fetch): Promise<ScanOutcome> {
+export async function sendPickupScan(branch: string, sale: string, token: string, post?: typeof fetch): Promise<ScanOutcome> {
   let reply: Response;
   try {
-    reply = await post(pickupScanUrl(branch, sale), {
-      method: "POST", credentials: "same-origin", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ token }),
-    });
+    const path = pickupScanUrl(branch, sale);
+    const init: RequestInit = {
+      method: "POST",
+      credentials: "same-origin",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ token }),
+    };
+    reply = post ? await post(apiUrl(path), init) : await apiFetch(path, init);
   } catch {
     return { kind: "refused", reason: "unanswered" };
   }

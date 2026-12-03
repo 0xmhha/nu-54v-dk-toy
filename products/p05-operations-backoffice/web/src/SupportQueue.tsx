@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
-import { apiFetch } from "./api";
+import { apiFetch, asArray, safeJson } from "./api";
 import {
   buildTicketActionPayload,
   senderRoleLabel,
@@ -20,6 +20,14 @@ function formatTime(iso: string | undefined): string {
   return new Date(iso).toLocaleString("ko-KR");
 }
 
+function normalizeTicket(ticket: SupportTicket): SupportTicket {
+  return {
+    ...ticket,
+    subjectAlias: ticket.subjectAlias || "traveler",
+    messages: asArray(ticket.messages),
+  };
+}
+
 export function SupportQueue({ initialBranch = "" }: { initialBranch?: string }) {
   const [tickets, setTickets] = useState<SupportTicket[]>([]);
   const [statusFilter, setStatusFilter] = useState("");
@@ -30,7 +38,7 @@ export function SupportQueue({ initialBranch = "" }: { initialBranch?: string })
   const [busy, setBusy] = useState(false);
   const [notice, setNotice] = useState("");
 
-  const loadTickets = useCallback(async () => {
+  const loadTickets = useCallback(async (signal?: AbortSignal) => {
     setLoading(true);
     setNotice("");
     try {
@@ -38,23 +46,27 @@ export function SupportQueue({ initialBranch = "" }: { initialBranch?: string })
       if (statusFilter) params.set("status", statusFilter);
       if (initialBranch) params.set("branchId", initialBranch);
       const query = params.toString();
-      const reply = await apiFetch(`/v2/operations/support/tickets${query ? `?${query}` : ""}`);
+      const reply = await apiFetch(`/v2/operations/support/tickets${query ? `?${query}` : ""}`, { signal });
       if (!reply.ok) {
         throw new Error(reply.status === 404 ? "상담 큐 권한 또는 엔드포인트를 확인할 수 없습니다." : `조회 실패 (HTTP ${reply.status})`);
       }
-      const data = (await reply.json()) as { tickets?: SupportTicket[] };
-      const list = sortTicketsByPriority(Array.isArray(data.tickets) ? data.tickets : []);
+      const data = await safeJson<{ tickets?: SupportTicket[] }>(reply);
+      if (signal?.aborted) return;
+      const list = sortTicketsByPriority(asArray<SupportTicket>(data?.tickets).map(normalizeTicket));
       setTickets(list);
       setSelectedId((prev) => (list.some((t) => t.id === prev) ? prev : list[0]?.id ?? ""));
     } catch (error) {
+      if (signal?.aborted) return;
       setNotice(error instanceof Error ? error.message : "상담 에스컬레이션 목록을 불러오지 못했습니다.");
     } finally {
-      setLoading(false);
+      if (!signal?.aborted) setLoading(false);
     }
   }, [initialBranch, statusFilter]);
 
   useEffect(() => {
-    void loadTickets();
+    const controller = new AbortController();
+    void loadTickets(controller.signal);
+    return () => controller.abort();
   }, [loadTickets]);
 
   const selected = useMemo(
@@ -87,14 +99,19 @@ export function SupportQueue({ initialBranch = "" }: { initialBranch?: string })
         body: JSON.stringify(built.payload),
       });
       if (!reply.ok) {
-        const errBody = (await reply.json().catch(() => null)) as { error?: string } | null;
+        const errBody = await safeJson<{ error?: string }>(reply);
         throw new Error(errBody?.error || `작업 실패 (HTTP ${reply.status})`);
       }
-      const data = (await reply.json()) as { ticket: SupportTicket };
-      setTickets((prev) =>
-        sortTicketsByPriority(prev.map((item) => (item.id === data.ticket.id ? data.ticket : item)))
-      );
-      setSelectedId(data.ticket.id);
+      const data = await safeJson<{ ticket?: SupportTicket }>(reply);
+      if (!data?.ticket) {
+        await loadTickets();
+      } else {
+        const updated = normalizeTicket(data.ticket);
+        setTickets((prev) =>
+          sortTicketsByPriority(prev.map((item) => (item.id === updated.id ? updated : item)))
+        );
+        setSelectedId(updated.id);
+      }
       if (action === "reply" || action === "resolve") setReplyBody("");
       const actionText: Record<SupportAction, string> = {
         assign: "상담원 배정을 완료했습니다.",

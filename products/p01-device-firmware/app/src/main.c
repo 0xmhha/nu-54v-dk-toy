@@ -18,6 +18,9 @@
 #include "board_io.h"
 #include "device_key.h"
 #include "device_pilot.h"
+#if defined(CONFIG_NU54_HW_V2)
+int device_pilot_hw_v2_boot_check(void);
+#endif
 #include "device_update.h"
 #if defined(CONFIG_NU54_HD_RECOVERY)
 #include "device_hd.h"
@@ -133,6 +136,15 @@ int main(void)
 		k_msleep(50);
 		if (board_update_chord()) device_update_maintenance();
 	}
+#if defined(CONFIG_NU54_HW_V2)
+	/* Fail-closed crash-safe wipe recovery (0x5575) BEFORE initializing BLE or accepting connections. */
+	if (device_pilot_hw_v2_boot_check() < 0) {
+		LOG_ERR("hw v2 boot check failed closed: pending wipe incomplete; BLE disabled");
+		while (true) {
+			k_msleep(1000);
+		}
+	}
+#endif
 	int st = pay_link_init();
 	if (st != 0) {
 		LOG_ERR("payment link unavailable (%d)", st);

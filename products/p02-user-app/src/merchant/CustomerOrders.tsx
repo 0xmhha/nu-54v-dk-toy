@@ -55,6 +55,8 @@ import {
   verifyRentalPaymentReview,
   verifyRentalPaymentDecision,
   validOrderEscrowStatus,
+  readTaxBreakdownJSON,
+  validTouristTaxDeclaration,
   type RentalReviewAuthority,
   type RentalReviewChallenge,
   unpackNearbyPresentation,
@@ -73,9 +75,13 @@ import {
   type CommerceCartReview,
   type CommerceSelection,
   type NearbyCommerceLink,
+  type NearbyRequest,
   type CommerceQuote,
   paysThroughEscrow,
   type CommercePaymentProfile,
+  type TaxBreakdown,
+  type TaxBreakdownJSON,
+  type TouristTaxDeclaration,
 } from '@nu54/protocol';
 import Http from '../specs/NativeCommerceHttp.ts';
 import {StoreNotice, storeStopped} from './StoreNotice.tsx';
@@ -125,7 +131,15 @@ import {askOrderNotices, customerClient, openOrderLabel, recordOrder, refreshOpe
 import {isOpenOrder, orderRecords, type OpenOrder, type OrderItem} from './orderRecords.ts';
 import {useScreenProtection} from '../ui/screenProtection.ts';
 import {FormerOrderDetail, isFormerBoard, OpenOrderCard, OrderDetail} from './OpenOrders.tsx';
-import {OrderPayment, phoneClockOff, type OrderBlock, type OrderBoard, type OrderPaymentView} from './OrderPayment.tsx';
+import {
+  OrderPayment,
+  phoneClockOff,
+  type EscrowDeliveryConfirmation,
+  type OrderBlock,
+  type OrderBoard,
+  type OrderPaymentView,
+  type OrderTaxSummary,
+} from './OrderPayment.tsx';
 import {TaxFreeCheckoutCard, type TaxFreeCheckoutState} from './TaxFreeCheckoutCard.tsx';
 import {waitForIssue, type QuoteWait} from './quoteClock.ts';
 import {configuredEntrance, issuePickupQr, shortAccount} from './customerEntrance.ts';
@@ -161,6 +175,7 @@ type Checkpoint = {
   terminal?: string;
   deadline?: number;
   selection?: CommerceSelection;
+  touristTaxRefund?: TouristTaxDeclaration;
   order?: string;
   /** When the store stops holding this order's stock unless it is paid (seconds), as the store last said. */
   holdUntil?: number;
@@ -299,6 +314,7 @@ function checkpoint(raw: string, client: CommerceClient) {
     (point.deadline !== undefined && (point.route !== 'nearby' || !Number.isSafeInteger(point.deadline) || point.deadline < 1)) ||
     (point.order !== undefined && !identifier.test(point.order)) ||
     (point.holdUntil !== undefined && (point.order === undefined || !Number.isSafeInteger(point.holdUntil) || point.holdUntil < 1)) ||
+    (point.touristTaxRefund !== undefined && !validTouristTaxDeclaration(point.touristTaxRefund)) ||
     !/^0x[0-9a-f]{40}$/.test(point.asset)
   )
     throw new Error('ORDER_CHECKPOINT');
@@ -310,7 +326,54 @@ type PickupCartReview = CommerceCartReview & {
   pickupChanges?: {previous: CommercePrice; current: CommercePrice}[];
 };
 
-type OrderOutcome = {sale: string; store: string; amount: string} & ({kind: 'done'; number: number} | {kind: 'failed'});
+type OrderOutcome = {
+  sale: string;
+  store: string;
+  amount: string;
+  taxBreakdown?: OrderTaxSummary;
+  escrowStage?: EscrowDeliveryConfirmation['stage'];
+} & ({kind: 'done'; number: number} | {kind: 'failed'});
+
+type NearbyReserveRequestWithTax = Extract<NearbyRequest, {op: 'reserve'}> & {
+  touristTaxRefund?: TouristTaxDeclaration;
+};
+
+/** Validates server-returned order amount against expected cart gross, accepting discounted netPayable when instant tax-free applies. */
+function matchesExpectedOrderAmount(found: CommerceOrder, expectedGross: string | undefined): boolean {
+  if (expectedGross === undefined) return true;
+  if (found.taxBreakdown !== undefined) {
+    const parsed = readTaxBreakdownJSON(found.taxBreakdown);
+    if (!parsed) return false;
+    if (parsed.instantRefundApplied) {
+      return parsed.grossTotal === expectedGross && found.amount === parsed.netPayable;
+    }
+  }
+  return found.amount === expectedGross;
+}
+
+function escrowSettlementStage(stage?: OpenOrder['stage']): EscrowDeliveryConfirmation['stage'] {
+  if (stage === 'paid') return 'released';
+  if (stage === 'delivered') return 'delivered';
+  return 'locked';
+}
+
+function toOrderTaxSummary(
+  source: TaxBreakdownJSON | TaxBreakdown | undefined,
+  asset: string,
+  activePolicy: CommercePaymentProfile | undefined,
+  fallbackShop?: string,
+): OrderTaxSummary | undefined {
+  if (!source?.instantRefundApplied || !activePolicy) return undefined;
+  const shopCode = 'taxFreeShopCode' in source ? source.taxFreeShopCode : undefined;
+  return {
+    instantRefundApplied: true,
+    grossTotal: orderMoney(source.grossTotal.toString(), asset, activePolicy, 'charge'),
+    vatAmount: orderMoney(source.vatAmount.toString(), asset, activePolicy, 'tax'),
+    taxRefundDeduction: orderMoney(source.taxRefundDeduction.toString(), asset, activePolicy, 'charge'),
+    netPayable: orderMoney(source.netPayable.toString(), asset, activePolicy, 'charge'),
+    ...(shopCode ?? fallbackShop ? {taxFreeShop: shopCode ?? fallbackShop} : {}),
+  };
+}
 
 /** The lines of a receipt. The tax is the one inside each line's price, when the store said it. */
 function receiptItems(selection: CommerceSelection, policy: CommercePaymentProfile, taxFreeShop?: string): OrderItem[] | undefined {
@@ -1127,6 +1190,12 @@ export function CustomerOrders({
       setMessage('한 주문에는 같은 결제 통화의 품목을 선택하세요.');
       return;
     }
+    const touristTaxRefund =
+      instantTaxState.declaration &&
+      validTouristTaxDeclaration(instantTaxState.declaration) &&
+      (!instantTaxState.breakdown || instantTaxState.breakdown.instantRefundApplied)
+        ? instantTaxState.declaration
+        : undefined;
     const next: Checkpoint = {
       version: 2,
       branch: client.profile.branchRef,
@@ -1139,6 +1208,7 @@ export function CustomerOrders({
         deadline: Math.min(now() + 300, ...items.map(({row}) => Math.floor(Date.parse(row.expiresAt) / 1000))),
       } : {}),
       selection: review.selection,
+      ...(touristTaxRefund ? {touristTaxRefund} : {}),
       cart: {
         origin: 'menu',
         originRef: await walletId(),
@@ -1252,22 +1322,37 @@ export function CustomerOrders({
     if (check.route === 'nearby') {
       if (!link || (check.terminal && check.terminal !== link.peer.principal))
         throw new Error('NEARBY_REQUIRED');
-      const resend = async () => link.request({
+      const nearbyReserveReq: NearbyReserveRequestWithTax = {
         op: 'reserve',
         branch: check.branch,
         key: check.key,
         asset: check.asset,
         cart: JSON.parse(encodeCommerceCart(check.cart)) as CommerceCart,
         ...(check.deadline === undefined ? {} : {deadline: check.deadline}),
-      }, fromBase64(await Http!.randomBytes(16)));
-      let answer = initial ? await resend() : await link.request({
-        op: 'status', branch: check.branch, key: check.key, order: check.order,
-        ...(check.deadline === undefined ? {} : {authoritative: true}),
-      }, fromBase64(await Http!.randomBytes(16)));
-      // The first frame may have been lost before the relay saved the cart.
-      // The same authenticated intent is safe to send again.
-      if (!initial && !check.order && answer.status === 'denied' && stillCurrent())
-        answer = await resend();
+        ...(check.touristTaxRefund ? {touristTaxRefund: check.touristTaxRefund} : {}),
+      };
+      const resend = async () => link.request(nearbyReserveReq as NearbyRequest, fromBase64(await Http!.randomBytes(16)));
+      let answer;
+      try {
+        answer = initial ? await resend() : await link.request({
+          op: 'status', branch: check.branch, key: check.key, order: check.order,
+          ...(check.deadline === undefined ? {} : {authoritative: true}),
+        }, fromBase64(await Http!.randomBytes(16)));
+        // The first frame may have been lost before the relay saved the cart.
+        // The same authenticated intent is safe to send again.
+        if (!initial && !check.order && answer.status === 'denied' && stillCurrent())
+          answer = await resend();
+      } catch (nearbyError) {
+        // Strict v2 NearbyCommerceLink rejects extra touristTaxRefund key with NEARBY_COMMAND;
+        // fall back directly to HTTP CommerceClient.reserve so instant tax-free deduction is never dropped.
+        if (check.touristTaxRefund && nearbyError instanceof Error && nearbyError.message === 'NEARBY_COMMAND') {
+          const directCheck: Checkpoint = {...check, route: 'direct', terminal: undefined, deadline: undefined};
+          await save(directCheck);
+          await reconcile(directCheck, true);
+          return;
+        }
+        throw nearbyError;
+      }
       if (!stillCurrent()) return;
       if (
         !check.order &&
@@ -1293,7 +1378,7 @@ export function CustomerOrders({
         !identifier.test(found.id) ||
         (check.order && found.id !== check.order) ||
         found.asset !== check.asset ||
-        (expectedAmount !== undefined && found.amount !== expectedAmount)
+        !matchesExpectedOrderAmount(found, expectedAmount)
       )
         throw new Error('NEARBY_ORDER');
       if (!check.order) await save({ ...check, order: found.id });
@@ -1310,7 +1395,9 @@ export function CustomerOrders({
     let sale = check.order;
     if (!sale) {
       try {
-        sale = await client.reserve(check.cart, check.asset, check.key);
+        sale = check.touristTaxRefund
+          ? await client.reserve(check.cart, check.asset, check.key, {touristTaxRefund: check.touristTaxRefund})
+          : await client.reserve(check.cart, check.asset, check.key);
       } catch (error) {
         if (storeAccess && error instanceof CommerceHoldRefusal) {
           if (stillCurrent()) await holdRefused(check, error, initial);
@@ -2393,14 +2480,17 @@ export function CustomerOrders({
       return;
     }
     const {payment, confirmer, lockDigest, signature} = lockForSubmit(entry, trusted(policy), now());
+    const persistedTaxBreakdown = current.taxBreakdown ?? entry.order.taxBreakdown ?? entry.quote.taxBreakdown;
     await records.keep({
       ...account, escrow: policy.contract, merchantId: policy.merchantId, sale: entry.order.id, branch: entry.branch, customer: entry.customer, confirmer, store: entry.store,
       asset: entry.order.asset, amount: entry.order.amount, orderKey: entry.quote.orderKey, sentAt: now(),
+      ...(persistedTaxBreakdown ? {taxBreakdown: persistedTaxBreakdown} : {}),
       // What was bought, kept for the receipt: the lines of the basket this order was made from.
       ...(point?.order === entry.order.id && point.selection ? (() => {
-        const items = receiptItems(point.selection, policy, storeState.state?.taxFreeShop);
-        return {items, ...(items?.some(item => item.refund) ? {taxFreeShop: storeState.state!.taxFreeShop} : {})};
-      })() : {}),
+        const items = receiptItems(point.selection, policy, persistedTaxBreakdown?.taxFreeShopCode ?? storeState.state?.taxFreeShop);
+        const shopCode = persistedTaxBreakdown?.taxFreeShopCode ?? (items?.some(item => item.refund) ? storeState.state?.taxFreeShop : undefined);
+        return {items, ...(shopCode ? {taxFreeShop: shopCode} : {})};
+      })() : persistedTaxBreakdown?.taxFreeShopCode ? {taxFreeShop: persistedTaxBreakdown.taxFreeShopCode} : {}),
     });
     const attempt = {...entry, forwardAttempted: true as const};
     await keepPayment(attempt);
@@ -2450,7 +2540,19 @@ export function CustomerOrders({
     if (!mounted.current || revision !== loadRevision.current) return locked || failed;
     setOpenOrders((await records.list()).filter(row => row.branch === entry.branch && row.customer === entry.customer));
     if (locked || failed) {
-      const shown = {sale: view.id, store: entry.store ?? '매장', amount: orderMoney(view.amount, view.asset, policy, 'charge')};
+      const resolvedTaxBreakdown = toOrderTaxSummary(
+        view.taxBreakdown ?? entry.order.taxBreakdown ?? entry.quote.taxBreakdown ?? record?.taxBreakdown ?? instantTaxState.breakdown,
+        view.asset,
+        policy,
+        record?.taxFreeShop ?? storeState.state?.taxFreeShop,
+      );
+      const shown = {
+        sale: view.id,
+        store: entry.store ?? '매장',
+        amount: orderMoney(view.amount, view.asset, policy, 'charge'),
+        ...(resolvedTaxBreakdown ? {taxBreakdown: resolvedTaxBreakdown} : {}),
+        ...(locked && escrow ? {escrowStage: escrowSettlementStage(escrow.stage)} : {}),
+      };
       setOrderOutcome(locked ? {...shown, kind: 'done', number: view.pickupNo!} : {...shown, kind: 'failed'});
       setPendingNearby(undefined);
       setOrderFocus(true);
@@ -2608,8 +2710,70 @@ export function CustomerOrders({
   }
   const leaveFailed = '매장에 주문 취소를 전하지 못했습니다. 주문은 그대로 있습니다. 연결을 확인하고 다시 시도하세요.';
 
+  async function confirmDoneOrderReceipt(sale: string): Promise<void> {
+    if (!client || !Http) throw new Error('ORDER_ANSWER_SCOPE');
+    const revision = loadRevision.current;
+    const records = orderRecords(Http);
+    const recorded = openOrders.find(row => row.sale === sale) ?? (await records.list()).find(row => row.sale === sale);
+    if (!recorded) throw new Error('ORDER_ANSWER_SCOPE');
+    if (storeAccess) {
+      const problem = await storeAccess.ensure({purpose: 'order', branch: recorded.branch, sale: recorded.sale});
+      if (!mounted.current || revision !== loadRevision.current) return;
+      adoptStorePolicy();
+      setStoreProblem(problem);
+      if (problem) return;
+    }
+    const latest = await client.status(recorded.sale);
+    if (!mounted.current || revision !== loadRevision.current) return;
+    await keepStatus(latest);
+    await sendOrderAnswer(client, recorded, latest, 'receipt', now());
+    const refreshed = await client.status(recorded.sale).catch(() => undefined);
+    if (!mounted.current || revision !== loadRevision.current) return;
+    if (refreshed) {
+      await keepStatus(refreshed);
+      setOrder(refreshed);
+    }
+    setOrderOutcome(prev =>
+      prev && prev.kind === 'done' && prev.sale === sale
+        ? {...prev, escrowStage: 'released'}
+        : prev,
+    );
+  }
+
   function orderPaymentView(): OrderPaymentView | undefined {
-    if (orderOutcome) return orderOutcome;
+    if (orderOutcome) {
+      if (orderOutcome.kind === 'done') {
+        const liveRecord = openOrders.find(row => row.sale === orderOutcome.sale);
+        const liveStage = orderOutcome.escrowStage === 'released'
+          ? 'released'
+          : liveRecord?.stage
+            ? escrowSettlementStage(liveRecord.stage)
+            : orderOutcome.escrowStage ?? 'locked';
+        const liveTaxBreakdown =
+          orderOutcome.taxBreakdown ??
+          toOrderTaxSummary(liveRecord?.taxBreakdown, liveRecord?.asset ?? policy?.asset ?? '', policy, liveRecord?.taxFreeShop ?? storeState.state?.taxFreeShop);
+        return {
+          kind: 'done',
+          store: orderOutcome.store,
+          amount: orderOutcome.amount,
+          number: orderOutcome.number,
+          ...(liveTaxBreakdown ? {taxBreakdown: liveTaxBreakdown} : {}),
+          escrowSettlement: {
+            stage: liveStage,
+            ...(liveStage === 'delivered'
+              ? {
+                  onConfirmReceipt: () =>
+                    work(
+                      () => confirmDoneOrderReceipt(orderOutcome.sale),
+                      '수령 확인을 보내지 못했습니다. 상태를 다시 확인하세요.',
+                    ),
+                }
+              : {}),
+          },
+        };
+      }
+      return orderOutcome;
+    }
     if (orderBlocked) return {kind: 'confirm', store: shop?.identity.branchLabel ?? orderBlocked.sale.cafeReview?.branchLabel ?? '매장',
       amount: orderMoney(orderBlocked.sale.amount, orderBlocked.sale.asset, policy, 'charge'), items: [],
       deadline: orderBlocked.until, spent: orderBlocked.spent, block: orderBlocked.block};
@@ -2629,17 +2793,12 @@ export function CustomerOrders({
       return busy || (entry.forwardAccepted && !orderSilent) ? {...shown, kind: 'submitting'} : {...shown, kind: 'unknown'};
     }
     if (boardWaiting) return {...shown, kind: 'waiting', deadline: entry.quote.expiresAt};
-    const instantBreakdown =
-      instantTaxState.breakdown?.instantRefundApplied && policy
-        ? {
-            instantRefundApplied: true,
-            grossTotal: orderMoney(instantTaxState.breakdown.grossTotal.toString(), entry.order.asset, policy, 'charge'),
-            vatAmount: orderMoney(instantTaxState.breakdown.vatAmount.toString(), entry.order.asset, policy, 'tax'),
-            taxRefundDeduction: orderMoney(instantTaxState.breakdown.taxRefundDeduction.toString(), entry.order.asset, policy, 'charge'),
-            netPayable: orderMoney(instantTaxState.breakdown.netPayable.toString(), entry.order.asset, policy, 'charge'),
-            taxFreeShop: storeState.state?.taxFreeShop,
-          }
-        : undefined;
+    const instantBreakdown = toOrderTaxSummary(
+      entry.order.taxBreakdown ?? entry.quote.taxBreakdown ?? (order?.id === entry.order.id ? order.taxBreakdown : undefined) ?? instantTaxState.breakdown,
+      entry.order.asset,
+      policy,
+      storeState.state?.taxFreeShop,
+    );
     return {
       ...shown, kind: 'confirm', deadline: entry.quote.expiresAt, block: board?.block, pinWait: board?.pinWait,
       board: board?.view, boards, searching: busy && !boards.length && !board, resumed: !!entry.boardStarted && !busy,
@@ -3024,7 +3183,11 @@ export function CustomerOrders({
   const serverShort = shortHold && shortHold.basket === cart ? shortHold : undefined;
   // Known only for a store page's order, once the balance was read: the basket costs more than the board account holds.
   const cartShort = !!storeAccess && (!!serverShort || (typeof boardBalance === 'bigint' &&
-    commerceCartTotals(cart).some(row => row.asset === policy?.asset && BigInt(row.amount) > boardBalance)));
+    commerceCartTotals(cart).some(row => {
+      if (row.asset !== policy?.asset) return false;
+      const required = instantTaxState.breakdown?.instantRefundApplied ? instantTaxState.breakdown.netPayable : BigInt(row.amount);
+      return required > boardBalance;
+    })));
   const oneOptionOnly = menuLocale === 'ko'
     ? '이 매장에서는 품목당 옵션을 하나씩 담을 수 있습니다. 옵션을 바꾸려면 담은 옵션을 먼저 빼세요.'
     : 'This store accepts one option per item. Remove the selected option to choose another.';
@@ -3584,7 +3747,8 @@ export function CustomerOrders({
             if (!serverShort && (boardBalance === undefined || boardBalance === null)) return <Text style={s.text}>{boardBalance === null
               ? '보드 잔액을 확인하지 못했습니다. 결제 전에 보드에서 다시 확인합니다.' : '보드 잔액을 확인하고 있습니다.'}</Text>;
             // The numbers are the server's when it refused this basket for its balance, and the phone's own reading otherwise.
-            const held = (serverShort?.balance ?? boardBalance) as bigint, needed = serverShort?.required ?? BigInt(total.amount);
+            const held = (serverShort?.balance ?? boardBalance) as bigint;
+            const needed = serverShort?.required ?? (instantTaxState.breakdown?.instantRefundApplied ? instantTaxState.breakdown.netPayable : BigInt(total.amount));
             return <>
               <Text style={s.text}>{`보드 잔액 · ${cartMoney(shownBalance(held, paymentToken(policy)), policy.asset, policy, 'balance')}`}</Text>
               {cartShort && <>

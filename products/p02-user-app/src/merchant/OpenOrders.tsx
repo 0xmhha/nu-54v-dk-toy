@@ -1,6 +1,6 @@
 import React, {useEffect, useState} from 'react';
 import {AppState, Pressable, StyleSheet, Text, View} from 'react-native';
-import type {OrderBuyerAction, PaymentToken} from '@nu54/protocol';
+import type {OrderBuyerAction, PaymentToken, TaxBreakdownJSON} from '@nu54/protocol';
 import Http from '../specs/NativeCommerceHttp.ts';
 import {Card, KitButton} from '../ui/kit.tsx';
 import {color, font, radius, type} from '../ui/theme.ts';
@@ -183,8 +183,22 @@ export function OrderDetail({order, amount, money, token, fresh, mine = true, fo
       <KitButton label="수령 QR 받기" run={actions.pickupQr!} disabled={busy} />
       <Text style={type.small}>{`결제한 보드로 확인한 뒤 QR이 나옵니다. ${amount}은 주문 계약에 보관 중이고, 직원이 QR을 찍어 전달을 기록하면 받았는지 여기에서 묻습니다.`}</Text>
     </>}
-    {order.items && money && order.items.reduce((sum, item) => sum + BigInt(item.total), 0n).toString() === order.amount &&
-      <Receipt items={order.items} money={money} token={token} taxFreeShop={order.taxFreeShop} />}
+    {order.items && money && (() => {
+      const itemsGross = order.items.reduce((sum, item) => sum + BigInt(item.total), 0n);
+      const itemsTax = order.items.reduce((sum, item) => sum + BigInt(item.tax ?? '0'), 0n);
+      const paidUnits = BigInt(order.amount);
+      const tb = order.taxBreakdown;
+      const exactMatch = itemsGross === paidUnits;
+      const taxFreeMatch = tb?.instantRefundApplied === true &&
+        tb.grossTotal === itemsGross.toString() && tb.netPayable === order.amount &&
+        paidUnits > 0n && paidUnits <= itemsGross;
+      const fallbackTaxFreeDiscount = tb === undefined && Boolean(order.taxFreeShop) &&
+        order.items.some(item => item.refund) && paidUnits > 0n && paidUnits < itemsGross &&
+        (itemsTax === 0n || itemsGross - paidUnits <= itemsTax);
+      if (!exactMatch && !taxFreeMatch && !fallbackTaxFreeDiscount) return null;
+      return <Receipt items={order.items} paidAmount={order.amount} taxBreakdown={tb} money={money} token={token}
+        taxFreeShop={tb?.taxFreeShopCode ?? order.taxFreeShop} />;
+    })()}
     {given && (order.pendingAction
       ? <View style={styles.notice}><Text style={styles.noticeText}>{`'${answers[given].label}' 답을 확인하고 있습니다. 확정되면 상태가 바뀝니다.`}</Text></View>
       : <View style={styles.notice}>
@@ -264,16 +278,58 @@ const styles = StyleSheet.create({
 });
 
 /** What was bought, line by line: the price, and the supply value and tax inside it when the store said them. */
-function Receipt({items, money, token, taxFreeShop}: {items: NonNullable<OpenOrder['items']>; money: (units: string) => string;
-  token?: Pick<PaymentToken, 'decimals' | 'symbol'>; taxFreeShop?: string}) {
+function Receipt({items, paidAmount, taxBreakdown, money, token, taxFreeShop}: {
+  items: NonNullable<OpenOrder['items']>;
+  paidAmount: string;
+  taxBreakdown?: TaxBreakdownJSON;
+  money: (units: string) => string;
+  token?: Pick<PaymentToken, 'decimals' | 'symbol'>;
+  taxFreeShop?: string;
+}) {
   const taxed = items.every(item => item.tax !== undefined);
   // Whole won on the phone: each row is in the unit the screen shows, and the sums are the sums of the rows above them.
   const lines = receiptLines(items, token);
   const sum = (pick: (line: (typeof lines)[number]) => bigint, rows = lines) => rows.reduce((total, line) => total + pick(line), 0n);
+  const grossSum = sum(line => line.total);
+  const paidUnits = BigInt(paidAmount);
+  const instantRefundApplied = Boolean(taxBreakdown?.instantRefundApplied) || (paidUnits > 0n && paidUnits < grossSum);
+  const grossUnits = taxBreakdown?.instantRefundApplied ? BigInt(taxBreakdown.grossTotal) : grossSum;
+  const supplyUnits = taxBreakdown?.instantRefundApplied ? BigInt(taxBreakdown.supplyAmount) : sum(line => line.supply);
+  const vatUnits = taxBreakdown?.instantRefundApplied ? BigInt(taxBreakdown.vatAmount) : sum(line => line.tax);
+  const deductionUnits = taxBreakdown?.instantRefundApplied
+    ? BigInt(taxBreakdown.taxRefundDeduction)
+    : instantRefundApplied && grossUnits > paidUnits
+      ? grossUnits - paidUnits
+      : 0n;
+  const netUnits = taxBreakdown?.instantRefundApplied
+    ? BigInt(taxBreakdown.netPayable)
+    : instantRefundApplied
+      ? paidUnits
+      : grossSum;
   const refund = taxFreeShop ? lines.filter((_, index) => items[index].refund) : [];
+  // Allocate instant tax-free deduction across eligible lines so each item's "뺀 금액" reflects the real deduction.
+  const eligibleIndices = items.reduce<number[]>((acc, item, idx) => {
+    if (item.refund) acc.push(idx);
+    return acc;
+  }, []);
+  const targetIndices = eligibleIndices.length > 0 ? eligibleIndices : items.map((_, idx) => idx);
+  const targetTaxSum = targetIndices.reduce((acc, idx) => acc + lines[idx].tax, 0n);
+  const lineDeductions: bigint[] = items.map(() => 0n);
+  if (deductionUnits > 0n && targetIndices.length > 0) {
+    let remainingDeduction = deductionUnits;
+    targetIndices.forEach((idx, pos) => {
+      if (pos === targetIndices.length - 1) {
+        lineDeductions[idx] = remainingDeduction;
+      } else if (targetTaxSum > 0n) {
+        const share = (deductionUnits * lines[idx].tax) / targetTaxSum;
+        lineDeductions[idx] = share;
+        remainingDeduction -= share;
+      }
+    });
+  }
   const row = (label: string, value: string, strong = false) => <View style={styles.receiptRow}>
     <Text style={strong ? type.label : type.small}>{label}</Text><Text style={strong ? type.label : type.small}>{value}</Text></View>;
-  return <Card>
+  return <Card testID="order-receipt">
     <Text accessibilityRole="header" style={type.section}>영수증</Text>
     {items.map((item, index) => <View key={index} style={styles.receiptLine}>
       {row(`${item.name} ×${item.quantity}`, money(lines[index].total.toString()), true)}
@@ -281,15 +337,23 @@ function Receipt({items, money, token, taxFreeShop}: {items: NonNullable<OpenOrd
         {row(`${item.taxKind === 'exempt' ? '면세' : '부가세 10% 포함'}${item.refund && taxFreeShop ? ' · 외국인 환급 대상 물품' : ''}`, '')}
         {row('공급가액', money(lines[index].supply.toString()))}
         {row('세금', money(lines[index].tax.toString()))}
-        {row('뺀 금액', money('0'))}
+        {row('뺀 금액', lineDeductions[index] > 0n ? `-${money(lineDeductions[index].toString())}` : money('0'))}
       </>}
     </View>)}
-    {taxed && <>
-      {row('공급가액 합계', money(sum(line => line.supply).toString()))}
-      {row('세금 합계', money(sum(line => line.tax).toString()))}
+    {instantRefundApplied && row('총 주문 금액', money(grossUnits.toString()))}
+    {(taxed || instantRefundApplied) && <>
+      {row('공급가액 합계', money(supplyUnits.toString()))}
+      {row('세금 합계', money(vatUnits.toString()))}
     </>}
-    {row('낸 금액', money(sum(line => line.total).toString()), true)}
-    {refund.length > 0 && <View style={styles.refund}>
+    {instantRefundApplied && row('뺀 금액', `-${money(deductionUnits.toString())}`)}
+    {row('낸 금액', money(netUnits.toString()), true)}
+    {instantRefundApplied ? (
+      <View style={styles.refund} testID="order-receipt-instant-tax-free">
+        <Text style={type.label}>외국인 즉시 Tax-Free 차감</Text>
+        <Text style={type.small}>{`총 주문 금액 ${money(grossUnits.toString())} 중 부가세 ${money(vatUnits.toString())}에서 ${money(deductionUnits.toString())}을 즉시 차감하여 ${money(netUnits.toString())}을 결제했습니다.`}</Text>
+        {!!taxFreeShop && <Text style={type.small}>{`면세판매장 지정 번호 ${taxFreeShop}`}</Text>}
+      </View>
+    ) : refund.length > 0 && <View style={styles.refund}>
       <Text style={type.label}>외국인 세금 환급</Text>
       <Text style={type.small}>{`환급 대상 물품 ${money(sum(line => line.total, refund).toString())}. 이 화면과 여권을 매장 계산대에 보여 주면 환급 서류를 받을 수 있습니다(한 번 결제에 15,000원 이상). 구입일부터 3개월 안에 출국하며 물품을 가지고 나가야 환급되고, 환급액은 환급 창구의 수수료를 뺀 금액입니다.`}</Text>
       <Text style={type.small}>{`면세판매장 지정 번호 ${taxFreeShop} (매장이 적은 번호)`}</Text>

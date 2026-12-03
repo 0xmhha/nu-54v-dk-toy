@@ -38,7 +38,10 @@ int nu54_hw_v2_validate_btc_return(const nu54_hw_v2_return_btc_req *req, const n
 				   const nu54_btc_policy *btc_policy, nu54_btc_intent *intent);
 
 /* Read-only hardware telemetry hooks implemented in board_io.c / status_led.c (when built in app). */
+typedef void (*nu54_hw_v2_telemetry_cb_t)(void);
 void nu54_hw_v2_sw_telemetry(uint8_t *raw_mask, uint8_t *debounced_mask, uint8_t *chord_mask, uint16_t *last_hold_ms);
 void nu54_hw_v2_led_telemetry(uint8_t *led_mask, uint8_t *pattern_id);
+void nu54_hw_v2_sw_set_telemetry_cb(nu54_hw_v2_telemetry_cb_t cb);
+void nu54_hw_v2_led_set_telemetry_cb(nu54_hw_v2_telemetry_cb_t cb);
 
 #endif /* NU54_CORE_HW_V2_H */

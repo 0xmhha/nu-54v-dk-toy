@@ -167,29 +167,46 @@ func (l *RateLimiter) Refund(key string) {
 }
 
 // evict makes room for one new key when the table is full. It looks at a few keys (a map is walked in no fixed
-// order) and forgets those whose bucket is full again: forgetting them changes nothing. When none is, it forgets
-// the one that asked longest ago. A full table therefore never refuses a newcomer, and a client that keeps asking
-// while it is held back stays held back; what is given up is the count of a client that went quiet, which would
-// have had its allowance back after a while anyway. A sender that fills the table with keys of its own gains one
-// burst per key, as it would with a table of any size.
+// order) and forgets those whose bucket is full again: forgetting them changes nothing. Among non-full entries,
+// it prefers evicting the oldest non-held-back bucket (at least one token available) over a held-back one,
+// breaking timestamp ties in favor of higher refilled tokens. If the initial sample neither frees a full bucket
+// nor sees a non-held-back candidate, scanning continues until one is found or the table is exhausted. A full
+// table therefore never refuses a newcomer, and a client that keeps asking while it is held back stays held back;
+// what is given up is the count of a client that went quiet, which would have had its allowance back after a while
+// anyway. A sender that fills the table with keys of its own gains one burst per key, as it would with a table of
+// any size.
 func (l *RateLimiter) evict(now time.Time) {
-	var quietest string
-	var asked time.Time
+	var bestKey string
+	var bestAt time.Time
+	var bestRefilled float64
 	seen, freed := 0, false
 	for key, b := range l.clients {
-		if b.tokens+now.Sub(b.at).Seconds()*l.perSec >= l.burst {
+		refilled := b.tokens + now.Sub(b.at).Seconds()*l.perSec
+		if refilled >= l.burst {
 			delete(l.clients, key)
 			freed = true
-		} else if quietest == "" || b.at.Before(asked) {
-			quietest, asked = key, b.at
+		} else if bestKey == "" || betterEvictionCandidate(b.at, refilled, bestAt, bestRefilled) {
+			bestKey, bestAt, bestRefilled = key, b.at, refilled
 		}
-		if seen++; seen >= limiterSample {
+		if seen++; seen >= limiterSample && (freed || (bestKey != "" && bestRefilled >= 1)) {
 			break
 		}
 	}
-	if !freed && quietest != "" {
-		delete(l.clients, quietest)
+	if !freed && bestKey != "" {
+		delete(l.clients, bestKey)
 	}
+}
+
+func betterEvictionCandidate(at time.Time, refilled float64, bestAt time.Time, bestRefilled float64) bool {
+	candUnheld := refilled >= 1
+	bestUnheld := bestRefilled >= 1
+	if candUnheld != bestUnheld {
+		return candUnheld
+	}
+	if !at.Equal(bestAt) {
+		return at.Before(bestAt)
+	}
+	return refilled > bestRefilled
 }
 
 // recentSet remembers a bounded number of keys until a time each. The zero value is ready.

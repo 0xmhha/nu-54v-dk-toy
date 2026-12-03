@@ -37,6 +37,7 @@ import {
   HW_V2_OPCODES,
   isValidBtcReturnScript,
   MAX_ACCOUNTS_PER_CHAIN,
+  RETURN_BTC_PSBT_MAX,
   type ChainCode,
   type ReturnV2Request,
 } from "./wireCodec.ts";
@@ -911,7 +912,10 @@ export class HdSeedEngine {
     if (!this.#seed) throw new Error("NO_SEED");
     if (!this.hasAccount(CHAIN_CODE.BITCOIN_TESTNET, accountIndex)) throw new Error("BTC_ACCOUNT_INACTIVE");
     if (!isValidBtcReturnScript(registeredBtcReturnScript)) throw new Error("BTC_RETURN_UNSET");
-    if (psbt.length > 4096 || !equalBytes(psbt.subarray(0, 5), Uint8Array.of(0x70, 0x73, 0x62, 0x74, 0xff))) {
+    if (
+      psbt.length > RETURN_BTC_PSBT_MAX ||
+      !equalBytes(psbt.subarray(0, 5), Uint8Array.of(0x70, 0x73, 0x62, 0x74, 0xff))
+    ) {
       throw new Error("PSBT_MAGIC");
     }
     const pos = { offset: 5 };

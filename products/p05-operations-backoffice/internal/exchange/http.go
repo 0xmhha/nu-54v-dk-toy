@@ -303,7 +303,7 @@ func (e *Engine) HandleReverseSubmit(w http.ResponseWriter, r *http.Request) {
 		writeExchangeError(w, err)
 		return
 	}
-	writeExchangeJSON(w, http.StatusOK, map[string]any{
+	resp := map[string]any{
 		"redeemId":       order.RedeemID,
 		"txHash8283":     order.TxHash8283,
 		"txHash11155111": order.TxHash11155111,
@@ -311,7 +311,11 @@ func (e *Engine) HandleReverseSubmit(w http.ResponseWriter, r *http.Request) {
 		"usdcAmount":     order.USDCAmount,
 		"wonAmount":      order.WonAmount,
 		"errorReason":    order.ErrorReason,
-	})
+	}
+	if order.CompleteTxHash8283 != "" {
+		resp["completeTxHash8283"] = order.CompleteTxHash8283
+	}
+	writeExchangeJSON(w, http.StatusOK, resp)
 }
 
 // HandleOverview serves GET /v2/operations/exchange/overview.

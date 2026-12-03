@@ -48,7 +48,10 @@ const assignmentId = "00000000-0000-4000-8000-000000000099";
 const boardAddr = "0x1111111111111111111111111111111111111111";
 const returnEvmAddr = "0x2222222222222222222222222222222222222222";
 
-const zeroRes = buildRedeemWipePayload({
+const wipeNonce = "0x" + "ef".repeat(32);
+
+// Missing or zero wipeNonce rejected fail-closed when wipeAttestationHex is present
+const missingNonce = buildRedeemWipePayload({
   branchId,
   deviceId,
   assignmentId,
@@ -58,9 +61,36 @@ const zeroRes = buildRedeemWipePayload({
   residualWonAmount: "0",
   wipeAttestationHex: validHex,
 });
+assert.ok(missingNonce.error);
+
+const zeroNonce = buildRedeemWipePayload({
+  branchId,
+  deviceId,
+  assignmentId,
+  generation: "2",
+  boardAddr,
+  returnEvmAddr,
+  residualWonAmount: "0",
+  wipeNonce: "0x" + "00".repeat(32),
+  wipeAttestationHex: validHex,
+});
+assert.ok(zeroNonce.error);
+
+const zeroRes = buildRedeemWipePayload({
+  branchId,
+  deviceId,
+  assignmentId,
+  generation: "2",
+  boardAddr,
+  returnEvmAddr,
+  residualWonAmount: "0",
+  wipeNonce,
+  wipeAttestationHex: validHex,
+});
 assert.equal(zeroRes.error, undefined);
 assert.equal(zeroRes.path, `/v2/operations/rental/${branchId}/${deviceId}/redeem-wipe`);
 assert.equal(zeroRes.payload?.generation, 2);
+assert.equal(zeroRes.payload?.wipeNonce, wipeNonce);
 assert.equal(zeroRes.payload?.wipeAttestationHex, validHex);
 
 // Positive residual requires authNonce and eip3009AuthSig
@@ -85,9 +115,11 @@ const fullReverse = buildRedeemWipePayload({
   residualWonAmount: "1400000",
   authNonce: "0x" + "ab".repeat(32),
   eip3009AuthSig: "0x" + "cd".repeat(65),
+  wipeNonce,
   wipeAttestationHex: validHex,
 });
 assert.equal(fullReverse.error, undefined);
 assert.equal(fullReverse.payload?.residualWonAmount, "1400000");
 assert.equal(fullReverse.payload?.authNonce, "0x" + "ab".repeat(32));
 assert.equal(fullReverse.payload?.eip3009AuthSig, "0x" + "cd".repeat(65));
+assert.equal(fullReverse.payload?.wipeNonce, wipeNonce);

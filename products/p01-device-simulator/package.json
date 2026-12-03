@@ -1,0 +1,17 @@
+{
+  "name": "@nu54/p01-device-simulator",
+  "version": "1.0.0",
+  "private": true,
+  "license": "Apache-2.0",
+  "type": "module",
+  "description": "NU-54V-DK C-HAL Firmware-Parity Hardware Wallet Simulator & HTTP/WebSocket Bridge",
+  "scripts": {
+    "type-check": "../../node_modules/.bin/tsc --noEmit && ../../node_modules/.bin/tsc -p tsconfig.test.json --noEmit",
+    "lint": "../../node_modules/.bin/tsc --noEmit && ../../node_modules/.bin/tsc -p tsconfig.test.json --noEmit",
+    "test": "node --experimental-strip-types --no-warnings --test test/*.test.ts",
+    "start": "node --experimental-strip-types --no-warnings bridge/server.ts"
+  },
+  "engines": {
+    "node": ">=22.0.0"
+  }
+}

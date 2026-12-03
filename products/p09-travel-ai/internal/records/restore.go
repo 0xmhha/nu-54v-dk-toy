@@ -72,7 +72,7 @@ func (f Fence) valid() bool {
 			return false
 		}
 		switch *f.ObjectKind {
-		case "record", "job", "review", "itinerary", "visit-claim":
+		case "record", "job", "review", "itinerary", "visit-claim", "profile", "concierge", "memory", "recap":
 			return true
 		}
 	}

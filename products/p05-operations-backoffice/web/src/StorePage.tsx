@@ -1,14 +1,25 @@
 import { useEffect, useState } from "react";
+import { apiFetch, safeJson } from "./api";
 import { hoursLines, storePageForm, storePageProblem, storePageReach, storePageWire, weekdays, type StorePageForm, type StorePageSaved } from "./storePageForm";
 
 const pageUrl = (branch: string) => `/v2/operations/store-page/${encodeURIComponent(branch)}`;
 
-async function send(path: string, body?: unknown): Promise<StorePageSaved> {
-  const reply = await fetch(path, body === undefined ? { credentials: "same-origin" } : {
-    method: "POST", credentials: "same-origin", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body),
-  });
+async function send(path: string, body?: unknown, signal?: AbortSignal): Promise<StorePageSaved> {
+  const reply = await apiFetch(
+    path,
+    body === undefined
+      ? { signal }
+      : {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(body),
+          signal,
+        }
+  );
   if (!reply.ok) throw new Error(reply.status === 400 ? "INVALID" : reply.status === 404 ? "DENIED" : "UNKNOWN");
-  return reply.json();
+  const parsed = await safeJson<StorePageSaved>(reply);
+  if (!parsed) throw new Error("UNKNOWN");
+  return parsed;
 }
 
 const when = (at: string, zone: string) =>
@@ -23,10 +34,19 @@ export function StorePage({ branch, zone }: { branch: string; zone: string }) {
 
   const show = (page: StorePageSaved) => { setSaved(page); setForm(storePageForm(page)); };
   useEffect(() => {
+    const controller = new AbortController();
     setSaved(undefined);
     setForm(undefined);
     setNotice("");
-    send(pageUrl(branch)).then(show, () => setNotice("매장 화면을 읽지 못했습니다."));
+    send(pageUrl(branch), undefined, controller.signal).then(
+      (page) => {
+        if (!controller.signal.aborted) show(page);
+      },
+      () => {
+        if (!controller.signal.aborted) setNotice("매장 화면을 읽지 못했습니다.");
+      }
+    );
+    return () => controller.abort();
   }, [branch]);
 
   if (!saved || !form)
