@@ -115,7 +115,7 @@ NU-54V-DK로 가맹점을 검증하는 결제 서명 기기를 만드는 과정�
 | 06 | W9 (10/29~11/4) | [페어링 없는 결제 요청을 어떻게 보호할까](../../publish/06-unpaired-payment-channel.md) | [How Do We Protect Payment Requests Without Pairing?](../../publish/06-unpaired-payment-channel-en.md) | 폰 본딩과 키오스크 보안 채널, 가맹점 검증·GCM 번호·변조 거절과 실제 수정 이력. 10/1 평문 개발 실행·10/5 채널 실기·11/9 호스트 재시험을 구분 | 한글·영문 공개 발행 · 2026-11-09 · 언어별 그림 3장·주제 5개 |
 | 07 | W10 (11/5~11/11) | [결제 기기를 반납하면 남은 잔액은 어떻게 돌려줄까](../../publish/07-rental-return.md) | [What Happens to the Remaining Balance When a Payment Device Is Returned?](../../publish/07-rental-return-en.md) | 계정 종료 확정→초기화와 별도의 지연 지급, 중단 후 재실행. 실제 코드·10/3 부분 실행·11/9 기존 시험을 구분. 출금 CLI·반납 보안 채널·응답 유실·실기 통합 한계 포함 | 한글·영문 공개 발행 · 2026-11-20 · 언어별 그림·캡션 3개·주제 5개 · 메일 알림 해제 |
 | 08 | W11 (11/12~11/18) | [폰에 뜬 결제 내용과 승인 버튼은 어떻게 연결될까](../../publish/08-payment-confirmation.md) | [How Does the Phone's Payment Display Connect to the Approval Button?](../../publish/08-payment-confirmation-en.md) | confirm.show 출처·금액 버림·버튼과 최종 결과 구분·10초/120초 시간 제한. 실제 실패와 수정 이력, 결과 전달의 조기 반환, 미실행 실기·연속20회 조건 | 한글·영문 Medium 초안 저장 · 2026-11-20 · 언어별 도식·코드 3개·주제 5개 · 미발행 |
-| 09 | W12 (11/19~11/25) | 12주 제작기를 마치며: 만든 것과 남은 것 | Wrapping Up Twelve Weeks: What We Built and What Remains | 최종 시연, 통과·미통과 항목, 줄인 범위, 다음 단계. 프로젝트 저장소 링크는 이 마지막 편에서 공개 | 계획 · 최종 결과 확인 후 작성 |
+| 09 | W12 (11/19~11/25) | [하드웨어 지갑, 사지 않고 만들 수 있을까: 12주 제작기를 마치며](../../publish/09-build-your-own-hardware-wallet.md) | 영문 원고 미작성 | 개발 보드로 만든 결제용 지갑, KRWC 결제 장면, 완제품과 다른 점, 남은 일. 프로젝트 저장소 링크는 이 마지막 편에서 공개 | 한글 로컬 사전 원고 · 영상·캡처 대기 |
 
 ### 공개된 글
 
@@ -126,6 +126,7 @@ NU-54V-DK로 가맹점을 검증하는 결제 서명 기기를 만드는 과정�
 
 - 06편: [한글판](https://medium.com/@bc.0x4861/nu-54v-dk-06-%ED%8E%98%EC%96%B4%EB%A7%81-%EC%97%86%EB%8A%94-%EA%B2%B0%EC%A0%9C-%EC%9A%94%EC%B2%AD%EC%9D%84-%EC%96%B4%EB%96%BB%EA%B2%8C-%EB%B3%B4%ED%98%B8%ED%95%A0%EA%B9%8C-47fb51c55155), [영문판](https://medium.com/@bc.0x4861/nu-54v-dk-06-how-do-we-protect-payment-requests-without-pairing-22878f0edd1c). 2026-11-09 공개 발행과 각 판본의 그림 3장·캡션·주제 5개를 확인했다.
 - 07편: [한글판](https://medium.com/@bc.0x4861/nu-54v-dk-07-%EA%B2%B0%EC%A0%9C-%EA%B8%B0%EA%B8%B0%EB%A5%BC-%EB%B0%98%EB%82%A9%ED%95%98%EB%A9%B4-%EB%82%A8%EC%9D%80-%EC%9E%94%EC%95%A1%EC%9D%80-%EC%96%B4%EB%96%BB%EA%B2%8C-%EB%8F%8C%EB%A0%A4%EC%A4%84%EA%B9%8C-3a73bf020a2a), [영문판](https://medium.com/@bc.0x4861/nu-54v-dk-07-what-happens-to-the-remaining-balance-when-a-payment-device-is-returned-1aac2d2fe855). 2026-11-20 태그 5개를 유지하고 구독자 메일 알림을 끈 상태로 두 판본을 공개 발행했다.
+- 08편: [한글판](https://medium.com/@bc.0x4861/nu-54v-dk-08-%ED%8F%B0%EC%97%90-%EB%9C%AC-%EA%B2%B0%EC%A0%9C-%EB%82%B4%EC%9A%A9%EA%B3%BC-%EC%8A%B9%EC%9D%B8-%EB%B2%84%ED%8A%BC%EC%9D%80-%EC%96%B4%EB%96%BB%EA%B2%8C-%EC%97%B0%EA%B2%B0%EB%90%A0%EA%B9%8C-bd661de466df), [영문판](https://medium.com/@bc.0x4861/nu-54v-dk-08-how-does-the-phones-payment-display-connect-to-the-approval-button-eca90e4b3587). 2026-11-25 공개
 
 ### 03편 원고 구성
 
