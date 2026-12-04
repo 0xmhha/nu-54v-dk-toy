@@ -17,8 +17,6 @@ import {
   AccessibilityInfo,
   AppState,
   Linking,
-  PermissionsAndroid,
-  Platform,
   Pressable,
   ScrollView,
   StyleSheet,
@@ -91,6 +89,7 @@ import {
 import Http from '../specs/NativeCommerceHttp.ts';
 import Vault from '../specs/NativeKioskVault.ts';
 import Nearby from '../specs/NativeNearby.ts';
+import { requestKioskBlePermissions } from './blePermissions.ts';
 import {
   STAFF_IDLE_MS,
   STAFF_PIN_MAX_LENGTH,
@@ -977,19 +976,8 @@ export function MerchantScreen({ legacy }: { legacy?: () => void }) {
     });
     let open = true;
     (async () => {
-      if (Platform.OS === 'android' && Number(Platform.Version) >= 31) {
-        const required = [
-          PermissionsAndroid.PERMISSIONS.BLUETOOTH_ADVERTISE,
-          PermissionsAndroid.PERMISSIONS.BLUETOOTH_CONNECT,
-        ];
-        const grants = await PermissionsAndroid.requestMultiple(required);
-        if (
-          required.some(
-            permission =>
-              grants[permission] !== PermissionsAndroid.RESULTS.GRANTED,
-          )
-        )
-          throw new Error('NEARBY_PERMISSION');
+      if (!(await requestKioskBlePermissions('nearby'))) {
+        throw new Error('NEARBY_PERMISSION');
       }
       await module.configure(nearbyProfile);
       if (open) await module.start();
@@ -1849,14 +1837,8 @@ export function MerchantScreen({ legacy }: { legacy?: () => void }) {
       await clearFinishedPayment(current);
       return;
     }
-    if (Platform.OS === 'android' && Number(Platform.Version) >= 31) {
-      const needed = [
-        PermissionsAndroid.PERMISSIONS.BLUETOOTH_SCAN,
-        PermissionsAndroid.PERMISSIONS.BLUETOOTH_CONNECT,
-      ];
-      const grants = await PermissionsAndroid.requestMultiple(needed);
-      if (needed.some(p => grants[p] !== PermissionsAndroid.RESULTS.GRANTED))
-        throw new Error('PAYMENT_PERMISSION');
+    if (!(await requestKioskBlePermissions('scanBoards'))) {
+      throw new Error('PAYMENT_PERMISSION');
     }
     if (active.current !== visible) return;
     if (abortRef.current) throw new Error('PAYMENT_SCOPE');

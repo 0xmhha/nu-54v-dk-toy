@@ -1,5 +1,6 @@
 const path = require('path');
 const {approvedOrigin} = require('./build-tools/public-travel-origin');
+const {devOrigin} = require('./build-tools/dev-travel-origin');
 const {customerOrderBuild} = require('./build-tools/customer-order-build');
 const {enrollmentAuthorities} = require('./build-tools/enrollment-authority');
 const {getDefaultConfig, mergeConfig} = require('@react-native/metro-config');
@@ -9,7 +10,8 @@ const workspaceRoot = path.resolve(__dirname, '../..');
 
 const config = {
   // A bundle made for one set of bound values is never reused for another.
-  cacheVersion: `p09:${approvedOrigin(process.env.NU54_P09_PUBLIC_ORIGIN)}|order:${JSON.stringify(customerOrderBuild(process.env.NU54_CUSTOMER_ORDER_BUILD))}` +
+  cacheVersion: `p09:${approvedOrigin(process.env.NU54_P09_PUBLIC_ORIGIN)}|p09-dev:${devOrigin(process.env.NU54_P09_DEV_ORIGIN)}` +
+    `|order:${JSON.stringify(customerOrderBuild(process.env.NU54_CUSTOMER_ORDER_BUILD))}` +
     `|authority:${enrollmentAuthorities(process.env.NU54_INSTALL_AUTHORITY_HEX)?.join(',') ?? ''}`,
   watchFolders: [workspaceRoot],
   resolver: {
