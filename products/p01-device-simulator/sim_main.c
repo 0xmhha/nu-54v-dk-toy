@@ -653,6 +653,28 @@ static void init_v1_session(void)
 	s_v1_initialized = true;
 }
 
+/* ---- Sim Device ID ---- */
+
+#define SIM_HW_UID_SIZE 16u
+static const char k_sim_device_id_prefix[] = "nu54-sim-device:";
+
+/* The board's 32B device ID: SHA-256("nu54-sim-device:" || lowercase hex hwUid).
+ * The owner GATT bridge reports the same value as the board's device (deviceId32 in
+ * bridge/ownerGattSession.ts), as a real board names itself after the ID it reports.
+ * Keep the two derivations identical, or the "NU54 <6hex>" name stops matching the
+ * ID suffix the app tells the user to compare with the board label. */
+static int derive_sim_device_id(const uint8_t hw_uid[SIM_HW_UID_SIZE], uint8_t out[32])
+{
+	const size_t prefix_len = sizeof(k_sim_device_id_prefix) - 1u;
+	uint8_t msg[sizeof(k_sim_device_id_prefix) - 1u + 2u * SIM_HW_UID_SIZE];
+	char uid_hex[2u * SIM_HW_UID_SIZE + 1u];
+
+	hal_hex_encode(hw_uid, SIM_HW_UID_SIZE, uid_hex);
+	memcpy(msg, k_sim_device_id_prefix, prefix_len);
+	memcpy(msg + prefix_len, uid_hex, 2u * SIM_HW_UID_SIZE);
+	return hal_crypto_sha256(msg, sizeof(msg), out);
+}
+
 /* ---- Boot Sequence (main.c:140 Fail-Closed Parity) ---- */
 
 static int boot_sequence(bool is_reboot)
@@ -721,10 +743,14 @@ static int boot_sequence(bool is_reboot)
 	hal_panel_set_device_mode(s_mode_state.device_mode);
 	hal_panel_pin_load_from_its();
 
-	/* Derive stable 32B device ID for H-05 advertising name "NU54 <last6hex>" */
+	/* H-05 advertising name "NU54 <last6hex>" comes from the same device ID the app is told. */
 	uint8_t dev_id32[32];
-	memset(dev_id32, 0, sizeof(dev_id32));
-	memcpy(dev_id32 + 16, s_mode_state.hw_uid, 16);
+	if (derive_sim_device_id(s_mode_state.hw_uid, dev_id32) != 0) {
+		s_boot_failed_closed = true;
+		hal_panel_set_led_pattern(NU54_LED_PAT_FAILED, 25);
+		hal_ble_set_disabled(true);
+		return -1;
+	}
 	hal_ble_init(dev_id32, s_mode_state.device_mode == NU54_DEVICE_MODE_FACTORY);
 	init_v1_session();
 	return 0;

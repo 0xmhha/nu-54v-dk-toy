@@ -3,7 +3,7 @@
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { createPrivateKey, createPublicKey, generateKeyPairSync, sign as cryptoSign } from "node:crypto";
+import { createHash, createPrivateKey, createPublicKey, generateKeyPairSync, sign as cryptoSign } from "node:crypto";
 import { rmSync } from "node:fs";
 import { resolve } from "node:path";
 import { Duplex } from "node:stream";
@@ -142,7 +142,9 @@ test("bridge refuses non-loopback host, serves /healthz, /v2/sim/state, GET / ze
 
     // Verify H-05 advertising payload in state
     const advObj = sBody.adv as Record<string, unknown>;
-    assert.equal(advObj.name, "NU54 a1b2c3");
+    // The name ends like the device ID the owner GATT bridge reports (SHA-256 of the prefixed hwUid).
+    const deviceIdHex = createHash("sha256").update("nu54-sim-device:11223344556677889900aabbcca1b2c3").digest("hex");
+    assert.equal(advObj.name, `NU54 ${deviceIdHex.slice(-6)}`);
     assert.equal(advObj.makerHex, "4e3500");
     assert.equal(advObj.windowOpen, false);
 
