@@ -742,31 +742,51 @@ export function WalletHome({rental, orders, permission, honorExistingRental, onP
                 (current.state === 'active' && current.generation === BigInt(checkpoint.claim.generation + 1))))
             throw new Error('INSTALL_PROOF_STALE');
         }
-        const confirm = () => waitOnBoard({
-          flow: 'register',
-          step: 'approve',
-          title: '보드에서 SW1을 짧게 누르세요',
-          note: '보드 ID 끝 6자리가 라벨과 같으면 SW1을 짧게 눌러 승인하고, 다르면 SW2로 거절하세요. 이어서 PIN 4자리를 두 번 입력합니다.',
-        }, '보드에서 SW1을 눌러 등록을 승인하세요.');
+        const regStage = {current: 'register' as 'register' | 'clock' | 'confirm'};
+        const clearClockCheck = () => setCheck(previous => previous?.stage === 'clock' ? undefined : previous);
+        const onClock = () => {
+          regStage.current = 'clock';
+          setCheck({stage: 'clock'});
+        };
+        const confirm = () => {
+          regStage.current = 'confirm';
+          clearClockCheck();
+          waitOnBoard({
+            flow: 'register',
+            step: 'approve',
+            title: '보드에서 SW1을 짧게 누르세요',
+            note: '보드 ID 끝 6자리가 라벨과 같으면 SW1을 짧게 눌러 승인하고, 다르면 SW2로 거절하세요. 이어서 PIN 4자리를 두 번 입력합니다.',
+          }, '보드에서 SW1을 눌러 등록을 승인하세요.');
+        };
         // The board says when SW1 was taken (firmware 0b83272b); a board that does not say so keeps the approval step.
-        const pinStarted = () => waitOnBoard({flow:'register',step:'pin',title:'보드에서 PIN을 정하세요',
-          substeps:['처음 입력','같은 PIN 한 번 더(확인)'],
-          note:'앱은 보드가 몇 번째 입력을 기다리는지 볼 수 없습니다. 보드가 두 번째 입력을 기다리면 같은 PIN을 다시 입력하세요.'},'보드에서 PIN을 정하세요');
+        const pinStarted = () => {
+          regStage.current = 'confirm';
+          clearClockCheck();
+          waitOnBoard({flow:'register',step:'pin',title:'보드에서 PIN을 정하세요',
+            substeps:['처음 입력','같은 PIN 한 번 더(확인)'],
+            note:'앱은 보드가 몇 번째 입력을 기다리는지 볼 수 없습니다. 보드가 두 번째 입력을 기다리면 같은 PIN을 다시 입력하세요.'},'보드에서 PIN을 정하세요');
+        };
         // A board that reports the PIN entry (firmware 4ce7a320) says which entry and how many digits are kept, never a digit.
-        const pinProgress = (pin: {entry: 1 | 2; kept: number}) => waitOnBoard({flow:'register',step:'pin',title:'보드에서 PIN을 정하세요',
-          substeps:['처음 입력','같은 PIN 한 번 더(확인)'],pin,
-          note:pin.entry === 2 || pin.kept === 4 ? '같은 PIN을 한 번 더 입력하세요' : 'PIN 4자리를 입력하세요. 앱에는 입력한 자리 수만 보이고 숫자는 보이지 않습니다.'},'보드에서 PIN을 정하세요');
+        const pinProgress = (pin: {entry: 1 | 2; kept: number}) => {
+          regStage.current = 'confirm';
+          clearClockCheck();
+          waitOnBoard({flow:'register',step:'pin',title:'보드에서 PIN을 정하세요',
+            substeps:['처음 입력','같은 PIN 한 번 더(확인)'],pin,
+            note:pin.entry === 2 || pin.kept === 4 ? '같은 PIN을 한 번 더 입력하세요' : 'PIN 4자리를 입력하세요. 앱에는 입력한 자리 수만 보이고 숫자는 보이지 않습니다.'},'보드에서 PIN을 정하세요');
+        };
         const before = action === 'register' ? await session.status() : undefined;
         const starting = before?.state === 'new' || before?.state === 'released';
         if (starting && (currentStorage.current?.verified || currentStorage.current?.spendingBoard)) await forgetBoardAccount();
         let confirmed: OwnerStatus;
         try {
-          confirmed = action === 'register' ? await session.register(confirm, () => setCheck({stage:'clock'}), pinStarted, pinProgress)
+          confirmed = action === 'register' ? await session.register(confirm, onClock, pinStarted, pinProgress)
             : action === 'revoke' ? await session.revoke(confirm) : await session.status();
         } catch (error) {
           if (action === 'register' && session.registrationRefused) {
             refused = true;
             setCheck({stage:'failed',at:'register',reason:registrationWindowSentence});
+          } else if (action === 'register' && regStage.current === 'clock') {
+            setCheck({stage:'failed',at:'clock',reason:boardCheckReason('clock', error)});
           }
           throw error;
         }
@@ -862,6 +882,11 @@ export function WalletHome({rental, orders, permission, honorExistingRental, onP
             : '기기 상태를 확인했습니다. 새 기기라면 등록을 시작할 수 있습니다.');
         }
         showTop();
+      } catch (error) {
+        setCheck(previous => previous && previous.stage !== 'failed' && boardCheckBusy(previous)
+          ? {stage: 'failed', at: previous.stage, reason: boardCheckReason(previous.stage, error)}
+          : previous);
+        throw error;
       } finally {
         if (connection.current === session) {
           session.close();
@@ -1963,7 +1988,7 @@ export function WalletHome({rental, orders, permission, honorExistingRental, onP
         {t('보드 ID 끝자리')} {boardIdSuffix(profile.device)}. {t('보드 라벨의 끝 6자리와 같은지 확인하세요.')}
         {!boardRegistered && status?.state !== 'active' ? ` ${t('다르면 보드에서 SW2를 눌러 거절하세요.')}` : ''}
       </Text>}
-      {isOwner && !!boardWait && checkLine}
+      {isOwner && !!boardWait && boardWait.step === 'working' && checkLine}
       {displayBinding && <View>
         <Action title={showDisplayBinding ? (language==='ko'?'요청 정보 숨기기':'Hide private request') :
           (language==='ko'?'독립 표시 요청 정보 보기':'Show private request for independent display')}

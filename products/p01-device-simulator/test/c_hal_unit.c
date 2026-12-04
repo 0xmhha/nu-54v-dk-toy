@@ -561,6 +561,209 @@ static void test_hd_eip712_attestation_and_crypto(void)
 	puts("ok [6] BIP-39/32 HD + EIP-712 + 120B Ed25519 attestation + clock_skew + HKDF/AES-GCM");
 }
 
+/* ---- 7. Interactive Button-Driven PIN Entry Engine (nu54_pin_entry.c) ---- */
+typedef struct {
+	char state[16];
+	uint8_t entry;
+	uint8_t kept;
+	uint8_t current_digit;
+	bool two_pass;
+	bool notify_v2;
+	char action[16];
+	char error[32];
+	char pin[NU54_PIN_LEN + 1];
+} pin_ev_rec_t;
+
+typedef struct {
+	pin_ev_rec_t items[128];
+	size_t count;
+} pin_ev_log_t;
+
+static void pin_progress_spy(const hal_pin_entry_progress_t *ev, void *ctx)
+{
+	pin_ev_log_t *log = (pin_ev_log_t *)ctx;
+	assert(log->count < sizeof(log->items) / sizeof(log->items[0]));
+	pin_ev_rec_t *r = &log->items[log->count++];
+	memset(r, 0, sizeof(*r));
+	snprintf(r->state, sizeof(r->state), "%s", ev->state ? ev->state : "");
+	r->entry = ev->entry;
+	r->kept = ev->kept;
+	r->current_digit = ev->current_digit;
+	r->two_pass = ev->two_pass;
+	r->notify_v2 = ev->notify_v2;
+	snprintf(r->action, sizeof(r->action), "%s", ev->action ? ev->action : "");
+	if (ev->error) snprintf(r->error, sizeof(r->error), "%s", ev->error);
+	memcpy(r->pin, ev->pin, sizeof(r->pin));
+}
+
+static void click_btn_pin(uint8_t sw, bool expect_consumed)
+{
+	hal_clock_advance_ms(50);
+	hal_gesture_t g = hal_panel_press_button(sw, 80);
+	assert(g == HAL_GESTURE_CLICK);
+	assert(hal_panel_pin_entry_handle_button(sw, g) == expect_consumed);
+}
+
+static void enter_digits_via_buttons(const char *digits4)
+{
+	for (size_t i = 0; i < NU54_PIN_LEN; ++i) {
+		int taps = digits4[i] - '0';
+		for (int k = 0; k < taps; ++k) {
+			click_btn_pin(1u, true);
+		}
+		click_btn_pin(3u, true);
+	}
+}
+
+static void test_interactive_pin_entry(void)
+{
+	hal_clock_init(1764720000u, 0);
+	assert(hal_its_open(NULL) == 0);
+	hal_panel_init();
+
+	pin_ev_log_t log;
+	memset(&log, 0, sizeof(log));
+	hal_panel_set_pin_entry_cb(pin_progress_spy, &log);
+
+	/* Inactive session ignores button clicks */
+	assert(!hal_panel_pin_entry_active());
+	click_btn_pin(1u, false);
+	assert(log.count == 0);
+
+	/* 1) 2-pass button entry: 1593 x 2 */
+	hal_panel_pin_entry_start(true, true);
+	assert(hal_panel_pin_entry_active());
+	/* Non-click gestures & SW4 ignored while active */
+	assert(!hal_panel_pin_entry_handle_button(4u, HAL_GESTURE_CLICK));
+	assert(!hal_panel_pin_entry_handle_button(1u, HAL_GESTURE_LONG));
+
+	enter_digits_via_buttons("1593");
+	assert(hal_panel_pin_entry_active());
+	enter_digits_via_buttons("1593");
+	assert(!hal_panel_pin_entry_active());
+
+	/* Verify exact sequence: 1 start + (2+6+10+4) + 1 start + (2+6+10+4) + 1 done = 47 events */
+	assert(log.count == 47u);
+	assert(strcmp(log.items[0].state, "entering") == 0 && log.items[0].entry == 1 && log.items[0].kept == 0 &&
+	       log.items[0].notify_v2 && strcmp(log.items[0].action, "start") == 0);
+	/* Digit '1' tap + next */
+	assert(log.items[1].entry == 1 && log.items[1].kept == 0 && log.items[1].current_digit == 1 &&
+	       !log.items[1].notify_v2 && strcmp(log.items[1].action, "tap") == 0);
+	assert(log.items[2].entry == 1 && log.items[2].kept == 1 && log.items[2].current_digit == 0 &&
+	       log.items[2].notify_v2 && strcmp(log.items[2].action, "next") == 0);
+	/* End of pass 1: kept=4 (next) followed immediately by pass 2 start */
+	assert(log.items[22].entry == 1 && log.items[22].kept == 4 && log.items[22].notify_v2 &&
+	       strcmp(log.items[22].action, "next") == 0);
+	assert(log.items[23].entry == 2 && log.items[23].kept == 0 && log.items[23].notify_v2 &&
+	       strcmp(log.items[23].action, "start") == 0);
+	/* End of pass 2: kept=4 (next) followed by done with pin="1593" */
+	assert(log.items[45].entry == 2 && log.items[45].kept == 4 && log.items[45].notify_v2 &&
+	       strcmp(log.items[45].action, "next") == 0);
+	assert(strcmp(log.items[46].state, "done") == 0 && log.items[46].entry == 2 && log.items[46].kept == 4 &&
+	       !log.items[46].notify_v2 && strcmp(log.items[46].action, "done") == 0 &&
+	       log.items[46].error[0] == '\0' && strcmp(log.items[46].pin, "1593") == 0);
+	for (size_t i = 0; i + 1 < log.count; ++i) {
+		assert(log.items[i].pin[0] == '\0');
+	}
+
+	/* 2) SW2 clear resets kept to 0 with notify_v2=true + 10-tap wraps 9->0 */
+	memset(&log, 0, sizeof(log));
+	hal_panel_pin_entry_start(false, false);
+	click_btn_pin(1u, true);
+	click_btn_pin(3u, true); /* kept=1 */
+	click_btn_pin(1u, true);
+	click_btn_pin(3u, true); /* kept=2 */
+	click_btn_pin(2u, true); /* SW2 clear */
+	assert(log.items[log.count - 1].entry == 1 && log.items[log.count - 1].kept == 0 &&
+	       log.items[log.count - 1].current_digit == 0 && log.items[log.count - 1].notify_v2 &&
+	       strcmp(log.items[log.count - 1].action, "clear") == 0);
+	/* 10 taps on digit 0 wraps back to 0 -> "0000" allowed in single-pass non-virgin unlock */
+	for (int k = 0; k < 10; ++k) click_btn_pin(1u, true);
+	assert(log.items[log.count - 1].current_digit == 0);
+	click_btn_pin(3u, true); /* digit 1 = '0', kept = 1 */
+	click_btn_pin(3u, true); /* digit 2 = '0', kept = 2 */
+	click_btn_pin(3u, true); /* digit 3 = '0', kept = 3 */
+	click_btn_pin(3u, true); /* digit 4 = '0', kept = 4 -> done */
+	assert(!hal_panel_pin_entry_active());
+	assert(strcmp(log.items[log.count - 1].state, "done") == 0);
+	assert(strcmp(log.items[log.count - 1].pin, "0000") == 0);
+
+	/* Cancel & power cycle clear active session and PIN LED pattern */
+	hal_panel_pin_entry_start(true, true);
+	assert(hal_panel_pin_entry_active());
+	hal_panel_pin_entry_cancel();
+	assert(!hal_panel_pin_entry_active());
+	assert(hal_panel_led_pattern() == NU54_LED_PAT_OFF);
+
+	hal_panel_pin_entry_start(true, true);
+	assert(hal_panel_pin_entry_active());
+	hal_panel_on_power_cycle();
+	assert(!hal_panel_pin_entry_active());
+	assert(hal_panel_led_pattern() == NU54_LED_PAT_OFF);
+
+	/* Verify single-pass non-virgin unlock accepts existing weak PIN ("1111") without PIN_WEAK */
+	memset(&log, 0, sizeof(log));
+	hal_panel_pin_entry_start(false, false);
+	enter_digits_via_buttons("1111");
+	assert(!hal_panel_pin_entry_active());
+	assert(strcmp(log.items[log.count - 1].state, "done") == 0);
+	assert(strcmp(log.items[log.count - 1].pin, "1111") == 0);
+
+	/* 3) Weak PIN (1234 and 1111) fails at end of pass 1 with error="PIN_WEAK" */
+	const char *weak_pins[] = {"1234", "1111"};
+	for (size_t w = 0; w < 2; ++w) {
+		memset(&log, 0, sizeof(log));
+		hal_panel_pin_entry_start(true, true);
+		enter_digits_via_buttons(weak_pins[w]);
+		assert(!hal_panel_pin_entry_active());
+		assert(log.count >= 2u);
+		assert(log.items[log.count - 2].entry == 1 && log.items[log.count - 2].kept == 4 &&
+		       log.items[log.count - 2].notify_v2 && strcmp(log.items[log.count - 2].action, "next") == 0);
+		assert(strcmp(log.items[log.count - 1].state, "error") == 0 &&
+		       log.items[log.count - 1].entry == 1 && log.items[log.count - 1].kept == 4 &&
+		       !log.items[log.count - 1].notify_v2 &&
+		       strcmp(log.items[log.count - 1].action, "error") == 0 &&
+		       strcmp(log.items[log.count - 1].error, "PIN_WEAK") == 0 &&
+		       log.items[log.count - 1].pin[0] == '\0');
+	}
+
+	/* 4) Mismatched pass 2 (1593 then 1594) fails with error="PIN_MISMATCH" */
+	memset(&log, 0, sizeof(log));
+	hal_panel_pin_entry_start(true, true);
+	enter_digits_via_buttons("1593");
+	assert(hal_panel_pin_entry_active());
+	enter_digits_via_buttons("1594");
+	assert(!hal_panel_pin_entry_active());
+	assert(strcmp(log.items[log.count - 1].state, "error") == 0 &&
+	       log.items[log.count - 1].entry == 2 && log.items[log.count - 1].kept == 4 &&
+	       !log.items[log.count - 1].notify_v2 &&
+	       strcmp(log.items[log.count - 1].action, "error") == 0 &&
+	       strcmp(log.items[log.count - 1].error, "PIN_MISMATCH") == 0 &&
+	       log.items[log.count - 1].pin[0] == '\0');
+
+	/* 5) Idle timeout (>20s = NU54_PIN_PRESS_MS) + hal_panel_pin_entry_poll() emits error="PIN_TIMEOUT" */
+	memset(&log, 0, sizeof(log));
+	hal_panel_pin_entry_start(true, true);
+	click_btn_pin(1u, true);
+	click_btn_pin(3u, true); /* kept=1 */
+	hal_clock_advance_ms(NU54_PIN_PRESS_MS);
+	hal_panel_pin_entry_poll();
+	assert(hal_panel_pin_entry_active()); /* exactly 20000ms is not timed out yet */
+	hal_clock_advance_ms(1u);
+	hal_panel_pin_entry_poll();
+	assert(!hal_panel_pin_entry_active());
+	assert(strcmp(log.items[log.count - 1].state, "error") == 0 &&
+	       log.items[log.count - 1].entry == 1 && log.items[log.count - 1].kept == 1 &&
+	       !log.items[log.count - 1].notify_v2 &&
+	       strcmp(log.items[log.count - 1].action, "error") == 0 &&
+	       strcmp(log.items[log.count - 1].error, "PIN_TIMEOUT") == 0 &&
+	       log.items[log.count - 1].pin[0] == '\0');
+
+	hal_panel_set_pin_entry_cb(NULL, NULL);
+	hal_its_close();
+	puts("ok [7] interactive button-driven PIN entry (2-pass, SW2 clear, PIN_WEAK, PIN_MISMATCH, PIN_TIMEOUT)");
+}
+
 int main(void)
 {
 	assert(hal_crypto_init() == 0);
@@ -570,7 +773,8 @@ int main(void)
 	test_flash_0x5575_crash_recovery_and_refuse_erase();
 	test_ble_adv_h05_h06_and_framing();
 	test_hd_eip712_attestation_and_crypto();
+	test_interactive_pin_entry();
 	hal_crypto_shutdown();
-	puts("ALL C-HAL UNIT TESTS PASSED (6/6)");
+	puts("ALL C-HAL UNIT TESTS PASSED (7/7)");
 	return 0;
 }

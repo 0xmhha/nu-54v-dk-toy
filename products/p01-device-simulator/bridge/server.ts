@@ -448,6 +448,23 @@ export function createSimBridgeServer(options: SimBridgeServerOptions = {}): Sim
     );
   });
 
+  const unsubPinProgress = client.onPinProgress((ev) => {
+    broadcastV2Json(
+      {
+        type: "pin_progress",
+        state: ev.state,
+        entry: ev.entry,
+        kept: ev.kept,
+        twoPass: ev.twoPass,
+        notifyV2: ev.notifyV2,
+        ...(ev.currentDigit !== undefined ? { currentDigit: ev.currentDigit } : {}),
+        ...(ev.action !== undefined ? { action: ev.action } : {}),
+        ...(ev.error !== undefined ? { error: ev.error } : {}),
+      },
+      false,
+    );
+  });
+
   const unsubLed = client.onLedChanged((ev) => {
     broadcastV2Json(
       {
@@ -1051,6 +1068,7 @@ export function createSimBridgeServer(options: SimBridgeServerOptions = {}): Sim
     unsubTel();
     unsubAdv();
     unsubPin();
+    unsubPinProgress();
     unsubLed();
     unsubV1Tx();
     for (const c of [...wsClients]) {

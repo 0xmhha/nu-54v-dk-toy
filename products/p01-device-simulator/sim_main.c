@@ -196,6 +196,33 @@ static void emit_pin_prompt_event(bool required)
 	fflush(stdout);
 }
 
+static void emit_pin_progress_event(const hal_pin_entry_progress_t *ev, void *ctx)
+{
+	(void)ctx;
+	if (!ev) return;
+	if (strcmp(ev->state, "done") == 0 && ev->pin[0] != '\0') {
+		strncpy(s_queued_pin, ev->pin, sizeof(s_queued_pin) - 1);
+		s_queued_pin[sizeof(s_queued_pin) - 1] = '\0';
+	}
+	if (!s_events_enabled) return;
+	fprintf(stdout,
+		"{\"event\":\"pin_progress\",\"state\":\"%s\",\"entry\":%u,\"kept\":%u,"
+		"\"currentDigit\":%u,\"twoPass\":%s,\"notifyV2\":%s,\"action\":\"%s\"",
+		ev->state, (unsigned)ev->entry, (unsigned)ev->kept,
+		(unsigned)ev->current_digit, ev->two_pass ? "true" : "false",
+		ev->notify_v2 ? "true" : "false", ev->action);
+	if (ev->error != NULL) {
+		fputs(",\"error\":", stdout);
+		hal_json_escape_write(stdout, ev->error);
+	}
+	if (strcmp(ev->state, "done") == 0 && ev->pin[0] != '\0') {
+		fputs(",\"pin\":", stdout);
+		hal_json_escape_write(stdout, ev->pin);
+	}
+	fputs("}\n", stdout);
+	fflush(stdout);
+}
+
 /* ---- Mode State Persistence (0x5577) & Crash-Safe Wipe Ops (0x5575) ---- */
 
 static int save_mode_state_its(void *ctx, const nu54_hw_v2_mode_state *st)
@@ -1441,22 +1468,36 @@ static int handle_opcode(const uint8_t *req, size_t req_len, uint8_t *reply, siz
 				*err_out = "MODE_MUST_BE_FACTORY";
 				return -1;
 			}
+			if (strlen(s_queued_pin) < NU54_PIN_LEN) {
+				*err_out = "PIN_NOT_SET";
+				return -1;
+			}
+			char pin4[NU54_PIN_LEN + 1];
+			memcpy(pin4, s_queued_pin, NU54_PIN_LEN);
+			pin4[NU54_PIN_LEN] = '\0';
+			if (nu54_pin_is_weak(pin4, NU54_PIN_LEN)) {
+				secure_zero(pin4, sizeof(pin4));
+				*err_out = "PIN_WEAK";
+				return -1;
+			}
 			hal_panel_set_led_pattern(NU54_LED_PAT_WAITING, 3);
 			bool approved = consume_physical_confirm();
 			if (!approved) {
+				secure_zero(pin4, sizeof(pin4));
 				hal_panel_set_led_pattern(NU54_LED_PAT_FAILED, 9);
 				*err_out = "USER_REJECTED";
 				return -1;
 			}
 			if (nu54_hw_v2_enter_personal(&s_mode_state, true, save_mode_state_its, NULL) != 0) {
+				secure_zero(pin4, sizeof(pin4));
 				*err_out = "MODE_ENTER_PERSONAL_ERR";
 				return -1;
 			}
-			const char *init_pin = (strlen(s_queued_pin) >= 4) ? s_queued_pin : "2580";
-			char pin4[5];
-			memcpy(pin4, init_pin, 4);
-			pin4[4] = '\0';
-			if (hal_panel_pin_set(pin4) != 0) (void)hal_panel_pin_set("2580");
+			if (hal_panel_pin_set(pin4) != 0) {
+				secure_zero(pin4, sizeof(pin4));
+				*err_out = "PIN_WEAK";
+				return -1;
+			}
 			secure_zero(pin4, sizeof(pin4));
 			if (device_spending_hd_create() != 0) {
 				*err_out = "SEED_CREATE_ERR";
@@ -1491,16 +1532,29 @@ static int handle_opcode(const uint8_t *req, size_t req_len, uint8_t *reply, siz
 				*err_out = "MODE_RENTAL_ROLLBACK";
 				return -1;
 			}
+			if (strlen(s_queued_pin) < NU54_PIN_LEN) {
+				*err_out = "PIN_NOT_SET";
+				return -1;
+			}
+			char pin4[NU54_PIN_LEN + 1];
+			memcpy(pin4, s_queued_pin, NU54_PIN_LEN);
+			pin4[NU54_PIN_LEN] = '\0';
+			if (nu54_pin_is_weak(pin4, NU54_PIN_LEN)) {
+				secure_zero(pin4, sizeof(pin4));
+				*err_out = "PIN_WEAK";
+				return -1;
+			}
 			if (nu54_hw_v2_enter_rental(&s_mode_state, r.rental_gen, r.signature,
 						    cb_verify_operator, NULL, save_mode_state_its, NULL) != 0) {
+				secure_zero(pin4, sizeof(pin4));
 				*err_out = "MODE_RENTAL_BAD_SIG";
 				return -1;
 			}
-			const char *init_pin = (strlen(s_queued_pin) >= 4) ? s_queued_pin : "2580";
-			char pin4[5];
-			memcpy(pin4, init_pin, 4);
-			pin4[4] = '\0';
-			if (hal_panel_pin_set(pin4) != 0) (void)hal_panel_pin_set("2580");
+			if (hal_panel_pin_set(pin4) != 0) {
+				secure_zero(pin4, sizeof(pin4));
+				*err_out = "PIN_WEAK";
+				return -1;
+			}
 			secure_zero(pin4, sizeof(pin4));
 			if (device_spending_hd_create() != 0) {
 				*err_out = "SEED_CREATE_ERR";
@@ -1999,6 +2053,7 @@ static void dispatch_line(const char *line)
 		if (delta > 3600000) delta = 3600000;
 		hal_clock_advance_ms((uint64_t)delta);
 		hal_ble_tick();
+		hal_panel_pin_entry_poll();
 		uint8_t frame24[NU54_HW_TELEMETRY_SIZE];
 		char frame_hex[NU54_HW_TELEMETRY_SIZE * 2 + 1];
 		(void)hal_panel_encode_telemetry(frame24);
@@ -2088,9 +2143,12 @@ static void dispatch_line(const char *line)
 			gesture = HAL_GESTURE_RELEASE;
 			hal_panel_release_all();
 		} else if (strcmp(action, "press") == 0 || strcmp(action, "tap") == 0) {
-			if (btn == 1) s_next_physical_approve = true;
-			else if (btn == 2) s_next_physical_approve = false;
 			gesture = hal_panel_press_button((uint8_t)btn, (uint32_t)hold_ms);
+			bool consumed_by_pin = hal_panel_pin_entry_handle_button((uint8_t)btn, gesture);
+			if (!consumed_by_pin) {
+				if (btn == 1) s_next_physical_approve = true;
+				else if (btn == 2) s_next_physical_approve = false;
+			}
 			/* Hardware button effects matching main.c:207-218 */
 			if (btn == 4 && gesture == HAL_GESTURE_LONG && !s_boot_failed_closed) {
 				hal_panel_set_led_pattern(NU54_LED_PAT_MODE, 1);
@@ -2167,6 +2225,36 @@ static void dispatch_line(const char *line)
 			"\"pinLockedState\":%u,\"frameHex\":\"%s\"}\n",
 			result_str, (unsigned)hal_panel_pin_fail_count(),
 			(unsigned)hal_panel_pin_wait_value(), (unsigned)hal_panel_pin_locked_state(), frame_hex);
+		fflush(stdout);
+		return;
+	}
+
+	if (strcmp(cmd, "pin_entry_start") == 0) {
+		bool virgin = false;
+		(void)hal_json_get_bool(line, "virgin", &virgin);
+		bool two_pass = virgin;
+		(void)hal_json_get_bool(line, "twoPass", &two_pass);
+		hal_panel_pin_entry_start(virgin, two_pass);
+		uint8_t frame24[NU54_HW_TELEMETRY_SIZE];
+		char frame_hex[NU54_HW_TELEMETRY_SIZE * 2 + 1];
+		(void)hal_panel_encode_telemetry(frame24);
+		hal_hex_encode(frame24, sizeof(frame24), frame_hex);
+		write_id_prefix(id);
+		fprintf(stdout, "\"ok\":true,\"active\":%s,\"entry\":1,\"kept\":0,\"frameHex\":\"%s\"}\n",
+			hal_panel_pin_entry_active() ? "true" : "false", frame_hex);
+		fflush(stdout);
+		return;
+	}
+
+	if (strcmp(cmd, "pin_entry_cancel") == 0) {
+		hal_panel_pin_entry_cancel();
+		uint8_t frame24[NU54_HW_TELEMETRY_SIZE];
+		char frame_hex[NU54_HW_TELEMETRY_SIZE * 2 + 1];
+		(void)hal_panel_encode_telemetry(frame24);
+		hal_hex_encode(frame24, sizeof(frame24), frame_hex);
+		write_id_prefix(id);
+		fprintf(stdout, "\"ok\":true,\"active\":%s,\"frameHex\":\"%s\"}\n",
+			hal_panel_pin_entry_active() ? "true" : "false", frame_hex);
 		fflush(stdout);
 		return;
 	}
@@ -2498,6 +2586,7 @@ int main(int argc, char **argv)
 	}
 
 	hal_panel_set_push_cb(emit_telemetry_event, NULL);
+	hal_panel_set_pin_entry_cb(emit_pin_progress_event, NULL);
 	hal_ble_set_adv_cb(emit_adv_event, NULL);
 
 	s_events_enabled = false;

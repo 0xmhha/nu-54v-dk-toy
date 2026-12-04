@@ -145,6 +145,15 @@ export class OwnerInteractionHub {
   readonly #bufferedButtons: ("approve" | "reject")[] = [];
   readonly #bufferedPins: PinNotification[] = [];
   #interactiveDepth = 0;
+  #pinEntryActive = false;
+
+  setPinEntryActive(active: boolean): void {
+    this.#pinEntryActive = active;
+  }
+
+  isPinEntryActive(): boolean {
+    return this.#pinEntryActive;
+  }
 
   enterInteractive(): () => void {
     this.#interactiveDepth++;
@@ -154,6 +163,7 @@ export class OwnerInteractionHub {
       released = true;
       this.#interactiveDepth = Math.max(0, this.#interactiveDepth - 1);
       if (this.#interactiveDepth === 0) {
+        this.#pinEntryActive = false;
         this.#bufferedButtons.length = 0;
         this.#bufferedPins.length = 0;
       }
@@ -161,6 +171,9 @@ export class OwnerInteractionHub {
   }
 
   notifyButton(button: 1 | 2 | 3 | 4, action: string, _gesture: string): void {
+    if (this.#pinEntryActive) {
+      return;
+    }
     if ((button !== 1 && button !== 2) || (action !== "tap" && action !== "press")) {
       return;
     }
@@ -490,6 +503,173 @@ export function attachOwnerGattWs(
     sendReply(req, challenge);
   }
 
+  async function acquireRegistrationPin(req: V2DecodedRequest, timeoutMs: number): Promise<string | null> {
+    const pinAbort = new AbortController();
+    const onSessionAbort = (): void => pinAbort.abort();
+    sessionAbort.signal.addEventListener("abort", onSessionAbort, { once: true });
+
+    let unsubPinProgress: () => void = () => {};
+    try {
+      return await new Promise<string>((resolvePin, rejectPin) => {
+        let settled = false;
+        const finishResolve = (pin: string): void => {
+          if (settled) return;
+          settled = true;
+          resolvePin(pin);
+        };
+        const finishReject = (err: Error): void => {
+          if (settled) return;
+          settled = true;
+          rejectPin(err);
+        };
+
+        if (pinAbort.signal.aborted) {
+          finishReject(new Error("Owner session aborted"));
+          return;
+        }
+        pinAbort.signal.addEventListener(
+          "abort",
+          () => finishReject(new Error("Owner session aborted")),
+          { once: true },
+        );
+
+        // Register listener BEFORE startPinEntry so the immediate (1, 0) event is forwarded once cleanly.
+        unsubPinProgress = deps.client.onPinProgress((ev) => {
+          if (settled || pinAbort.signal.aborted) return;
+          if (ev.notifyV2 && approvalProgressGen !== null) {
+            sendApprovalProgress(req, encodeApprovalPinProgress(ev.entry, ev.kept, approvalProgressGen));
+          }
+          if (ev.state === "done" && typeof ev.pin === "string") {
+            finishResolve(ev.pin);
+            return;
+          }
+          if (ev.state === "error") {
+            finishReject(new Error(ev.error ?? "PIN_ENTRY_ERROR"));
+          }
+        });
+
+        deps.interactionHub.setPinEntryActive(true);
+        void (async () => {
+          const startRes = await deps.client.startPinEntry({ virgin: true, twoPass: true });
+          if (settled || pinAbort.signal.aborted) return;
+          if (!startRes.ok) {
+            finishReject(new Error(startRes.error.message));
+            return;
+          }
+
+          while (!settled && !pinAbort.signal.aborted) {
+            const pin1Entry = await deps.interactionHub.waitForPin(timeoutMs, pinAbort.signal);
+            if (settled || pinAbort.signal.aborted) return;
+            if (approvalProgressGen !== null) {
+              sendApprovalProgress(req, encodeApprovalPinProgress(1, 4, approvalProgressGen));
+              sendApprovalProgress(req, encodeApprovalPinProgress(2, 0, approvalProgressGen));
+            }
+            const pin2Entry = await deps.interactionHub.waitForPin(timeoutMs, pinAbort.signal);
+            if (settled || pinAbort.signal.aborted) return;
+            if (pin2Entry.pin !== pin1Entry.pin) {
+              if (approvalProgressGen !== null) {
+                sendApprovalProgress(req, encodeApprovalPinProgress(1, 0, approvalProgressGen));
+              }
+              continue;
+            }
+            if (approvalProgressGen !== null) {
+              sendApprovalProgress(req, encodeApprovalPinProgress(2, 4, approvalProgressGen));
+            }
+            finishResolve(pin1Entry.pin);
+            return;
+          }
+        })().catch((err: unknown) => {
+          finishReject(err instanceof Error ? err : new Error(String(err)));
+        });
+      });
+    } catch {
+      return null;
+    } finally {
+      unsubPinProgress();
+      pinAbort.abort();
+      sessionAbort.signal.removeEventListener("abort", onSessionAbort);
+      deps.interactionHub.setPinEntryActive(false);
+      await deps.client.cancelPinEntry().catch(() => {});
+    }
+  }
+
+  async function acquireSinglePassPin(
+    timeoutMs: number,
+  ): Promise<{ readonly source: "buttons" | "api"; readonly pin: string; readonly result: string } | null> {
+    const pinAbort = new AbortController();
+    const onSessionAbort = (): void => pinAbort.abort();
+    sessionAbort.signal.addEventListener("abort", onSessionAbort, { once: true });
+
+    let unsubPinProgress: () => void = () => {};
+    try {
+      return await new Promise<{
+        readonly source: "buttons" | "api";
+        readonly pin: string;
+        readonly result: string;
+      }>((resolvePin, rejectPin) => {
+        let settled = false;
+        const finishResolve = (val: {
+          readonly source: "buttons" | "api";
+          readonly pin: string;
+          readonly result: string;
+        }): void => {
+          if (settled) return;
+          settled = true;
+          resolvePin(val);
+        };
+        const finishReject = (err: Error): void => {
+          if (settled) return;
+          settled = true;
+          rejectPin(err);
+        };
+
+        if (pinAbort.signal.aborted) {
+          finishReject(new Error("Owner session aborted"));
+          return;
+        }
+        pinAbort.signal.addEventListener(
+          "abort",
+          () => finishReject(new Error("Owner session aborted")),
+          { once: true },
+        );
+
+        unsubPinProgress = deps.client.onPinProgress((ev) => {
+          if (settled || pinAbort.signal.aborted) return;
+          if (ev.state === "done" && typeof ev.pin === "string") {
+            finishResolve({ source: "buttons", pin: ev.pin, result: "queued" });
+            return;
+          }
+          if (ev.state === "error") {
+            finishReject(new Error(ev.error ?? "PIN_ENTRY_ERROR"));
+          }
+        });
+
+        deps.interactionHub.setPinEntryActive(true);
+        void (async () => {
+          const startRes = await deps.client.startPinEntry({ virgin: false, twoPass: false });
+          if (settled || pinAbort.signal.aborted) return;
+          if (!startRes.ok) {
+            finishReject(new Error(startRes.error.message));
+            return;
+          }
+          const pinEntry = await deps.interactionHub.waitForPin(timeoutMs, pinAbort.signal);
+          if (settled || pinAbort.signal.aborted) return;
+          finishResolve({ source: "api", pin: pinEntry.pin, result: pinEntry.result });
+        })().catch((err: unknown) => {
+          finishReject(err instanceof Error ? err : new Error(String(err)));
+        });
+      });
+    } catch {
+      return null;
+    } finally {
+      unsubPinProgress();
+      pinAbort.abort();
+      sessionAbort.signal.removeEventListener("abort", onSessionAbort);
+      deps.interactionHub.setPinEntryActive(false);
+      await deps.client.cancelPinEntry().catch(() => {});
+    }
+  }
+
   async function handleOwnerProof(req: V2DecodedRequest, timeoutMs: number): Promise<void> {
     const active = pendingChallenge;
     if (active === null || req.payload.length < 133) {
@@ -565,23 +745,10 @@ export function attachOwnerGattWs(
           sendApprovalProgress(req, encodeApprovalSw1Progress(approvalProgressGen));
         }
 
-        let confirmedPin: string | null = null;
-        while (confirmedPin === null) {
-          const pin1Entry = await deps.interactionHub.waitForPin(timeoutMs, sessionAbort.signal);
-          if (approvalProgressGen !== null) {
-            sendApprovalProgress(req, encodeApprovalPinProgress(1, 4, approvalProgressGen));
-          }
-          const pin2Entry = await deps.interactionHub.waitForPin(timeoutMs, sessionAbort.signal);
-          if (pin2Entry.pin !== pin1Entry.pin) {
-            if (approvalProgressGen !== null) {
-              sendApprovalProgress(req, encodeApprovalPinProgress(1, 0, approvalProgressGen));
-            }
-            continue;
-          }
-          if (approvalProgressGen !== null) {
-            sendApprovalProgress(req, encodeApprovalPinProgress(2, 4, approvalProgressGen));
-          }
-          confirmedPin = pin1Entry.pin;
+        const confirmedPin = await acquireRegistrationPin(req, timeoutMs);
+        if (confirmedPin === null) {
+          closeSession();
+          return;
         }
 
         const pinRes = await deps.client.pin(confirmedPin);
@@ -701,8 +868,18 @@ export function attachOwnerGattWs(
           return;
         }
         if (needsPin) {
-          const pinEntry = await deps.interactionHub.waitForPin(timeoutMs, sessionAbort.signal);
-          if (pinEntry.result !== "ok" && pinEntry.result !== "queued") {
+          const pinOutcome = await acquireSinglePassPin(timeoutMs);
+          if (pinOutcome === null) {
+            closeSession();
+            return;
+          }
+          if (pinOutcome.source === "buttons") {
+            const pinRes = await deps.client.pin(pinOutcome.pin);
+            if (!pinRes.ok || (pinRes.value.result !== "ok" && pinRes.value.result !== "queued")) {
+              closeSession();
+              return;
+            }
+          } else if (pinOutcome.result !== "ok" && pinOutcome.result !== "queued") {
             closeSession();
             return;
           }

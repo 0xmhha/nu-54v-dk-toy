@@ -661,10 +661,12 @@ test("Workstream A: /v2/owner-gatt TLS 1.3 + EXPORTER-NU54-wire2 + V2Link discov
       })();
 
       const [proofReply] = await Promise.all([proofPromise, interactionPromise]);
-      assert.equal(progressEvents.length, 3);
+      assert.equal(progressEvents.length, 5);
       assert.equal(equalBytes(progressEvents[0]!, concat(Uint8Array.of(1), bigToBytes(1n, 8))), true);
-      assert.equal(equalBytes(progressEvents[1]!, concat(Uint8Array.of(2, 1, 4), bigToBytes(1n, 8))), true);
-      assert.equal(equalBytes(progressEvents[2]!, concat(Uint8Array.of(2, 2, 4), bigToBytes(1n, 8))), true);
+      assert.equal(equalBytes(progressEvents[1]!, concat(Uint8Array.of(2, 1, 0), bigToBytes(1n, 8))), true);
+      assert.equal(equalBytes(progressEvents[2]!, concat(Uint8Array.of(2, 1, 4), bigToBytes(1n, 8))), true);
+      assert.equal(equalBytes(progressEvents[3]!, concat(Uint8Array.of(2, 2, 0), bigToBytes(1n, 8))), true);
+      assert.equal(equalBytes(progressEvents[4]!, concat(Uint8Array.of(2, 2, 4), bigToBytes(1n, 8))), true);
 
       const activeSt = parseOwnerStatus77(proofReply);
       assert.equal(activeSt.state, "active");
@@ -901,5 +903,344 @@ test("live TCP HTTP upgrade on /v2/owner-gatt serves TLS 1.3 + 0x03 status when 
     }
   } finally {
     await bridge.close();
+  }
+});
+
+/* ---- Helpers for Pure Button-Driven PIN E2E Tests ---- */
+
+function attachSimV2TextWs(bridge: SimBridgeServerHandle): {
+  readonly messages: Array<Record<string, unknown>>;
+  readonly close: () => void;
+} {
+  const { clientEnd, serverEnd } = createDuplexPair();
+  const detach = bridge.attachWsStream(serverEnd, "v2");
+  const messages: Array<Record<string, unknown>> = [];
+  let rxBuf = Buffer.alloc(0);
+
+  clientEnd.on("data", (chunk: Buffer) => {
+    rxBuf = Buffer.concat([rxBuf, chunk]);
+    const decoded = decodeWsFrames(rxBuf, false);
+    if (!decoded.ok) return;
+    rxBuf = Buffer.from(decoded.value.rest);
+    for (const f of decoded.value.frames) {
+      if (f.opcode === 0x01) {
+        try {
+          messages.push(JSON.parse(Buffer.from(f.payload).toString("utf8")) as Record<string, unknown>);
+        } catch {
+          // Ignore malformed JSON
+        }
+      }
+    }
+  });
+
+  return {
+    messages,
+    close(): void {
+      if (!clientEnd.destroyed) {
+        clientEnd.write(encodeWsFrame(0x08, new Uint8Array(0), MASK_KEY));
+        clientEnd.end();
+      }
+      detach();
+    },
+  };
+}
+
+async function tapButton(bridge: SimBridgeServerHandle, button: 1 | 2 | 3 | 4): Promise<void> {
+  const res = await bridge.handleHttp("POST", "/v2/sim/button", JSON.stringify({ button, action: "tap" }));
+  assert.equal(res.status, 200);
+}
+
+async function enterDigitViaButtons(bridge: SimBridgeServerHandle, digit: number): Promise<void> {
+  for (let i = 0; i < digit; i++) {
+    await tapButton(bridge, 1);
+  }
+  await tapButton(bridge, 3);
+}
+
+async function enterPinViaButtons(bridge: SimBridgeServerHandle, pin4: string): Promise<void> {
+  for (const ch of pin4) {
+    await enterDigitViaButtons(bridge, Number.parseInt(ch, 10));
+  }
+}
+
+async function waitForCondition(predicate: () => boolean, timeoutMs = 2000): Promise<void> {
+  const deadline = Date.now() + timeoutMs;
+  while (!predicate()) {
+    if (Date.now() > deadline) {
+      throw new Error("WAIT_FOR_CONDITION_TIMEOUT");
+    }
+    await new Promise((r) => setTimeout(r, 10));
+  }
+}
+
+async function prepareProofSession(
+  bridge: SimBridgeServerHandle,
+  clientCreds: ReturnType<typeof createSelfSignedClientP256>,
+): Promise<{
+  readonly session: OwnerTlsClientSession;
+  readonly proofPayload: Uint8Array;
+  readonly nowSec: bigint;
+}> {
+  const health = await bridge.handleHttp("GET", "/healthz");
+  assert.equal(health.status, 200);
+  const devAuthorityPubHex = (JSON.parse(health.body) as Record<string, unknown>).devAuthorityPubHex as string;
+
+  const discovery = await openOwnerGattTlsSessionFromWs(connectBridgeWsOwnerGatt(bridge), clientCreds);
+  let caPem = "";
+  let boardSpkiHex = "";
+  try {
+    const nowSec = BigInt(Math.floor(Date.now() / 1000));
+    const docReply = await discovery.sendRequest(makeReq("manage", Uint8Array.of(0x86), nowSec), { nowSec });
+    const doc = verifyBoardDocumentGrant(
+      docReply,
+      devAuthorityPubHex,
+      discovery.peerLeafDer,
+      discovery.peerSpkiHex,
+      1n,
+      nowSec,
+    );
+    boardSpkiHex = doc.boardSpkiHex;
+    const caB64 = Buffer.from(doc.caDer).toString("base64").match(/.{1,64}/g)?.join("\n") ?? "";
+    caPem = `-----BEGIN CERTIFICATE-----\n${caB64}\n-----END CERTIFICATE-----\n`;
+  } finally {
+    await discovery.close();
+  }
+
+  const sw4 = await bridge.handleHttp(
+    "POST",
+    "/v2/sim/button",
+    JSON.stringify({ button: 4, action: "press", holdMs: 1200 }),
+  );
+  assert.equal(sw4.status, 200);
+
+  const session = await openOwnerGattTlsSessionFromWs(connectBridgeWsOwnerGatt(bridge), clientCreds, {
+    caPem,
+    expectedBoardSpkiHex: boardSpkiHex,
+  });
+
+  const nowSec = BigInt(Math.floor(Date.now() / 1000));
+  const offer = encodeApprovalProgressOffer(1n);
+  const offerReply = await session.sendRequest(makeReq("manage", offer, nowSec), { nowSec });
+  assert.equal(equalBytes(offerReply, offer), true);
+  session.link.acceptApprovalProgressOffer(offerReply, 1n);
+
+  const beginReq = makeReq("manage", concat(Uint8Array.of(1, 1), hexToBytes(clientCreds.fingerprintHex)), nowSec);
+  const challenge = await session.sendRequest(beginReq, { nowSec });
+  assert.equal(challenge.length, 130);
+
+  const clkId = randomBytes(16);
+  clkId[0] = (clkId[0] ?? 0) | 1;
+  const clkReply = await session.sendRequest(clockRequest(nowSec, clkId), { nowSec });
+  assert.equal(readClock(clkReply).result, "button");
+
+  const sig = new Uint8Array(cryptoSign("sha256", Buffer.from(challenge), clientCreds.privateKey));
+  const proofPayload = concat(
+    Uint8Array.of(2),
+    challenge,
+    Uint8Array.of(clientCreds.spkiDer.length),
+    clientCreds.spkiDer,
+    Uint8Array.of(sig.length),
+    sig,
+  );
+  return { session, proofPayload, nowSec };
+}
+
+test("Pure button-driven 4-digit x 2-pass PIN registration with Tag 2 APPROVAL_PROGRESS & SW2 clear", async () => {
+  const tmpDir = mkdtempSync(join(tmpdir(), "nu54-btn-pin-"));
+  const flashPath = join(tmpDir, "flash.bin");
+  const clientCreds = createSelfSignedClientP256();
+  const bridge = createSimBridgeServer({
+    host: "127.0.0.1",
+    port: 0,
+    flashPath,
+    hwUidHex: "223344556677889900aabbccddeeff01",
+  });
+
+  const simWs = attachSimV2TextWs(bridge);
+  try {
+    const { session, proofPayload, nowSec } = await prepareProofSession(bridge, clientCreds);
+    try {
+      const progressEvents: Uint8Array[] = [];
+      const proofPromise = session.sendRequest(makeReq("manage", proofPayload, nowSec), {
+        nowSec,
+        onApprovalProgress: (p) => progressEvents.push(p),
+      });
+
+      const genBytes = bigToBytes(1n, 8);
+      const tag1 = concat(Uint8Array.of(1), genBytes);
+      const tag2 = (entry: number, kept: number): Uint8Array => concat(Uint8Array.of(2, entry, kept), genBytes);
+
+      // 1. SW1 approval -> Tag 1 [1, gen] AND immediately Tag 2 [2, 1, 0, gen]
+      await new Promise((r) => setTimeout(r, 20));
+      await tapButton(bridge, 1);
+      await waitForCondition(() => progressEvents.length >= 2);
+      assert.equal(equalBytes(progressEvents[0]!, tag1), true);
+      assert.equal(equalBytes(progressEvents[1]!, tag2(1, 0)), true);
+
+      // 2. Partial entry (digits 1, 5) then SW2 clear -> [2, 1, 1], [2, 1, 2], [2, 1, 0]
+      await enterDigitViaButtons(bridge, 1);
+      await waitForCondition(() => progressEvents.length >= 3);
+      assert.equal(equalBytes(progressEvents[2]!, tag2(1, 1)), true);
+
+      await enterDigitViaButtons(bridge, 5);
+      await waitForCondition(() => progressEvents.length >= 4);
+      assert.equal(equalBytes(progressEvents[3]!, tag2(1, 2)), true);
+
+      await tapButton(bridge, 2);
+      await waitForCondition(() => progressEvents.length >= 5);
+      assert.equal(equalBytes(progressEvents[4]!, tag2(1, 0)), true);
+
+      // 3. Complete Pass 1 ("1593") -> [2, 1, 1..4] and [2, 2, 0]
+      const beforePass1 = progressEvents.length;
+      await enterPinViaButtons(bridge, "1593");
+      await waitForCondition(() => progressEvents.some((p, i) => i >= beforePass1 && equalBytes(p, tag2(2, 0))));
+      for (let k = 1; k <= 4; k++) {
+        assert.equal(
+          progressEvents.slice(beforePass1).some((p) => equalBytes(p, tag2(1, k))),
+          true,
+          `Expected Tag 2 (1, ${k}) during pass 1`,
+        );
+      }
+
+      // 4. Complete Pass 2 ("1593") -> [2, 2, 1..4] and final 77-byte active status reply
+      const beforePass2 = progressEvents.length;
+      await enterPinViaButtons(bridge, "1593");
+      const proofReply = await proofPromise;
+      for (let k = 1; k <= 4; k++) {
+        assert.equal(
+          progressEvents.slice(beforePass2).some((p) => equalBytes(p, tag2(2, k))),
+          true,
+          `Expected Tag 2 (2, ${k}) during pass 2`,
+        );
+      }
+
+      const activeSt = parseOwnerStatus77(proofReply);
+      assert.equal(activeSt.state, "active");
+      assert.equal(activeSt.generation, 1n);
+      assert.equal(activeSt.owner, clientCreds.fingerprintHex);
+
+      // Verify /v2/sim WS received pin_progress updates and NEVER received raw `pin`
+      const wsPinEvents = simWs.messages.filter((m) => m.type === "pin_progress");
+      assert.ok(wsPinEvents.length >= 10);
+      assert.equal(wsPinEvents.some((m) => "pin" in m), false, "WS pin_progress must strip raw pin");
+      assert.equal(wsPinEvents.some((m) => m.state === "done"), true);
+
+      // Verify post-registration opcodes (0x79, 0x7f) succeed on the newly registered board
+      const r7f = await session.sendRequest(makeReq("manage", Uint8Array.of(0x7f), nowSec), { nowSec });
+      assert.equal(r7f.length, 75);
+      const decoded7f = decodeSpendingStatusHex(bytesToHex(r7f, false));
+      assert.equal(decoded7f.ok, true);
+      if (decoded7f.ok) {
+        assert.equal(decoded7f.value.deviceMode, 2);
+      }
+
+      const acctChal = randomBytes(32);
+      acctChal[0] = 0x55;
+      const r79 = await session.sendRequest(
+        makeReq("manage", concat(Uint8Array.of(0x79), acctChal), nowSec),
+        { nowSec },
+      );
+      assert.equal(r79.length, 150);
+      assert.equal(r79[0], 0x79);
+    } finally {
+      await session.close();
+    }
+  } finally {
+    simWs.close();
+    await bridge.close();
+    rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test("Button-driven registration rejects weak PIN (1111) and closes session without registering", async () => {
+  const tmpDir = mkdtempSync(join(tmpdir(), "nu54-btn-weak-"));
+  const flashPath = join(tmpDir, "flash.bin");
+  const clientCreds = createSelfSignedClientP256();
+  const bridge = createSimBridgeServer({
+    host: "127.0.0.1",
+    port: 0,
+    flashPath,
+    hwUidHex: "3344556677889900aabbccddeeff0102",
+  });
+
+  try {
+    const { session, proofPayload, nowSec } = await prepareProofSession(bridge, clientCreds);
+    try {
+      const progressEvents: Uint8Array[] = [];
+      const proofPromise = session.sendRequest(makeReq("manage", proofPayload, nowSec), {
+        nowSec,
+        onApprovalProgress: (p) => progressEvents.push(p),
+      });
+      await new Promise((r) => setTimeout(r, 20));
+      await tapButton(bridge, 1);
+      await waitForCondition(() => progressEvents.length >= 2);
+      await enterPinViaButtons(bridge, "1111");
+
+      await assert.rejects(() => proofPromise, /TLS_SESSION_CLOSED/);
+    } finally {
+      await session.close();
+    }
+
+    // Verify board remained unregistered (state === "new", generation === 0)
+    const verifySession = await openOwnerGattTlsSessionFromWs(connectBridgeWsOwnerGatt(bridge), clientCreds);
+    try {
+      const stReply = await verifySession.sendRequest(makeReq("manage", Uint8Array.of(0x03), nowSec), { nowSec });
+      const st = parseOwnerStatus77(stReply);
+      assert.equal(st.state, "new");
+      assert.equal(st.generation, 0n);
+    } finally {
+      await verifySession.close();
+    }
+  } finally {
+    await bridge.close();
+    rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test("Button-driven registration rejects mismatched 2nd pass PIN and closes session without registering", async () => {
+  const tmpDir = mkdtempSync(join(tmpdir(), "nu54-btn-mismatch-"));
+  const flashPath = join(tmpDir, "flash.bin");
+  const clientCreds = createSelfSignedClientP256();
+  const bridge = createSimBridgeServer({
+    host: "127.0.0.1",
+    port: 0,
+    flashPath,
+    hwUidHex: "44556677889900aabbccddeeff010203",
+  });
+
+  try {
+    const { session, proofPayload, nowSec } = await prepareProofSession(bridge, clientCreds);
+    try {
+      const progressEvents: Uint8Array[] = [];
+      const proofPromise = session.sendRequest(makeReq("manage", proofPayload, nowSec), {
+        nowSec,
+        onApprovalProgress: (p) => progressEvents.push(p),
+      });
+      await new Promise((r) => setTimeout(r, 20));
+      await tapButton(bridge, 1);
+      await waitForCondition(() => progressEvents.length >= 2);
+      await enterPinViaButtons(bridge, "1593");
+      await waitForCondition(() =>
+        progressEvents.some((p) => equalBytes(p, concat(Uint8Array.of(2, 2, 0), bigToBytes(1n, 8)))),
+      );
+      await enterPinViaButtons(bridge, "1594");
+
+      await assert.rejects(() => proofPromise, /TLS_SESSION_CLOSED/);
+    } finally {
+      await session.close();
+    }
+
+    const verifySession = await openOwnerGattTlsSessionFromWs(connectBridgeWsOwnerGatt(bridge), clientCreds);
+    try {
+      const stReply = await verifySession.sendRequest(makeReq("manage", Uint8Array.of(0x03), nowSec), { nowSec });
+      const st = parseOwnerStatus77(stReply);
+      assert.equal(st.state, "new");
+      assert.equal(st.generation, 0n);
+    } finally {
+      await verifySession.close();
+    }
+  } finally {
+    await bridge.close();
+    rmSync(tmpDir, { recursive: true, force: true });
   }
 });
