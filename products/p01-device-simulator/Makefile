@@ -22,7 +22,7 @@ test-c: build-c
 	ctest --test-dir build --output-on-failure
 
 test-ts: build-c type-check
-	node --experimental-strip-types --no-warnings --test test/bridge_e2e.test.ts
+	node --experimental-strip-types --no-warnings --test test/bridge_e2e.test.ts test/owner_gatt_e2e.test.ts
 
 run: build-c
 	node --experimental-strip-types --no-warnings bridge/server.ts --host $(HOST) --port $(PORT) --flash-file $(FLASH_FILE)

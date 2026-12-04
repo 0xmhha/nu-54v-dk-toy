@@ -318,7 +318,7 @@ export function WalletHome({rental, orders, permission, honorExistingRental, onP
   useEffect(() => { onScreenChange?.(tabScreen); }, [tabScreen, onScreenChange]);
   // QA builds made with the demo switch can show the verified home with fixture data.
   const [demoAllowed, setDemoAllowed] = useState(false);
-  const waitOnBoard = (wait: BoardWait, text: string) => {setMessage(text); setBoardWait(wait);};
+  const waitOnBoard = (wait: BoardWait, text: string) => {setMessage(text); setBoardWait(wait); showTop();};
   const [displayBinding,setDisplayBinding]=useState<OwnerDisplayBinding>();
   const [showDisplayBinding,setShowDisplayBinding]=useState(false);
   const displayCode=showDisplayBinding && displayBinding ?
@@ -536,8 +536,15 @@ export function WalletHome({rental, orders, permission, honorExistingRental, onP
         }
       });
       try {
-        await Ble.scanOwner(OWNER_GATT.service, scanSeconds);
         if (__DEV__) {
+          let hasBleScanError = false;
+          let bleScanError: unknown;
+          try {
+            await Ble.scanOwner(OWNER_GATT.service, scanSeconds);
+          } catch (err) {
+            hasBleScanError = true;
+            bleScanError = err;
+          }
           const simDevices = await discoverSimV2Devices();
           for (const simRow of simDevices) {
             const simKey = 'address:' + simRow.address;
@@ -545,6 +552,11 @@ export function WalletHome({rental, orders, permission, honorExistingRental, onP
             setFound(previous => previous.some(entry => entry.address === simRow.address)
               ? previous.map(entry => entry.address === simRow.address ? simRow : entry) : [...previous, simRow]);
           }
+          if (simDevices.length === 0 && hasBleScanError) {
+            throw bleScanError;
+          }
+        } else {
+          await Ble.scanOwner(OWNER_GATT.service, scanSeconds);
         }
       } finally {
         clearInterval(ticking);
@@ -700,6 +712,14 @@ export function WalletHome({rental, orders, permission, honorExistingRental, onP
       setStatus(undefined);
       setSpending(undefined);
       connection.current?.close();
+      if (action === 'register') {
+        waitOnBoard({
+          flow: 'register',
+          step: 'working',
+          title: '보드에 보안 연결 중입니다',
+          note: '보드의 운영자 등록서를 확인하고 암호화 세션을 열고 있습니다. 잠시만 기다려 주세요.',
+        }, '보드에 연결하고 있습니다…');
+      }
       checking = !profile;
       refused = false;
       const board = profile ?? await checkBoard(handle, false);
@@ -722,7 +742,12 @@ export function WalletHome({rental, orders, permission, honorExistingRental, onP
                 (current.state === 'active' && current.generation === BigInt(checkpoint.claim.generation + 1))))
             throw new Error('INSTALL_PROOF_STALE');
         }
-        const confirm = () => waitOnBoard({flow:'register',step:'approve',note:'길게 누르면 승인으로 처리되지 않습니다. 이어서 보드 버튼으로 PIN을 정합니다.'},'보드에서 SW1을 눌러 등록을 승인하세요.');
+        const confirm = () => waitOnBoard({
+          flow: 'register',
+          step: 'approve',
+          title: '보드에서 SW1을 짧게 누르세요',
+          note: '보드 ID 끝 6자리가 라벨과 같으면 SW1을 짧게 눌러 승인하고, 다르면 SW2로 거절하세요. 이어서 PIN 4자리를 두 번 입력합니다.',
+        }, '보드에서 SW1을 눌러 등록을 승인하세요.');
         // The board says when SW1 was taken (firmware 0b83272b); a board that does not say so keeps the approval step.
         const pinStarted = () => waitOnBoard({flow:'register',step:'pin',title:'보드에서 PIN을 정하세요',
           substeps:['처음 입력','같은 PIN 한 번 더(확인)'],
@@ -757,15 +782,53 @@ export function WalletHome({rental, orders, permission, honorExistingRental, onP
             backupCheckpoint.generation === confirmed.generation.toString()) {
           await saveBackedUpAddress(session, confirmed, await session.backedUpAddress(confirmed));
         }
-        // A spending board has no backup: its account passes a one-time signature test instead.
-        if (action === 'status' && confirmed.state === 'active' && confirmed.root !== 2) {
+        let verifiedJustSaved = false;
+        // A spending board has no backup: its account passes a one-time signature test (0x79) instead.
+        if ((action === 'status' || action === 'register') && confirmed.state === 'active' && confirmed.root !== 2) {
+          let proof: {account: string; limits: SpendingStatus} | undefined;
           try {
-            const known = currentStorage.current?.verified;
             const account = await session.spendingAccount(confirmed);
-            if (!known) await saveBackedUpAddress(session, confirmed, account);
-            setSpending(await session.spendingStatus(confirmed.generation));
-            setSeenBoard(!known || known.address === account ? {account, generation: Number(confirmed.generation), at: Date.now()} : undefined);
+            const limits = await session.spendingStatus(confirmed.generation);
+            proof = {account, limits};
           } catch { /* Another firmware profile ends the session; its own checks above still apply. */ }
+          if (connection.current !== session) {
+            throw new Error('OWNER_DISCONNECTED');
+          }
+          if (proof) {
+            const {account, limits} = proof;
+            const head = currentStorage.current;
+            const known = head?.verified;
+            const generation = Number(confirmed.generation);
+            if (!head || head.enrollment?.device !== confirmed.device ||
+                confirmed.generation <= 0n || confirmed.generation > BigInt(Number.MAX_SAFE_INTEGER)) {
+              throw new Error('OWNER_BACKUP_ADDRESS_BINDING');
+            }
+            if (known && (known.boardFingerprint !== confirmed.device || known.address !== account ||
+                known.generation !== generation || known.network !== '8283')) {
+              setSeenBoard(undefined);
+              throw new Error('ACCOUNT_CHANGED');
+            }
+            if (!known || !head.spendingBoard) {
+              if (connection.current !== session) {
+                throw new Error('OWNER_DISCONNECTED');
+              }
+              await commit(current => ({
+                ...current,
+                backupCheckpoint: undefined,
+                verified: {boardFingerprint: confirmed.device, address: account, generation, network: '8283'},
+                spendingBoard: {
+                  device: confirmed.device,
+                  account,
+                  generation,
+                  testedAt: Math.floor(Date.now() / 1000),
+                  ...(limits.returnAddress ? {returnAddress: limits.returnAddress} : {}),
+                },
+              }));
+              verifiedJustSaved = true;
+            }
+            setSpending(limits);
+            setSeenBoard({account, generation, at: Date.now()});
+          }
         }
         setStatus(confirmed);
         const verified=currentStorage.current?.verified;
@@ -773,20 +836,31 @@ export function WalletHome({rental, orders, permission, honorExistingRental, onP
            confirmed.generation===BigInt(verified.generation))setPolicyHandle(handle);
         if (confirmed.state === 'released') {
           setMessage(forgotten ? '보드가 초기화되어 있어 이 휴대전화의 이전 보드 정보를 지웠습니다. 이전 주소로 보내지 말고 다시 등록하세요.' : '초기화된 보드입니다. 다시 등록할 수 있습니다.');
+          showTop();
           return;
         }
         if (confirmed.state === 'revoked') {
           setPolicyHandle('');setVerifiedIdleLock(undefined);
           setRetiring(false);
           setMessage('기기가 이 휴대전화의 관리 권한을 철회했습니다. 자산 키는 기기에 보존됩니다.');
+          showTop();
           return;
         }
         registered = action === 'register' && confirmed.state === 'active';
+        if (registered) {
+          setFound([]);
+          setOwnerScanComplete(false);
+        }
         // The board took the phone's time with the registration, or kept its own.
-        if (registered && session.registrationClock !== undefined) setCheck({stage:session.registrationClock ? 'registered' : 'registered-late'});
-        setMessage(forgotten ? '보드가 다시 등록되어 이전 보드 정보를 지웠습니다. 서명 시험을 다시 하세요.' : confirmed.state === 'active'
-          ? '이 휴대전화의 소유자 등록을 기기에서 확인했습니다.'
-          : '기기 상태를 확인했습니다. 새 기기라면 등록을 시작할 수 있습니다.');
+        if (registered && verifiedJustSaved) {
+          setCheck({stage: session.registrationClock ? 'registered' : 'registered-late'});
+          setMessage('보드 등록과 주소 서명 검증을 완료했습니다.');
+        } else {
+          if (registered && session.registrationClock !== undefined) setCheck({stage:session.registrationClock ? 'registered' : 'registered-late'});
+          setMessage(forgotten ? '보드가 다시 등록되어 이전 보드 정보를 지웠습니다. 서명 시험을 다시 하세요.' : confirmed.state === 'active'
+            ? '이 휴대전화의 소유자 등록을 기기에서 확인했습니다.'
+            : '기기 상태를 확인했습니다. 새 기기라면 등록을 시작할 수 있습니다.');
+        }
         showTop();
       } finally {
         if (connection.current === session) {
@@ -1889,6 +1963,7 @@ export function WalletHome({rental, orders, permission, honorExistingRental, onP
         {t('보드 ID 끝자리')} {boardIdSuffix(profile.device)}. {t('보드 라벨의 끝 6자리와 같은지 확인하세요.')}
         {!boardRegistered && status?.state !== 'active' ? ` ${t('다르면 보드에서 SW2를 눌러 거절하세요.')}` : ''}
       </Text>}
+      {isOwner && !!boardWait && checkLine}
       {displayBinding && <View>
         <Action title={showDisplayBinding ? (language==='ko'?'요청 정보 숨기기':'Hide private request') :
           (language==='ko'?'독립 표시 요청 정보 보기':'Show private request for independent display')}
@@ -2101,7 +2176,7 @@ export function WalletHome({rental, orders, permission, honorExistingRental, onP
         </View>}
         {isPersonal && !tabbed && !homeTabs && <Action title={language === 'ko' ? '설정' : 'Settings'} disabled={busy} run={openSettings} variant="secondary" />}
         {demoAllowed && !stored.verified && <Action title={t('시연용 지갑 화면 보기')} variant="row" disabled={busy} run={() => setScreen('demo')} />}
-        {!stored.verified && status?.state !== 'active' && !boardRegistered && (tabbed ? <Card>
+        {!boardWait && found.length === 0 && !stored.verified && status?.state !== 'active' && !boardRegistered && (tabbed ? <Card>
           <Text accessibilityRole="header" style={styles.sectionTitle}>{t('보드 연결하기')}</Text>
           {['보드의 SW4를 1초 이상 길게 누르세요.',
             '하드월렛 기기 찾기를 누르고 목록에서 보드를 고르세요. 입력할 것은 없습니다. 앱이 운영자가 발급한 보드인지 확인합니다.',
@@ -2110,12 +2185,7 @@ export function WalletHome({rental, orders, permission, honorExistingRental, onP
         </Card> : <>
         <Text style={styles.body}>{language === 'ko' ? '입력할 것은 없습니다. 앱이 운영자 서명으로 보드를 스스로 확인하므로 독립 설치 기록의 값을 옮겨 적지 않습니다. 보드의 SW4를 길게 누른 뒤 아래에서 보드를 찾으세요. 이 보드에는 화면이 없습니다. 보드 버튼으로 승인하고 PIN을 입력합니다.' : 'There is nothing to type. The app itself checks the board by the operator signature, so no values are copied from the independent installation records. Hold SW4 on the board, then find it below. The board has no screen. Approve and enter the PIN with the board buttons.'}</Text>
         </>)}
-        <Action title={t('휴대전화의 등록 공개키 보기')} variant="row" disabled={!native || busy} run={() => work(async () => {
-          if (!native) throw new Error('SECURE_IDENTITY_REQUIRED');
-          setPublicKey(await native.publicIdentity());
-        }, '이 휴대전화에서 보호된 등록 키를 만들 수 없습니다.')} />
-        {!!publicKey && <Text selectable style={styles.mono}>{publicKey}</Text>}
-        {!profile && <>
+        {!boardWait && !profile && <>
           {commissioningPins && <>
             {/* The installation record for the operator's own comparison; the app checks the board from its signed document. */}
             <Text style={styles.body}>{language === 'ko' ? '케이블로 확인한 독립 설치 QR의 지문입니다. 앱은 보드가 주는 운영자 서명 등록서로 보드를 확인합니다.' : 'The fingerprints of the cabled installation QR. The app checks the board with the operator-signed document the board gives.'}</Text>
@@ -2124,26 +2194,30 @@ export function WalletHome({rental, orders, permission, honorExistingRental, onP
             <Action title={language === 'ko' ? '설치 QR 닫기' : 'Dismiss installation QR'} run={() => dismissCommissioningPins?.()} />
           </>}
         </>}
-        {/* The board step comes right before the scan it prepares. */}
-        {!stored?.verified && status?.state !== 'active' && !boardWait && <BoardStepPanel wait={{flow:'register',step:'window'}} t={t} />}
-        <Action title={t('하드월렛 기기 찾기')} disabled={!native || busy} run={()=>scan()} />
-        {checkLine}
-        {myBoardCard}
-        {ownerScanComplete && !found.length && <Text style={styles.body} accessibilityLiveRegion="polite">
-          {t('기기 검색을 마쳤습니다. 주변에서 개인 보드를 찾지 못했습니다.')}
-        </Text>}
-        {found.map((item, index) => <View key={item.address} style={styles.device}>
-          {boardRow(item, index)}
-          <Text style={styles.body}>{language === 'ko' ? '검색 이름과 끝자리는 지문이 아닙니다. 독립 기록과 인증 연결로 확인하세요.' : 'The scan name and suffix are not a fingerprint. Verify using independent records and an authenticated connection.'}</Text>
-          <Action title={t('등록 상태 확인')} disabled={busy} run={() => open(item.address, 'status')} />
-          {isPersonal && stored.verified && <Action title={language === 'ko' ? '보호 정책 읽기' : 'Read device policy'} disabled={busy}
-            run={() => refreshPolicy(item.address)} />}
-          {retiring && <Action title={t('기기에서 이 휴대전화 권한 철회')} disabled={busy} run={() => open(item.address,'revoke')} />}
-          {item.window !== undefined && <Text style={styles.body} testID={`board-window-${index + 1}`}>
-            {t(item.window ? '연결 창 열림' : '보드의 SW4를 1초 이상 누르세요 (연결 창이 닫혀 있음)')}</Text>}
-          {/* A board that says its SW4 window is closed takes no registration: the owner opens it first. */}
-          <Action title={t('기기 등록 시작')}  disabled={busy || status?.state === 'active' || item.window === false} run={() => open(item.address, 'register')} />
-        </View>)}
+        {!boardWait && <>
+          {/* The board step comes right before the scan it prepares. */}
+          {found.length === 0 && !stored?.verified && status?.state !== 'active' && <BoardStepPanel wait={{flow:'register',step:'window'}} t={t} />}
+          <Action title={t('하드월렛 기기 찾기')} disabled={!native || busy} run={()=>scan()} />
+          {checkLine}
+          {myBoardCard}
+          {ownerScanComplete && !found.length && <Text style={styles.body} accessibilityLiveRegion="polite">
+            {t('기기 검색을 마쳤습니다. 주변에서 개인 보드를 찾지 못했습니다.')}
+          </Text>}
+          {found.map((item, index) => <View key={item.address} style={styles.device}>
+            {boardRow(item, index)}
+            <Text style={styles.body}>{language === 'ko' ? '검색 이름과 끝자리는 지문이 아닙니다. 독립 기록과 인증 연결로 확인하세요.' : 'The scan name and suffix are not a fingerprint. Verify using independent records and an authenticated connection.'}</Text>
+            {item.window !== undefined && <Text style={styles.body} testID={`board-window-${index + 1}`}>
+              {t(item.window ? '연결 창 열림' : '보드의 SW4를 1초 이상 누르세요 (연결 창이 닫혀 있음)')}</Text>}
+            {/* A board that says its SW4 window is closed takes no registration: the owner opens it first. */}
+            {!boardRegistered && status?.state !== 'active' && (
+              <Action title={t('기기 등록 시작')} disabled={busy || item.window === false} run={() => open(item.address, 'register')} />
+            )}
+            <Action title={t('등록 상태 확인')} variant="secondary" disabled={busy} run={() => open(item.address, 'status')} />
+            {isPersonal && stored.verified && <Action title={language === 'ko' ? '보호 정책 읽기' : 'Read device policy'} disabled={busy}
+              run={() => refreshPolicy(item.address)} />}
+            {retiring && <Action title={t('기기에서 이 휴대전화 권한 철회')} disabled={busy} run={() => open(item.address,'revoke')} />}
+          </View>)}
+        </>}
         {status?.state === 'active' && stored.verified?.boardFingerprint === status.device &&
           BigInt(stored.verified.generation) === status.generation && <>
             <Text style={styles.body}>{t('확인된 수신 주소 · StableNet')} {stored.verified.network}</Text>
@@ -2214,6 +2288,13 @@ export function WalletHome({rental, orders, permission, honorExistingRental, onP
         <Section title={t('연습')}>
           <Action variant="row" title={t('결제 연습')} disabled={busy} run={() => {setPracticeWarning(false); setScreen('practice');}} />
         </Section>
+        </>}
+        {!boardWait && <>
+          <Action title={t('휴대전화의 등록 공개키 보기')} variant="row" disabled={!native || busy} run={() => work(async () => {
+            if (!native) throw new Error('SECURE_IDENTITY_REQUIRED');
+            setPublicKey(await native.publicIdentity());
+          }, '이 휴대전화에서 보호된 등록 키를 만들 수 없습니다.')} />
+          {!!publicKey && <Text selectable style={styles.mono}>{publicKey}</Text>}
         </>}
         {(!isPersonal || fromInstall) && <Action variant="secondary" title={t('이전')} disabled={busy} run={() => {setFromInstall(false); setScreen('profiles');}} />}
       </>}

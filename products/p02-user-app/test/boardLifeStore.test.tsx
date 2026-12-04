@@ -140,14 +140,27 @@ describe('setup without a store registration', () => {
     await Renderer.act(async () => { first.unmount(); });
   });
 
-  test('a build of the earlier route keeps the store step and the enrollment button', async () => {
+  test('even when ordersWithoutRegistration() is false, setupSteps, SetupPage, and FirstSteps show only the 4 steps without store enrollment', async () => {
     mockPin = undefined;
     expect(ordersWithoutRegistration()).toBe(false);
-    expect(setupSteps(base, true).map(step => step.label)).toEqual(['보드 연결과 PIN', '서명 시험', '반납받을 주소', '매장 등록', '입금']);
+    expect(setupSteps(base, true).map(step => step.label)).toEqual(['보드 연결과 PIN', '서명 시험', '반납받을 주소', '입금']);
     await open('setup');
-    expect(button('이 매장에 보드 등록')).toBeDefined();
-    expect(button('결제 탭에서 주문 등록하기')).toBeDefined(); // this phone has no registration yet
-    expect(text()).toContain('결제할 매장에 보드 계정을 등록합니다. 나중에 해도 됩니다');
+    expect(button('이 매장에 보드 등록')).toBeUndefined();
+    expect(button('결제 탭에서 주문 등록하기')).toBeUndefined();
+    expect(text()).not.toContain('매장 등록');
+    expect(text()).not.toContain('이 매장에 보드 등록');
+    expect(text()).toContain('4. 입금, 지금 할 일');
+    expect(button('입금 안내 보기')).toBeDefined();
+    let first!: Renderer.ReactTestRenderer;
+    await Renderer.act(async () => { first = Renderer.create(<FirstSteps t={value => value} connect={() => {}} disabled={false} />); });
+    const firstJson = JSON.stringify(first.toJSON());
+    expect(firstJson).not.toContain('매장 등록');
+    expect(firstJson).not.toContain('이 매장에 보드 등록');
+    expect(firstJson).toContain('보드 연결과 PIN 설정');
+    expect(firstJson).toContain('서명 시험');
+    expect(firstJson).toContain('반납받을 주소 등록');
+    expect(firstJson).toContain('원래 지갑에서 입금');
+    await Renderer.act(async () => { first.unmount(); });
   });
 });
 
