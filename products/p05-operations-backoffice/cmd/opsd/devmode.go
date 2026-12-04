@@ -422,9 +422,7 @@ func NewDevServer(ctx context.Context, allowedOrigin string) (*DevServer, error)
 		wonAssetAddr:     wonAssetHex,
 		receiptScope:     receiptScope,
 		nextOrderNum:     103,
-		branchLabels: map[string]string{
-			devBranchID: "NU54 Seoul Flagship Cafe",
-		},
+		branchLabels:     devBranchLabels(),
 		branchState: map[string]*devBranchState{
 			devBranchID: {
 				Mode:        "open",
@@ -611,6 +609,7 @@ func NewDevServer(ctx context.Context, allowedOrigin string) (*DevServer, error)
 	supOps.RegisterOperator(mux, nil, allowedOrigin)
 	rentalOrch.Register(mux, nil, allowedOrigin)
 
+	ds.registerDevAttractions(now)
 	ds.Handler = withDevCORS(mux, allowedOrigin)
 	return ds, nil
 }
@@ -1889,6 +1888,9 @@ func (ds *DevServer) handlePublicTravelOptions(w http.ResponseWriter, r *http.Re
 			Remaining: 4,
 		},
 	}
+	if attraction, isAttraction := devAttractionByID(branch); isAttraction {
+		slots = devAttractionSlots(attraction, base, asset, chainID, priceVer, noShow)
+	}
 	pickups := []commerce.TravelPickupWindow{
 		{
 			ID:       "00000000-0000-4000-8000-000000000801",
@@ -1897,6 +1899,8 @@ func (ds *DevServer) handlePublicTravelOptions(w http.ResponseWriter, r *http.Re
 			Timezone: "Asia/Seoul",
 		},
 	}
+	// The dev server has no ledger and no escrow profile, so no slot can be paid in the app: every slot keeps
+	// PayNow false, which is what the field says when it is always present.
 	w.Header().Set("Content-Type", "application/json")
 	w.Header().Set("Cache-Control", "public, max-age=15")
 	w.WriteHeader(http.StatusOK)

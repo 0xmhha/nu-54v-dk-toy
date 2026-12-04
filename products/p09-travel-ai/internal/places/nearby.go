@@ -110,7 +110,9 @@ func IsTaxFreeEligible(p Place, taxFreeBranches map[string]bool) bool {
 	if slices.Contains(p.Capabilities, "tax_free") || slices.Contains(p.Capabilities, "instant_tax_free") {
 		return true
 	}
-	if cost, ok := ParseKRWCost(p); ok && cost >= instantTaxFreeMinKRW {
+	// Admission tickets are services, so the price threshold never makes an
+	// attraction tax-free; only an explicit capability or branch override can.
+	if cost, ok := ParseKRWCost(p); ok && cost >= instantTaxFreeMinKRW && p.Category != "attraction" {
 		return true
 	}
 	return slices.Contains(p.Capabilities, "pickup")
