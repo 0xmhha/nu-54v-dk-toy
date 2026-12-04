@@ -35,6 +35,13 @@ import {
   WsJsonMessageSchema,
   type Result,
 } from "./protocolCodec.ts";
+import {
+  attachOwnerGattWs,
+  OwnerInteractionHub,
+  OwnerStateStore,
+  type OwnerGattWsHandle,
+} from "./ownerGattSession.ts";
+import { createOwnerPki, type OwnerPkiBundle } from "./ownerPki.ts";
 import { handleV1NusPayload } from "./v1NusRouter.ts";
 
 const WS_GUID = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11";
@@ -81,22 +88,24 @@ export interface SimBridgeServerHandle {
   readonly client: CProcessClient;
   readonly operatorKeyPair: { publicKey: KeyObject; privateKey: KeyObject } | null;
   readonly operatorPubHex: string;
+  readonly ownerPki: OwnerPkiBundle | null;
   readonly host: string;
   readonly port: number;
   start: () => Promise<Result<{ host: string; port: number }, SimBridgeError>>;
   listen: () => Promise<{ host: string; port: number }>;
   close: () => Promise<void>;
   handleHttp: (method: string, url: string, rawBody?: string) => Promise<HttpResponseData>;
-  attachWsStream: (stream: Duplex, channel?: "v2" | "v1") => () => void;
+  attachWsStream: (stream: Duplex, channel?: "v2" | "v1" | "owner-gatt") => () => void;
   wsClientsCount: () => number;
 }
 
 interface WsClient {
   readonly stream: Duplex;
-  readonly channel: "v2" | "v1";
+  readonly channel: "v2" | "v1" | "owner-gatt";
   telemetrySubscribed: boolean;
   rxBuffer: Buffer;
   closed: boolean;
+  ownerGattHandle: OwnerGattWsHandle | null;
   cleanup: () => void;
 }
 
@@ -352,6 +361,9 @@ export function createSimBridgeServer(options: SimBridgeServerOptions = {}): Sim
 
   const client = new CProcessClient(clientOpts);
   const wsClients = new Set<WsClient>();
+  const ownerInteractionHub = new OwnerInteractionHub();
+  const ownerStateStore = new OwnerStateStore(options.flashPath);
+  let ownerPki: OwnerPkiBundle | null = null;
   let cachedUiHtml: string | null = null;
 
   function sendWsText(wsClient: WsClient, obj: Record<string, unknown>): void {
@@ -457,10 +469,40 @@ export function createSimBridgeServer(options: SimBridgeServerOptions = {}): Sim
   });
 
   async function ensureStarted(): Promise<Result<void, SimBridgeError>> {
-    if (client.running) return { ok: true, value: undefined };
-    const booted = await client.start();
-    if (!booted.ok) return booted;
+    if (!client.running) {
+      const booted = await client.start();
+      if (!booted.ok) return booted;
+    }
+    if (ownerPki === null) {
+      const uid = client.readyBanner?.hwUidHex ?? options.hwUidHex ?? "00".repeat(16);
+      ownerPki = createOwnerPki(uid);
+    }
     return { ok: true, value: undefined };
+  }
+
+  function ensureOwnerGattSession(wsClient: WsClient): OwnerGattWsHandle | null {
+    if (wsClient.ownerGattHandle !== null) return wsClient.ownerGattHandle;
+    if (ownerPki === null) return null;
+    const uid = client.readyBanner?.hwUidHex ?? options.hwUidHex ?? "00".repeat(16);
+    const handle = attachOwnerGattWs(
+      wsClient.stream,
+      (chunk) => sendWsBinary(wsClient, chunk),
+      () => {
+        if (!wsClient.closed && !wsClient.stream.destroyed && wsClient.stream.writable) {
+          wsClient.stream.write(encodeWsFrame(0x08, new Uint8Array(0)));
+        }
+        wsClient.cleanup();
+      },
+      {
+        client,
+        pki: ownerPki,
+        hwUidHex: uid,
+        ownerStore: ownerStateStore,
+        interactionHub: ownerInteractionHub,
+      },
+    );
+    wsClient.ownerGattHandle = handle;
+    return handle;
   }
 
   async function handleHttp(method: string, url: string, rawBody = ""): Promise<HttpResponseData> {
@@ -511,6 +553,7 @@ export function createSimBridgeServer(options: SimBridgeServerOptions = {}): Sim
         firmwareCoreModules: h.value.firmwareCoreModules,
         bootFailedClosed: h.value.bootFailedClosed,
         wipeJournalPending: h.value.wipeJournalPending,
+        devAuthorityPubHex: ownerPki?.devAuthorityPubHex ?? "",
       });
     }
 
@@ -548,6 +591,7 @@ export function createSimBridgeServer(options: SimBridgeServerOptions = {}): Sim
       }
       const res = await client.button(check.data);
       if (!res.ok) return jsonResp(res.error.httpStatus, { ok: false, error: res.error.message });
+      ownerInteractionHub.notifyButton(res.value.button, res.value.action, res.value.gesture);
       const tel = decodeTelemetryHex(res.value.frameHex);
       return jsonResp(200, {
         ok: true,
@@ -567,6 +611,7 @@ export function createSimBridgeServer(options: SimBridgeServerOptions = {}): Sim
       if (!check.success) return jsonResp(400, { ok: false, error: "INVALID_PIN_FORMAT" });
       const res = await client.pin(check.data.pin);
       if (!res.ok) return jsonResp(res.error.httpStatus, { ok: false, error: res.error.message });
+      ownerInteractionHub.notifyPin(check.data.pin, res.value.result);
       const tel = decodeTelemetryHex(res.value.frameHex);
       return jsonResp(200, {
         ok: true,
@@ -673,6 +718,20 @@ export function createSimBridgeServer(options: SimBridgeServerOptions = {}): Sim
       return;
     }
 
+    if (wsClient.channel === "owner-gatt") {
+      if (frame.opcode === 0x02) {
+        const handle = ensureOwnerGattSession(wsClient);
+        if (handle === null) {
+          wsClient.cleanup();
+          return;
+        }
+        handle.feedBinaryFrame(frame.payload);
+      } else {
+        wsClient.cleanup();
+      }
+      return;
+    }
+
     if (wsClient.channel === "v1") {
       if (frame.opcode === 0x01) {
         const parsedJson = safeParseJsonObject(Buffer.from(frame.payload).toString("utf8"));
@@ -758,6 +817,8 @@ export function createSimBridgeServer(options: SimBridgeServerOptions = {}): Sim
         const bRes = await client.button(msg);
         if (!bRes.ok) {
           sendWsText(wsClient, { type: "error", error: bRes.error.message });
+        } else {
+          ownerInteractionHub.notifyButton(bRes.value.button, bRes.value.action, bRes.value.gesture);
         }
         return;
       }
@@ -796,15 +857,19 @@ export function createSimBridgeServer(options: SimBridgeServerOptions = {}): Sim
     }
   }
 
-  function attachWsStream(stream: Duplex, channel: "v2" | "v1" = "v2"): () => void {
+  function attachWsStream(stream: Duplex, channel: "v2" | "v1" | "owner-gatt" = "v2"): () => void {
     const wsClient: WsClient = {
       stream,
       channel,
       telemetrySubscribed: false,
       rxBuffer: Buffer.alloc(0),
       closed: false,
+      ownerGattHandle: null,
       cleanup: () => {},
     };
+    if (channel === "owner-gatt" && ownerPki !== null) {
+      ensureOwnerGattSession(wsClient);
+    }
 
     // Serialize frame processing per WS client to preserve strict protocol ordering!
     let frameQueue: Promise<void> = Promise.resolve();
@@ -845,6 +910,11 @@ export function createSimBridgeServer(options: SimBridgeServerOptions = {}): Sim
       if (wsClient.closed) return;
       wsClient.closed = true;
       wsClients.delete(wsClient);
+      if (wsClient.ownerGattHandle !== null) {
+        const handle = wsClient.ownerGattHandle;
+        wsClient.ownerGattHandle = null;
+        handle.close();
+      }
       stream.off("data", onData);
       stream.off("close", onClose);
       stream.off("end", onClose);
@@ -916,7 +986,14 @@ export function createSimBridgeServer(options: SimBridgeServerOptions = {}): Sim
     const pathname = (req.url ?? "/").split("?")[0] ?? "/";
     const upgradeHeader = req.headers.upgrade?.toLowerCase();
     const secKey = req.headers["sec-websocket-key"];
-    const channel: "v2" | "v1" | null = pathname === "/v2/sim" ? "v2" : pathname === "/v1/nus" ? "v1" : null;
+    const channel: "v2" | "v1" | "owner-gatt" | null =
+      pathname === "/v2/sim"
+        ? "v2"
+        : pathname === "/v1/nus"
+          ? "v1"
+          : pathname === "/v2/owner-gatt"
+            ? "owner-gatt"
+            : null;
 
     if (channel === null || upgradeHeader !== "websocket" || typeof secKey !== "string" || secKey.length < 16) {
       socket.write("HTTP/1.1 400 Bad Request\r\nConnection: close\r\n\r\n");
@@ -995,6 +1072,9 @@ export function createSimBridgeServer(options: SimBridgeServerOptions = {}): Sim
     client,
     operatorKeyPair,
     operatorPubHex,
+    get ownerPki(): OwnerPkiBundle | null {
+      return ownerPki;
+    },
     host,
     get port(): number {
       return boundPort;
@@ -1067,8 +1147,8 @@ async function runCli(): Promise<void> {
   const banner = bridge.client.readyBanner;
   process.stdout.write(
     `[p01-sim] C-HAL Firmware-Parity Simulator listening on http://${started.value.host}:${started.value.port} ` +
-      `(ws://${started.value.host}:${started.value.port}/v2/sim, UI: http://${started.value.host}:${started.value.port}/) ` +
-      `hwUid=${banner?.hwUidHex ?? "unknown"} coreModules=53\n`,
+      `(ws://${started.value.host}:${started.value.port}/v2/sim, ws://${started.value.host}:${started.value.port}/v2/owner-gatt, UI: http://${started.value.host}:${started.value.port}/) ` +
+      `hwUid=${banner?.hwUidHex ?? "unknown"} authority=${bridge.ownerPki?.devAuthorityPubHex ?? "unknown"} coreModules=53\n`,
   );
 
   let shuttingDown = false;

@@ -2,7 +2,7 @@ import React, {useCallback, useEffect, useLayoutEffect, useMemo, useRef, useStat
 import {Image, Platform, StyleSheet, Text, TextInput, View} from 'react-native';
 import {secp256k1} from '@noble/curves/secp256k1';
 import {
-  boardUnit, bytesToHex, concat, dollarToken, fromBase64, hexToBytes, isWon, payerEnrollChallenge, paymentProfile, paymentToken, paysThroughEscrow, stableNetCoin, tokenAmount, type PayerEnrollment, type PaymentToken,
+  boardUnit, bytesToHex, concat, dollarToken, fromBase64, hexToBytes, isWon, paymentProfile, paymentToken, paysThroughEscrow, stableNetCoin, tokenAmount, type PayerEnrollment, type PaymentToken,
 } from '@nu54/protocol';
 import Http from '../specs/NativeCommerceHttp.ts';
 import ShopQr from '../specs/NativeShopQr.ts';
@@ -266,20 +266,13 @@ export function Notice({title, body, tone = 'wait', children}: {title?: string; 
 
 export type SetupStep = {label: string; detail: string; state: 'done' | 'now' | 'later'; optional?: true};
 /** The one line of first use. Every step is read from what is stored or reported, so it resumes anywhere. */
-/** The step of the earlier route that enrolls the board account at the phone's registered store. */
-export const storeEnrollmentStep = '매장 등록';
-export function setupSteps(stored: WalletStorage, hasEnrollment: boolean, payer?: PayerEnrollment | null, registered = false,
-  withoutRegistration = ordersWithoutRegistration()): SetupStep[] {
+export function setupSteps(stored: WalletStorage, hasEnrollment: boolean, _payer?: PayerEnrollment | null, registered = false,
+  _withoutRegistration?: boolean): SetupStep[] {
   const board = testedBoard(stored);
-  const enrolled = !!board && payer?.payer === board.account && payer.generation === String(board.generation) && payer.expiresAt > now();
   const rows: {label: string; detail: string; done: boolean; optional?: true}[] = [
     {label: '보드 연결과 PIN', detail: '보드 버튼으로 이 휴대전화를 승인하고 PIN을 정합니다', done: hasEnrollment && (!!stored.verified || registered)},
     {label: '서명 시험', detail: '보드 계정의 서명을 확인합니다. 버튼은 누르지 않습니다', done: !!board},
     {label: '반납받을 주소', detail: board?.returnAddress ? short(board.returnAddress) : '남은 돈을 돌려받을 원래 지갑 주소를 보드에 저장합니다', done: !!board?.returnAddress},
-    // A build that orders without a registration has no such step: a store learns the account from the board's own
-    // proof when an order is asked for.
-    ...(withoutRegistration ? [] : [{label: storeEnrollmentStep, done: enrolled, optional: true as const,
-      detail: payer && board && !enrolled ? '다른 보드 계정이 등록되어 있습니다. 다시 등록하세요' : '결제할 매장에 보드 계정을 등록합니다. 나중에 해도 됩니다'}]),
     {label: '입금', detail: '쓸 만큼만 원래 지갑에서 보냅니다', done: false},
   ];
   const first = rows.findIndex(row => !row.done && !row.optional);
@@ -297,35 +290,16 @@ export function SetupList({steps}: {steps: SetupStep[]}) {
   </View>)}</Card>;
 }
 
-/** `undefined` while asking, null when there is none or it cannot be read. */
-export function usePayer(active: boolean) {
-  const [payer, setPayer] = useState<PayerEnrollment | null>(), [unregistered, setUnregistered] = useState(false);
-  const read = useCallback(async () => {
-    let missing = false;
-    const value = await credential().then(({client}) => client.enrolledPayer())
-      .catch(error => { missing = error instanceof Error && error.message === 'NO_CREDENTIAL'; return undefined; });
-    setUnregistered(missing);
-    setPayer(value ?? null);
-    return value;
-  }, []);
-  useEffect(() => { if (active) read().catch(() => {}); }, [active, read]);
-  return {payer, read, unregistered};
-}
-
 /** Setup progress on 내 보드. */
-export function SetupStatus({stored, hasEnrollment, registered, open, live = true}: {stored: WalletStorage; hasEnrollment: boolean; registered?: boolean; open: () => void; live?: boolean}) {
-  const {payer} = usePayer(live && !!testedBoard(stored) && !ordersWithoutRegistration());
+export function SetupStatus({stored, hasEnrollment, registered, open}: {stored: WalletStorage; hasEnrollment: boolean; registered?: boolean; open: () => void; live?: boolean}) {
   return <View style={styles.group}><Text accessibilityRole="header" style={type.section}>보드 설정</Text>
-    <SetupList steps={setupSteps(stored, hasEnrollment, payer, registered)} />
+    <SetupList steps={setupSteps(stored, hasEnrollment, undefined, registered)} />
     <KitButton label="설정 열기" run={open} variant="secondary" /></View>;
 }
 
 function SetupPage(props: BoardLifeProps) {
   const {stored, work, withBoard, commit, say} = props;
-  // Only the earlier route enrolls a board at a store, so only it asks the store which board is enrolled.
-  const enrolls = !ordersWithoutRegistration();
-  const {payer, read, unregistered} = usePayer(!props.fixture && enrolls);
-  const steps = setupSteps(stored, props.hasEnrollment, payer, props.registered);
+  const steps = setupSteps(stored, props.hasEnrollment, undefined, props.registered);
   const board = testedBoard(stored), verified = stored.verified;
   const test = (handle: string) => work(async () => {
     await withBoard(handle, async session => {
@@ -344,24 +318,6 @@ function SetupPage(props: BoardLifeProps) {
     });
     say('보드 서명을 확인했습니다. 이제 입금 주소를 볼 수 있습니다.');
   }, boardFailure);
-  const enroll = (handle: string) => work(async () => {
-    const {client} = await credential();
-    const key = await walletId();
-    const generation = BigInt(board!.generation);
-    const {signature} = await withBoard(handle, async session => {
-      const status = await session.maintenanceStatus();
-      if (status.generation !== generation) throw new Error('PAYMENT_BOARD_BINDING');
-      return session.proveAccount(board!.account, payerEnrollChallenge({tenantRef: client.profile.tenantRef, branchRef: client.profile.branchRef,
-        subjectRef: client.profile.subjectRef, payer: board!.account, generation, idempotencyKey: key}));
-    }).catch(error => { throw new Error(boardFailure(error)); });
-    await client.enrollPayer(board!.account, generation, signature, key).catch(async error => {
-      // A lost reply is settled by what the server reports, not by asking the board again.
-      const held = await read();
-      if (held?.payer !== board!.account || held.generation !== String(board!.generation)) throw new Error(serverFailure(error));
-    });
-    await read();
-    say('이 매장에 보드 계정을 등록했습니다.');
-  }, error => error instanceof Error && /[가-힣]/.test(error.message) ? error.message : explain(error, serverFailure));
   const step = steps.find(item => item.state === 'now' && !item.optional)?.label;
   return <>
     <SetupList steps={steps} />
@@ -372,12 +328,6 @@ function SetupPage(props: BoardLifeProps) {
     </>}
     {step === '반납받을 주소' && <KitButton label="반납받을 주소 등록" run={() => props.go('return-address')} disabled={props.busy} />}
     {step === '입금' && <KitButton label="입금 안내 보기" run={() => props.go('deposit')} disabled={props.busy} />}
-    {enrolls && board && steps.find(item => item.label === storeEnrollmentStep)?.state !== 'done' && <>
-      <Text style={type.section}>매장 등록</Text>
-      <Text style={type.body}>이 휴대전화의 주문 등록을 쓰는 매장에 보드 계정을 알립니다. 보드 버튼은 누르지 않습니다.</Text>
-      {unregistered && <KitButton label="결제 탭에서 주문 등록하기" run={props.orders} disabled={props.busy} variant="secondary" />}
-      <Chooser props={props} label="이 매장에 보드 등록" run={enroll} />
-    </>}
   </>;
 }
 

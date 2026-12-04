@@ -663,4 +663,12 @@ export const english: Record<string,string> = {
     'The board did not accept the connection. The operator has not prepared it yet, or its firmware needs an update.',
   '보드를 확인하지 못했습니다. 보드의 SW4를 다시 길게 누르고 하드월렛 기기 찾기부터 다시 하세요.':
     'The board could not be checked. Hold SW4 on the board again and start again from Find hardware wallets.',
+  '보드에 보안 연결 중입니다':'Connecting securely to the board',
+  '보드의 운영자 등록서를 확인하고 암호화 세션을 열고 있습니다. 잠시만 기다려 주세요.':
+    "Verifying the board's operator enrollment document and opening an encrypted session. Please wait.",
+  '보드에 연결하고 있습니다…':'Connecting to the board…',
+  '보드에서 SW1을 짧게 누르세요':'Press SW1 briefly on the board',
+  '보드 ID 끝 6자리가 라벨과 같으면 SW1을 짧게 눌러 승인하고, 다르면 SW2로 거절하세요. 이어서 PIN 4자리를 두 번 입력합니다.':
+    'If the last 6 digits of the board ID match the label, press SW1 briefly to approve; otherwise press SW2 to refuse. Next, enter the 4-digit PIN twice.',
+  '보드 등록과 주소 서명 검증을 완료했습니다.':'Board registration and address signing verification complete.',
 };

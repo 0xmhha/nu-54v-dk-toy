@@ -5,6 +5,7 @@ import {
   bindServiceRequestV2 as mockBind, signDigest, toBase64 as mockBase64, walletReturnDigest, bytesToHex, type ServiceRequestV2, type WalletReturn, type WalletSend,
 } from '@nu54/protocol';
 import {orderRecords} from '../src/merchant/orderRecords';
+import {ordersWithoutRegistration} from '../src/merchant/orderRoute';
 import {BoardLife, setupSteps, type BoardLifeProps} from '../src/wallet/BoardLife';
 import {boardClockSentences, closeBoardSessions, orderClock, walletClock} from '../src/wallet/boardClock';
 import {followReturn, newReturn, pendingReset, readResetAnswer, renewReturn, resetRequestText, settleReturn, returnRecord, returnStale, verifyReturn, type ReturnRecord} from '../src/wallet/boardReturn';
@@ -143,15 +144,15 @@ describe('what is remembered', () => {
     const cleared = decodeWalletStorage(JSON.stringify(withoutBoardAccount(base)));
     expect([cleared.verified, cleared.spendingBoard, cleared.walletRead?.endpoints]).toEqual([undefined, undefined, base.walletRead!.endpoints]);
   });
-  test('setup resumes at the first step not done, and the store can wait', () => {
+  test('setup resumes at the first step not done without a store enrollment step', () => {
     const at = (value: WalletStorage, enrolled = true, payerNow?: typeof mockPayer) => setupSteps(value, enrolled, payerNow).map(step => step.state);
-    expect(at({version: 2, exercised: false}, false)).toEqual(['now', 'later', 'later', 'later', 'later']);
-    expect(setupSteps({version: 2, exercised: false}, true, undefined, true).map(step => step.state)).toEqual(['done', 'now', 'later', 'later', 'later']);
-    expect(at({...base, spendingBoard: undefined})).toEqual(['done', 'now', 'later', 'later', 'later']);
-    expect(at({...base, spendingBoard: {...base.spendingBoard!, returnAddress: undefined}})).toEqual(['done', 'done', 'now', 'now', 'later']);
-    expect(at(base)).toEqual(['done', 'done', 'done', 'now', 'now']);
-    expect(at(base, true, {...account, expiresAt: Math.floor(Date.now() / 1000) + 10})).toEqual(['done', 'done', 'done', 'done', 'now']);
-    expect(at(base, true, {...account, generation: '99', expiresAt: 4_000_000_000})[3]).toBe('now');
+    expect(setupSteps(base, true).map(step => step.label)).toEqual(['보드 연결과 PIN', '서명 시험', '반납받을 주소', '입금']);
+    expect(at({version: 2, exercised: false}, false)).toEqual(['now', 'later', 'later', 'later']);
+    expect(setupSteps({version: 2, exercised: false}, true, undefined, true).map(step => step.state)).toEqual(['done', 'now', 'later', 'later']);
+    expect(at({...base, spendingBoard: undefined})).toEqual(['done', 'now', 'later', 'later']);
+    expect(at({...base, spendingBoard: {...base.spendingBoard!, returnAddress: undefined}})).toEqual(['done', 'done', 'now', 'later']);
+    expect(at(base)).toEqual(['done', 'done', 'done', 'now']);
+    expect(at(base, true, {...account, expiresAt: Math.floor(Date.now() / 1000) + 10})).toEqual(['done', 'done', 'done', 'now']);
   });
   test('a return is checked, followed and ended only by the server or its deadline', () => {
     const made = fresh();
@@ -253,25 +254,17 @@ describe('setup', () => {
     await press('서명 시험 하기');
     expect(message).toContain('먼저 등록하세요');
   });
-  test('the store enrollment carries the board proof, and a lost reply is settled by the server', async () => {
+  test('never renders store enrollment or board-at-store button even when ordersWithoutRegistration() is false', async () => {
+    expect(ordersWithoutRegistration()).toBe(false);
     mockPayer = undefined;
-    mockReturnLost = true;
-    await open('setup');
-    await press('이 매장에 보드 등록');
-    expect(mockSent[0]).toMatchObject({operation: 'payer.enroll', body: {payer, generation: String(generation)}, approvalSignature: '11'.repeat(64) + '1b'});
-    expect(message).toContain('서버의 답을 받지 못했습니다');
-    mockPayer = {...account, expiresAt: now + 9999};
-    await press('이 매장에 보드 등록');
-    expect(message).toContain('등록했습니다');
-    expect(text()).toContain('4. 매장 등록, 완료');
-  });
-  test('without a store registration the rest of setup still works', async () => {
     mockEnrolled = false;
     await open('setup');
-    expect(button('결제 탭에서 주문 등록하기')).toBeDefined();
+    expect(text()).not.toContain('매장 등록');
+    expect(text()).not.toContain('이 매장에 보드 등록');
+    expect(button('이 매장에 보드 등록')).toBeUndefined();
+    expect(button('결제 탭에서 주문 등록하기')).toBeUndefined();
     expect(button('입금 안내 보기')).toBeDefined();
-    await press('이 매장에 보드 등록');
-    expect(message).toContain('매장 주문 등록이 필요합니다');
+    expect(mockCalls).not.toContain('payer.enrolled');
   });
 });
 

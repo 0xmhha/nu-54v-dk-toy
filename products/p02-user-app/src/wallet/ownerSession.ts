@@ -12,6 +12,7 @@ import type {Spec as NativeBLE} from '../specs/NativeRenterBle.ts';
 import {verifyBip48Partial, type Bip48Policy} from './bip48Wallet.ts';
 import {orderClock, type BoardClock, type BoardClockNotice, type ClockAgreement} from './boardClock.ts';
 import {boardLinkTurn, nextBoardLinkTurn} from './boardLink.ts';
+import {resolveOwnerBle} from './simV2BleAdapter.ts';
 import {readDirectTransfer,verifySignedTransfer,verifyTransferAuthority} from './evmTransfer.ts';
 import {bip48Participant, bitcoinWatchDescriptors, bitcoinXpubCommand, chainPublicCommand, readChainPublic, type ChainAccount} from './chainAccounts.ts';
 import {verifyChainSigned, type ChainTransfer} from './chainTransfer.ts';
@@ -109,6 +110,7 @@ function signerOf(digest:Uint8Array,signature:Uint8Array):string {
 
 export class OwnerSession {
   private link?: V2Link;
+  private linkBle?: NativeBLE;
   private epoch?: Uint8Array;
   private recovery?: RecoveryContext;
   private backup?: RecoveryContext;
@@ -414,11 +416,13 @@ export class OwnerSession {
     this.answered = undefined;
     try {
       await this.take();
-      const mtu = await this.ble.connectOwner(handle, OWNER_GATT.service, OWNER_GATT.input, OWNER_GATT.output);
+      const transport = resolveOwnerBle(this.ble, handle);
+      this.linkBle = transport;
+      const mtu = await transport.connectOwner(handle, OWNER_GATT.service, OWNER_GATT.input, OWNER_GATT.output);
       if (this.closed) {
         // Closed while Bluetooth was connecting. The link that just opened is given back, unless another session has
         // taken the board since: then the link is that session's.
-        if (!holders.has(this.ble)) this.ble.disconnect().catch(() => {});
+        if (!holders.has(this.ble)) transport.disconnect().catch(() => {});
         throw this.over();
       }
       if (!Number.isInteger(mtu) || mtu < 23 || mtu > 517) throw new Error('INVALID_MTU');
@@ -428,9 +432,9 @@ export class OwnerSession {
       this.linked?.();
       this.opened = Date.now();
       this.listeners = [
-        this.ble.onFragment(chunk => this.schedule(async () => this.accept(await this.native.feedTls(chunk)))),
+        transport.onFragment(chunk => this.schedule(async () => this.accept(await this.native.feedTls(chunk)))),
         this.native.onTls(notice => this.schedule(() => this.accept(notice))),
-        this.ble.onDisconnect(() => this.schedule(() => this.fail())),
+        transport.onDisconnect(() => this.schedule(() => this.fail())),
       ];
       const ready = new Promise<void>((resolve,reject) => {this.ready={resolve,reject};});
       const timer = setTimeout(() => this.fail(), 10000);
@@ -463,7 +467,7 @@ export class OwnerSession {
       }
       for (let index=0; index<encrypted.length; index+=this.mtu) {
         try {
-          await this.ble.writeFragment(toBase64(encrypted.subarray(index,index+this.mtu)));
+          await (this.linkBle ?? this.ble).writeFragment(toBase64(encrypted.subarray(index,index+this.mtu)));
         } catch (error) {
           if (boardRefused(error)) this.refused = true;
           throw error;
@@ -546,8 +550,10 @@ export class OwnerSession {
     this.pending = undefined;
     for (const listener of this.listeners) listener.remove();
     this.listeners = [];
+    const linkBle = this.linkBle ?? this.ble;
+    this.linkBle = undefined;
     // The native side has one link and one TLS state. Only the session they belong to ends them.
-    this.released = holders.get(this.ble) === this ? Promise.all([this.native.stopTls().catch(() => {}), this.ble.disconnect().catch(() => {})]) : Promise.resolve();
+    this.released = holders.get(this.ble) === this ? Promise.all([this.native.stopTls().catch(() => {}), linkBle.disconnect().catch(() => {})]) : Promise.resolve();
     const onEnd = this.onEnd;
     this.onEnd = undefined;
     onEnd?.();

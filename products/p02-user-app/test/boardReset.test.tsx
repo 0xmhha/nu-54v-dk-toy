@@ -63,21 +63,22 @@ test('a released board makes the phone forget the destroyed account', async () =
   expect(saved().enrollment.device).toBe(mockDevice);
 });
 
-test('another generation of the same board replaces the account and asks for the signing test again', async () => {
+test('another generation of the same board replaces the account and updates the signing proof', async () => {
   mockBoard = {state: 'active', generation: 2n};
   await connect();
   await tap('하드월렛 기기 찾기');
   await tap('등록 상태 확인');
   expect(saved().verified).toMatchObject({address: mockNewAccount, generation: 2});
-  expect(saved().spendingBoard).toBeUndefined();
+  expect(saved().spendingBoard).toMatchObject({device: mockDevice, account: mockNewAccount, generation: 2});
 });
 
-test('registration forgets the old account before it starts and needs a new signing test', async () => {
+test('registration forgets the old account before it starts and saves the new verified account on completion', async () => {
   await connect();
   await tap('하드월렛 기기 찾기');
   await tap('기기 등록 시작');
   expect([mockAtRegister?.verified, mockAtRegister?.spendingBoard]).toEqual([undefined, undefined]);
-  expect([saved().verified, saved().spendingBoard]).toEqual([undefined, undefined]);
+  expect(saved().verified).toMatchObject({address: mockNewAccount, generation: 2, boardFingerprint: mockDevice});
+  expect(saved().spendingBoard).toMatchObject({device: mockDevice, account: mockNewAccount, generation: 2});
 });
 
 test('the same registration keeps its account', async () => {
