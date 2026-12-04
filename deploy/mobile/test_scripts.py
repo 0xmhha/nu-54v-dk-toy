@@ -899,6 +899,42 @@ class TestEnrollCommerceDevice(unittest.TestCase):
             )
             self.assertNotEqual(bad_cust_pay.returncode, 0)
 
+    def test_atomic_merge_grants_preserves_owner_under_sudo(self) -> None:
+        src = ENROLL_SCRIPT.read_text(encoding="utf-8")
+        marker_start = "read -r -d '' REMOTE_WORKER <<'PY_WORKER' || true\n"
+        marker_end = "\nPY_WORKER\n"
+        start = src.index(marker_start) + len(marker_start)
+        end = src.index(marker_end, start)
+        worker_ns: dict[str, object] = {}
+        exec(compile(src[start:end], str(ENROLL_SCRIPT), "exec"), worker_ns)
+        atomic_merge_grants = worker_ns["atomic_merge_grants"]
+
+        with tempfile.TemporaryDirectory(prefix="nu54-chown-test-") as tmp:
+            etc_dir = Path(tmp) / "etc"
+            etc_dir.mkdir(mode=0o700)
+            grants_path = etc_dir / "grants.json"
+            grants_path.write_text('{"old": {"role": "terminal"}}\n', encoding="utf-8")
+            os.chmod(grants_path, 0o600)
+            expected_st = grants_path.stat()
+
+            chown_calls: list[tuple[str, int, int]] = []
+            orig_geteuid = os.geteuid
+            orig_chown = os.chown
+            try:
+                os.geteuid = lambda: 0  # type: ignore[assignment]
+                os.chown = lambda path, uid, gid: chown_calls.append((str(path), uid, gid))  # type: ignore[assignment]
+                atomic_merge_grants(grants_path, "newfp", {"role": "customer"})  # type: ignore[operator]
+            finally:
+                os.geteuid = orig_geteuid
+                os.chown = orig_chown
+
+            self.assertEqual(len(chown_calls), 1)
+            self.assertEqual((chown_calls[0][1], chown_calls[0][2]), (expected_st.st_uid, expected_st.st_gid))
+            merged = json.loads(grants_path.read_text(encoding="utf-8"))
+            self.assertIn("old", merged)
+            self.assertIn("newfp", merged)
+            self.assertEqual(grants_path.stat().st_mode & 0o777, 0o600)
+
 
 if __name__ == "__main__":
     unittest.main()

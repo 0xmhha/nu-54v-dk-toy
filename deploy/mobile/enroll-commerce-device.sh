@@ -606,14 +606,20 @@ def atomic_merge_grants(grants_path: Path, cert_fp: str, principal: dict) -> Non
         grants = json.loads(existing_raw) if existing_raw else {}
         if not isinstance(grants, dict):
             raise ValueError(f"{grants_path} must contain a JSON object")
-        mode = grants_path.stat().st_mode & 0o777
+        st = grants_path.stat()
+        mode = st.st_mode & 0o777
+        owner_uid, owner_gid = st.st_uid, st.st_gid
     else:
         grants = {}
         mode = 0o600
+        parent_st = grants_path.parent.stat()
+        owner_uid, owner_gid = parent_st.st_uid, parent_st.st_gid
     grants[cert_fp] = principal
     fd, tmp_name = tempfile.mkstemp(dir=str(grants_path.parent), prefix=".grants.json.")
     try:
         os.chmod(tmp_name, mode)
+        if os.geteuid() == 0:
+            os.chown(tmp_name, owner_uid, owner_gid)
         with os.fdopen(fd, "w", encoding="utf-8") as fh:
             json.dump(grants, fh, indent=2, sort_keys=True)
             fh.write("\n")
