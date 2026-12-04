@@ -11,7 +11,7 @@ import type {BoardLink, PickupBoard} from './customerEntrance.ts';
 // a session about two minutes after it starts, so each QR opens a new one; the last board that answered is tried
 // first, and a scan finds it again when it does not answer.
 
-async function scan(seconds = 6): Promise<string[]> {
+export async function scan(seconds = 6): Promise<string[]> {
   const found = new Set<string>();
   const receipt = Ble.onScan(json => {
     try {

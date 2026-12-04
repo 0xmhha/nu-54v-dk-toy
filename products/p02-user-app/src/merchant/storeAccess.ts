@@ -200,6 +200,10 @@ const unread = new Map<string, {reproven?: string; strikes: number; until: numbe
 /** Forgets what was refused; for tests, which run in one process. */
 export function forgetOrderRefusals() { unread.clear(); }
 
+// DEMO ONLY: opsd --dev takes an order without a session and answers no order.status, so the orders this run of the
+// app made there are kept here, and marked paid when the phone paid them on the chain (demoPayment.ts).
+const devOrders = new Map<string, {asset: string; amount: string; pickupNo: number; expiresAt: string; paid: boolean}>();
+
 /**
  * The sealed journal did not take the order sessions. The board proves again, so nothing is lost but a proof; yet a
  * name the native allow-list does not hold fails the same way on every phone, and did once without anyone seeing
@@ -260,6 +264,9 @@ export class StoreAccess {
   }
 
   get subject() { return this.profile.subjectRef; }
+
+  /** A build bound to opsd --dev (NU54_P09_DEV_ORIGIN). Never true in a production build. */
+  get devMode() { return !!this.parts.devMode; }
 
   /**
    * What this store is paid by: the unconfirmed policy of the build until the chain confirmed the store, then the
@@ -394,6 +401,7 @@ export class StoreAccess {
         return JSON.stringify({requestId, requestDigest, status: 'ok', resultRef: branch,
           ...(command.operation === 'catalog.read' ? {shop, orderState, catalog: rows, catalogVersion, catalogOptions, catalogPhotos} : {photo})});
       }
+      if (this.parts.devMode && (command.operation === 'order.create' || command.operation === 'order.status')) return await this.devOrder(command, body);
       const {session, scope} = await this.sessionFor(command);
       if (!session) throw new SessionNeeded(scope);
       // A cart the server did not hold a moment ago is not asked for again before the time it named.
@@ -456,6 +464,33 @@ export class StoreAccess {
     return outcome;
   }
 
+  /** DEMO ONLY: an order sent to opsd --dev without a session, and its status as this phone knows it. */
+  private async devOrder(command: ServiceRequestV2, body: string): Promise<string> {
+    const {requestId, requestDigest} = bindServiceRequestV2(command,
+      {...this.profile, grants: [{domainRef: command.domainRef, objectRef: command.objectRef, operations: [`C3/${command.operation}`]}]}, this.parts.now());
+    if (command.operation === 'order.create') {
+      const reply = await this.parts.post('/v2/customer/commerce', JSON.stringify({...JSON.parse(body), branch: this.store.branch}));
+      const answer = reply.body as {status?: unknown; resultRef?: unknown; amount?: unknown; pickupNo?: unknown} | null;
+      if (!answer || typeof answer !== 'object') throw new Error('BAD_RESPONSE');
+      if (answer.status === 'ok' && typeof answer.resultRef === 'string')
+        devOrders.set(answer.resultRef, {asset: command.body.asset, amount: String(answer.amount), pickupNo: Number(answer.pickupNo),
+          expiresAt: new Date((this.parts.now() + 600) * 1000).toISOString(), paid: false});
+      return JSON.stringify({...answer, requestId, requestDigest});
+    }
+    const sale = command.objectRef, kept = devOrders.get(sale);
+    // An order another run of the app made is not known here: it reads as closed, and the page starts over.
+    const order = kept ? {id: sale, revision: 1, state: kept.paid ? 'paid' : 'preview', asset: kept.asset, amount: kept.amount, expiresAt: kept.expiresAt,
+      ...(kept.paid ? {pickupNo: kept.pickupNo, receiptRef: sale} : {})}
+      : {id: sale, revision: 1, state: 'closed', asset: this.current.asset, amount: '1', expiresAt: new Date(this.parts.now() * 1000).toISOString()};
+    return JSON.stringify({requestId, requestDigest, status: 'ok', resultRef: sale, order});
+  }
+
+  /** DEMO ONLY: the order `sale` was paid on the chain (demoPayment.ts). */
+  devPaid(sale: string) {
+    const kept = devOrders.get(sale);
+    if (kept) devOrders.set(sale, {...kept, paid: true});
+  }
+
   /** Whether the next request of this kind would go out without asking the board. */
   live(scope: SessionScope) {
     return !!this.usable(scope.purpose === 'order' ? this.orders.get(scope.sale) : this.checkout);
@@ -497,6 +532,8 @@ export class StoreAccess {
     if (waiting) return {kind: 'order-unread', until: waiting};
     const wallet = await this.parts.wallet().catch(() => undefined);
     if (!wallet || !this.account || wallet.account !== this.account) return {kind: 'no-account'};
+    // DEMO ONLY: opsd --dev has no merchant record and no account proof; its orders go without a session (devOrder).
+    if (this.parts.devMode) return undefined;
     if (scope.purpose === 'checkout') {
       const unpaid = await this.confirmBy(wallet.rpc);
       if (unpaid) return unpaid;

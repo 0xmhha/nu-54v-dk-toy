@@ -302,7 +302,7 @@ export function httpsEvmRpc(endpoint:string, exchange:(endpoint:string,packet:st
       const error = object(reply.error);
       if (method === 'eth_getBlockByNumber' && params[0] === '0x0' && error.code === 4444)
         throw new Error('EVM_RPC_GENESIS_UNAVAILABLE');
-      throw new Error('EVM_RPC_RESPONSE');
+      throw Object.assign(new Error('EVM_RPC_RESPONSE'), typeof error.message === 'string' ? {detail: error.message} : {});
     }
     if (!('result' in reply)) throw new Error('EVM_RPC_RESPONSE');
     return reply.result;

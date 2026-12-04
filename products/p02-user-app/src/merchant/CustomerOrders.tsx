@@ -145,6 +145,7 @@ import {TaxFreeCheckoutCard, type TaxFreeCheckoutState} from './TaxFreeCheckoutC
 import {waitForIssue, type QuoteWait} from './quoteClock.ts';
 import {configuredEntrance, issuePickupQr, shortAccount} from './customerEntrance.ts';
 import {isPinnedPolicy} from './orderPaymentTrust.ts';
+import {DemoOrderPayment} from './DemoOrderPayment.tsx';
 import {madeAtStorePage, openStoreAccess, SessionNeeded, StoreBusy, type AccessProblem, type StoreAccess, type StoreChoice} from './storeAccess.ts';
 import type {StoreVisits} from './storeVisit.ts';
 import {ownerPickupBoard} from './pickupBoard.ts';
@@ -3954,7 +3955,13 @@ export function CustomerOrders({
                     '네트워크 응답을 기다립니다. 같은 원주문을 조회하세요.')} />
                 {openPayments && <Button variant="secondary" label="내 결제" disabled={busy} run={() => openPayments()} />}
               </>}
-              {canReplaceReview(order.id) &&
+              {/* DEMO ONLY: a build bound to opsd --dev pays the order on the chain from this phone (demoPayment.ts). */}
+              {storeAccess?.devMode && policy && client && (
+                <DemoOrderPayment access={storeAccess} order={order} token={paymentToken(policy)}
+                  paid={() => work(async () => { const found = await client.status(order.id); if (mounted.current) setOrder(found); },
+                    '결제한 주문의 상태를 다시 읽지 못했습니다.')} />
+              )}
+              {!storeAccess?.devMode && canReplaceReview(order.id) &&
                 policy &&
                 (invoiceDetail ? invoiceCanApprove(order) : ['preview', 'issued'].includes(order.state)) && (
                   <Button
