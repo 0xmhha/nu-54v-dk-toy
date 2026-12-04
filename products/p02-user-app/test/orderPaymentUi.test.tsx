@@ -601,12 +601,21 @@ describe('what an escrow store takes', () => {
     await press('결제 취소');
     expect(screen()).not.toContain('이 매장에서는 아직');
   });
-  test('a travel booking payment is stopped before a quote is asked for', async () => {
-    const booking = {id: mockTerminal, slot: mockTerminal, partySize: 1, state: 'pending_payment' as const, expiresAt: order.expiresAt, asset: order.asset,
-      deposit: order.amount, balance: '20000000', termsVersion: 1, priceVersion: 1, chainId: 8283, cancellation: '', noShow: '', cancellationDeadline: order.expiresAt};
-    await open({travelCheckout: {branch: mockBranch, sale: mockSale, bookingPayment: {scope: {branch: mockBranch, customer: mockCustomer, tenant: mockBranch}, kind: 'deposit', booking}}});
+  const travelBooking = () => ({id: mockTerminal, slot: mockTerminal, partySize: 1, state: 'pending_payment' as const, expiresAt: order.expiresAt, asset: order.asset,
+    deposit: order.amount, balance: order.amount, termsVersion: 1, priceVersion: 1, chainId: 8283, cancellation: '', noShow: '', cancellationDeadline: order.expiresAt});
+  const travelLeg = (kind: 'deposit' | 'balance') => ({branch: mockBranch, sale: mockSale, bookingPayment:
+    {scope: {branch: mockBranch, customer: mockCustomer, tenant: mockBranch}, kind, booking: travelBooking()}});
+  test('a travel booking deposit is quoted by an escrow store', async () => {
+    await open({travelCheckout: travelLeg('deposit')});
     await press('이 원주문의 서명 견적 요청');
-    expect(screen()).toContain('이 매장에서는 아직');
+    expect(screen()).not.toContain('이 매장에서는 아직');
+    expect(screen()).toContain('예약금은 주문 보관 계약에 맡겨집니다');
+    expect(mockQuotes).toBe(1);
+  });
+  test('a travel booking balance is stopped before a quote: it is paid on site', async () => {
+    await open({travelCheckout: travelLeg('balance')});
+    await press('이 원주문의 서명 견적 요청');
+    expect(screen()).toContain('잔금은 현장에서 결제합니다');
     expect(mockQuotes).toBe(0);
   });
   test('the order list shows the store, the amount and the time, never the order id', async () => {

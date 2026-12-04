@@ -845,8 +845,10 @@ test('H-03 falls back to public GET /v2/customer/travel/{branch}/options when cu
     expect(contents).toContain('방문 24시간 전 전액 환불');
     expect(JSON.stringify(app.toJSON())).toContain('travel-public-booking-browse');
 
-    // Tapping Reserve before branch enrollment guides enrollment without issuing mTLS hold
-    await press('이 조건으로 예약 보류');
+    // Public browse offers neither booking action and issues no mTLS booking call; it points to enrollment
+    for (const label of ['지금 결제', '현장에서 결제', '이 조건으로 예약 보류']) {
+      expect(app.root.findAll(node => node.props.accessibilityLabel === label)).toHaveLength(0);
+    }
     expect(mockCalls).toEqual([]);
     expect(read(app)).toContain('고객 등록');
 

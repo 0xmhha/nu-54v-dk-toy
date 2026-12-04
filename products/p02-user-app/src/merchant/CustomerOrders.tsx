@@ -1762,7 +1762,8 @@ export function CustomerOrders({
       customer: client.profile.subjectRef,
       ...expected,
     });
-    if (escrow && (payment.payerRole !== 'owner' || sale.subscription || travelPayment)) return block('unsupported');
+    if (escrow && travelPayment && travelPayment.kind !== 'deposit' && payment.payerRole === 'owner' && !sale.subscription) return block('balance-onsite');
+    if (escrow && (payment.payerRole !== 'owner' || sale.subscription)) return block('unsupported');
     if (!(route === 'direct' && sale.cafeReview && payment.payerRole === 'renter')) {
       if (!OwnerWallet) throw new Error('PAYMENT_PROFILE');
       const local = decodeWalletStorage(await OwnerWallet.loadProfile());
@@ -1832,7 +1833,11 @@ export function CustomerOrders({
     const subscription = invoiceDetail || !!sale.subscription;
     const escrow = paysThroughEscrow(policy);
     setOrderBlocked(undefined);
-    if (escrow && (subscription || travelPayment || pickupMode || point?.order === sale.id && point.cart.pickup)) {
+    if (escrow && travelPayment && travelPayment.kind !== 'deposit' && !subscription && !pickupMode) {
+      setOrderBlocked({block: 'balance-onsite', sale});
+      return;
+    }
+    if (escrow && (subscription || pickupMode || point?.order === sale.id && point.cart.pickup)) {
       setOrderBlocked({block: 'unsupported', sale});
       return;
     }
@@ -2530,7 +2535,8 @@ export function CustomerOrders({
       throw new Error('PAYMENT_ORDER_STATE');
     const records = orderRecords(Http);
     const record = (await records.list()).find(row => row.sale === view.id);
-    const locked = view.state === 'paid' && !!escrow && view.pickupNo !== undefined;
+    // A booking deposit has no pickup number: the order is locked once the contract holds it.
+    const locked = view.state === 'paid' && !!escrow && (view.pickupNo !== undefined || !!travelPayment);
     const failed = authoritative && view.state === 'closed' &&
       (escrow?.stage === 'failed' || view.payment?.stage === 'unpaid' || (!escrow && !entry.forwardAttempted));
     if (record && failed) await records.update(view.id, {stage: 'failed'});
@@ -2541,6 +2547,12 @@ export function CustomerOrders({
     if (locked && storeAccess) void storeAccess.ensure({purpose: 'order', branch: entry.branch, sale: view.id}).catch(() => {});
     if (!mounted.current || revision !== loadRevision.current) return locked || failed;
     setOpenOrders((await records.list()).filter(row => row.branch === entry.branch && row.customer === entry.customer));
+    if (locked && travelPayment) {
+      // The booking page shows the deposit paid; this page has no pickup number to show.
+      setPendingNearby(undefined);
+      back();
+      return true;
+    }
     if (locked || failed) {
       const resolvedTaxBreakdown = toOrderTaxSummary(
         view.taxBreakdown ?? entry.order.taxBreakdown ?? entry.quote.taxBreakdown ?? record?.taxBreakdown ?? instantTaxState.breakdown,

@@ -14,7 +14,7 @@ import {pinIsLocked} from '../wallet/ownerWire.ts';
 /** A board whose PIN is locked for good pays nothing any more (ownerWire.ts pinLocked). */
 const pinLockedDetail = 'PIN을 10번 틀려 보드의 PIN이 잠겨 결제할 수 없습니다. 내 보드에서 남은 돈을 반납받을 주소로 보내세요.';
 
-export type OrderBlock = 'no-board' | 'no-return' | 'wrong-account' | 'unsupported' | 'answered' | 'board-unready' | 'over-limit' | 'over-daily' | 'pin-wait' | 'token' | 'balance' | 'expired' | 'key-lost' | 'clock';
+export type OrderBlock = 'no-board' | 'no-return' | 'wrong-account' | 'unsupported' | 'balance-onsite' | 'answered' | 'board-unready' | 'over-limit' | 'over-daily' | 'pin-wait' | 'token' | 'balance' | 'expired' | 'key-lost' | 'clock';
 export type OrderBoard = {perPayment: string; left: string; balance?: string};
 export type OrderTaxSummary = {
   instantRefundApplied: boolean;
@@ -58,6 +58,7 @@ const blocks: Record<OrderBlock, {title: string; detail: string; next?: [string,
   'wrong-account': {title: '내 보드 계정의 주문이 아닙니다', detail: '이 주문은 다른 계정으로 만들어졌습니다. 키오스크에서 주문을 취소하고 다시 시작하세요.'},
   'board-unready': {title: '보드가 아직 결제할 수 없습니다', detail: '보드 전원과 등록 상태를 확인한 뒤 다시 찾으세요.', next: ['보드 다시 찾기', 'findBoard']},
   'unsupported': {title: '이 매장에서는 아직 결제할 수 없는 주문입니다', detail: '이 매장에서는 아직 구독, 여행 예약, 대여 보드 결제를 받지 않습니다. 빠져나간 돈은 없습니다.'},
+  'balance-onsite': {title: '잔금은 현장에서 결제합니다', detail: '주문 보관 계약으로 결제한 예약은 앱에서 예약금만 받습니다. 잔금은 현장에서 결제합니다. 빠져나간 돈은 없습니다.'},
   'answered': {title: '보드가 이미 답한 결제입니다', detail: '보드는 같은 결제를 다시 묻지 않습니다. 남은 시간이 지나면 새 결제 내용이 있는지 확인하고, 없으면 키오스크에서 새로 주문하세요.'},
   'over-daily': {title: '오늘 남은 한도를 넘는 금액입니다', detail: '보드가 오늘 더 승인할 수 있는 금액보다 큽니다. 주문을 줄이거나 내일 다시 결제하세요.'},
   'over-limit': {title: '보드 한도를 넘는 금액입니다', detail: '보드는 한 번에 정해진 금액까지만 승인합니다. 키오스크에서 주문을 줄여 주세요.'},

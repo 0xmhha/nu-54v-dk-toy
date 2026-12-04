@@ -11,7 +11,8 @@ import {branch, generation, now, order, payer, policy, quote, quoteFor, sale} fr
 // number its server tells, and the record its order contract holds.
 const pin: OrderPaymentPin = {chain: 8283, contract: policy.contract, asset: policy.asset};
 const merchantId = policy.merchantId;
-const record: MerchantRecord = {signer: policy.signer, beneficiary: policy.beneficiary, keyVersion: policy.keyVersion, beneficiaryVersion: policy.beneficiaryVersion};
+const record: MerchantRecord = {signer: policy.signer, beneficiary: policy.beneficiary, keyVersion: policy.keyVersion, beneficiaryVersion: policy.beneficiaryVersion,
+  confirmWindow: 172800, deliveryWindow: 604800};
 const genesis = '0x' + '9a'.repeat(32), finalized = '0x' + '5c'.repeat(32);
 const word = (value: string | bigint) => typeof value === 'string' ? value.replace(/^0x/, '').padStart(64, '0') : value.toString(16).padStart(64, '0');
 const selector = (signature: string) => bytesToHex(keccak_256(utf8Encode(signature)).subarray(0, 4), false);
@@ -64,10 +65,20 @@ describe('the merchant record is read from the pinned contract', () => {
   test('at one finalized block of the pinned chain, from the pinned contract only', async () => {
     const {rpc, calls} = chain();
     expect(await readMerchantRecord(rpc, genesis, pin, merchantId)).toEqual(record);
+    expect(record).toMatchObject({confirmWindow: 172800, deliveryWindow: 604800});
     expect(calls).toEqual([
       {to: pin.contract, data: '0x' + selector('asset()'), at: {blockHash: finalized, requireCanonical: true}},
       {to: pin.contract, data: '0x' + selector('merchants(bytes32)') + merchantId, at: {blockHash: finalized, requireCanonical: true}},
     ]);
+  });
+
+  test('a window wider than 32 bits, or an active flag beyond 0 and 1, is unreadable', async () => {
+    const reply = (confirm: bigint, delivery: bigint, active: bigint) => '0x' + [word(record.signer), word(record.beneficiary), word(BigInt(record.keyVersion)),
+      word(BigInt(record.beneficiaryVersion)), word(confirm), word(delivery), word(active)].join('');
+    for (const merchantReply of [reply(0x100000000n, 1n, 1n), reply(1n, 0x100000000n, 1n), reply(1n, 1n, 2n)])
+      expect(await refused(readMerchantRecord(chain({merchantReply}).rpc, genesis, pin, merchantId))).toBe('CHAIN_UNREADABLE');
+    expect(await readMerchantRecord(chain({merchantReply: reply(0xffffffffn, 0xffffffffn, 1n)}).rpc, genesis, pin, merchantId))
+      .toMatchObject({confirmWindow: 0xffffffff, deliveryWindow: 0xffffffff});
   });
 
   test('another chain, another genesis block or no answer reads nothing', async () => {
