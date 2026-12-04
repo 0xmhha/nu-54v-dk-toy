@@ -1,6 +1,7 @@
 package market
 
 import (
+	"bytes"
 	"context"
 	"crypto/ecdsa"
 	"crypto/rand"
@@ -98,6 +99,13 @@ func (r QuoteRequest) Order() (Order, error) {
 }
 
 func (c *Chain) Quote(ctx context.Context, signer *ecdsa.PrivateKey, request QuoteRequest) (Approval, error) {
+	return c.QuoteWithSigner(ctx, newBorrowECDSASigner(signer), request)
+}
+
+func (c *Chain) QuoteWithSigner(ctx context.Context, signer DigestSigner, request QuoteRequest) (Approval, error) {
+	if signer == nil {
+		return Approval{}, errors.New("quote signer is required")
+	}
 	order, err := request.Order()
 	if err != nil {
 		return Approval{}, err
@@ -111,7 +119,7 @@ func (c *Chain) Quote(ctx context.Context, signer *ecdsa.PrivateKey, request Quo
 	}
 	at := headerhash.Hash(head)
 	expected, err := c.Venue(ctx, at, "quoteSigner")
-	if err != nil || expected[0].(common.Address) != crypto.PubkeyToAddress(signer.PublicKey) {
+	if err != nil || expected[0].(common.Address) != signer.Address() {
 		return Approval{}, errors.New("quote signer differs from market role")
 	}
 	price, err := c.Venue(ctx, at, "validPrice")
@@ -142,12 +150,18 @@ func (c *Chain) Quote(ctx context.Context, signer *ecdsa.PrivateKey, request Quo
 		return Approval{}, errors.New("order bounds, wallet state or market policy rejected")
 	}
 	digest := quoteDigest(c.Profile, order)
-	signature, err := crypto.Sign(digest[:], signer)
+	signature, err := signer.SignHash(digest[:])
 	if err != nil {
 		return Approval{}, err
 	}
-	signature[64] += 27
-	data, err := venueABI.Pack("execute", order, signature)
+	if len(signature) != 65 {
+		return Approval{}, errors.New("invalid quote signature length")
+	}
+	sig := bytes.Clone(signature)
+	if sig[64] < 27 {
+		sig[64] += 27
+	}
+	data, err := venueABI.Pack("execute", order, sig)
 	if err != nil {
 		return Approval{}, err
 	}

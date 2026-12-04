@@ -14,7 +14,19 @@ void device_recovery_pin_progress(device_pin_progress observer);
 typedef bool (*device_pin_guard)(void *context, bool local_input, uint32_t input_prompt);
 int device_recovery_pin_guarded(bool virgin, device_pin_guard guard, void *context);
 
+typedef enum {
+	NU54_PIN_ERR_NONE = 0x00,
+	NU54_PIN_ERR_WRONG = 0x01,
+	NU54_PIN_ERR_WAIT = 0x02,
+	NU54_PIN_ERR_LOCKED = 0x03,
+	NU54_PIN_ERR_WEAK = 0x04,
+	NU54_PIN_ERR_MISMATCH = 0x05,
+	NU54_PIN_ERR_TIMEOUT = 0x06,
+} nu54_pin_err_t;
+
 #if defined(CONFIG_NU54_SPENDING_PROFILE)
+/* Typed reason for the most recent PIN verification/change failure (Contract A). */
+nu54_pin_err_t device_recovery_pin_last_error(void);
 /* Seconds until the PIN may be entered again; 0 when it may. Negative when unreadable. One of the
  * two values below when the PIN is locked for good (ten wrong ones in a row, nu54_pin_locked). */
 int32_t device_recovery_pin_wait(void);

@@ -4,13 +4,84 @@ import (
 	"bytes"
 	"context"
 	"crypto/ed25519"
+	"crypto/sha256"
+	"crypto/subtle"
+	"crypto/tls"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"strings"
 	"time"
 
 	"github.com/0xmhha/nu-54v-dk-toy/products/p03-cloud-mpc-wallet/internal/ceremony"
 	"github.com/jackc/pgx/v5"
 )
+
+// ParseSPKIPins parses Base64-encoded SHA-256 SubjectPublicKeyInfo digests (optionally prefixed with "sha256/").
+func ParseSPKIPins(pins []string) ([][32]byte, error) {
+	if len(pins) == 0 {
+		return nil, nil
+	}
+	parsed := make([][32]byte, 0, len(pins))
+	for _, raw := range pins {
+		s := strings.TrimSpace(raw)
+		s = strings.TrimPrefix(s, "sha256/")
+		if s == "" {
+			return nil, errors.New("empty SPKI pin")
+		}
+		decoded, err := base64.StdEncoding.DecodeString(s)
+		if err != nil {
+			decoded, err = base64.RawStdEncoding.DecodeString(s)
+		}
+		if err != nil || len(decoded) != sha256.Size {
+			return nil, errors.New("invalid Base64 SHA-256 SPKI pin")
+		}
+		var digest [32]byte
+		copy(digest[:], decoded)
+		parsed = append(parsed, digest)
+	}
+	return parsed, nil
+}
+
+// MatchRefusalSPKI checks whether any certificate in the peer's verified chain matches an allowlisted SPKI pin.
+// When allowed is empty, any verified mTLS client chain is permitted.
+func MatchRefusalSPKI(state *tls.ConnectionState, allowed [][32]byte) bool {
+	if len(allowed) == 0 {
+		return true
+	}
+	if state == nil || len(state.VerifiedChains) == 0 {
+		return false
+	}
+	for _, chain := range state.VerifiedChains {
+		for _, cert := range chain {
+			if cert == nil || len(cert.RawSubjectPublicKeyInfo) == 0 {
+				continue
+			}
+			sum := sha256.Sum256(cert.RawSubjectPublicKeyInfo)
+			for _, pin := range allowed {
+				if subtle.ConstantTimeCompare(sum[:], pin[:]) == 1 {
+					return true
+				}
+			}
+		}
+	}
+	return false
+}
+
+// RefusalVerifyConnection returns a tls.Config.VerifyConnection hook that fails closed when a peer
+// presents a client certificate whose verified chain does not match any allowlisted SPKI pin.
+func RefusalVerifyConnection(allowed [][32]byte) func(tls.ConnectionState) error {
+	pinsCopy := append([][32]byte(nil), allowed...)
+	return func(cs tls.ConnectionState) error {
+		if len(pinsCopy) == 0 || len(cs.PeerCertificates) == 0 {
+			return nil
+		}
+		if !MatchRefusalSPKI(&cs, pinsCopy) {
+			return errors.New("refusal client SPKI pin mismatch")
+		}
+		return nil
+	}
+}
 
 type RecoveryRefusal struct {
 	Subject     string   `json:"subject"`

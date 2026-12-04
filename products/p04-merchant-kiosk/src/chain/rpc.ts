@@ -1,3 +1,5 @@
+import { validateEndpointUrl } from "../kiosk/urlSecurity.ts";
+
 // Minimal JSON-RPC client over fetch (React Native and Node both provide fetch).
 
 export type Hex = `0x${string}`;
@@ -49,7 +51,11 @@ export class JsonRpcChain implements Chain {
   }
 
   private async rpc<T>(method: string, params: unknown[]): Promise<T> {
-    const res = await fetch(this.url, {
+    const checked = validateEndpointUrl(this.url, "rpc");
+    if (!checked.ok) {
+      throw new RpcError(-32000, `${checked.reason}: rpc`);
+    }
+    const res = await fetch(checked.url, {
       method: "POST",
       headers: { "content-type": "application/json" },
       body: JSON.stringify({ jsonrpc: "2.0", id: ++this.id, method, params }),

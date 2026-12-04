@@ -33,6 +33,7 @@ import Vault from './specs/NativeKioskVault.ts';
 import { cartItems, cartTotal, nextOrderNumber, type Cart } from './kiosk/menu.ts';
 import { DigitalReceiptView } from './DigitalReceiptView.tsx';
 import { MerchantScreen } from './kiosk/MerchantScreen.tsx';
+import { validateEndpointUrl, validateKioskEndpoints } from './kiosk/urlSecurity.ts';
 
 const PHASE_TEXT: Record<Phase, string> = {
   checkingGas: '가스 잔액 확인 중',
@@ -97,7 +98,11 @@ function deps(kiosk: Loaded, orders?: OrderStore): Omit<PayDeps, 'random'> {
       ? {
           anchor: async () => undefined,
           anchorFor: async (device: string) => {
-            const r = await fetch(`${kiosk.config.anchorUrl}?device=${device}`);
+            const checked = validateEndpointUrl(kiosk.config.anchorUrl!, 'anchorUrl');
+            if (!checked.ok) {
+              throw new Error(`${checked.reason}: anchorUrl`);
+            }
+            const r = await fetch(`${checked.url}?device=${encodeURIComponent(device)}`);
             return r.ok ? ((await r.json()) as TimeAnchor) : undefined;
           },
         }
@@ -160,14 +165,26 @@ function Kiosk() {
   const load = useCallback(async () => {
     try {
       const k = await loadKiosk(Vault);
-      setKiosk(k);
-      setScreen(k ? { kind: 'idle' } : { kind: 'unprovisioned' });
-      if (k) {
-        const store = await OrderStore.open(Vault);
-        setOrders(store);
-        setOpenCount(store.open().length);
-        resumeOpen(k, store);
+      if (!k) {
+        setKiosk(null);
+        setScreen({ kind: 'unprovisioned' });
+        return;
       }
+      const endpoints = validateKioskEndpoints(k.config);
+      if (!endpoints.ok) {
+        setKiosk(null);
+        setScreen({
+          kind: 'unprovisioned',
+          error: `엔드포인트 보안 정책 오류 (${endpoints.field}: ${endpoints.reason}). HTTPS 주소를 설정하세요.`,
+        });
+        return;
+      }
+      setKiosk(k);
+      setScreen({ kind: 'idle' });
+      const store = await OrderStore.open(Vault);
+      setOrders(store);
+      setOpenCount(store.open().length);
+      resumeOpen(k, store);
     } catch (e) {
       setScreen({ kind: 'unprovisioned', error: String(e) });
     }

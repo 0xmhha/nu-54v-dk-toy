@@ -74,6 +74,20 @@ function boardRefused(error: unknown): boolean {
   return code === 'GATT_WRITE' || (code === 'WRITE_FAILED' && message === 'status 3');
 }
 
+const PIN_CHANGE_ERROR_CODES: Readonly<Record<number, string>> = {
+  0x01: 'PIN_WRONG',
+  0x02: 'ORDER_PIN_WAIT',
+  0x03: 'PIN_LOCKED',
+  0x04: 'PIN_WEAK',
+  0x05: 'PIN_MISMATCH',
+  0x06: 'PIN_TIMEOUT',
+};
+
+function pinChangeErrorCode(wireCode: number | undefined): string | undefined {
+  if (wireCode === undefined) return undefined;
+  return PIN_CHANGE_ERROR_CODES[wireCode];
+}
+
 /** What a board counts in (a store's token); its wire and limits are in these units. */
 type Counts = Pick<PaymentToken,'decimals'|'boardDecimals'>;
 
@@ -771,10 +785,15 @@ export class OwnerSession {
   }
 
   /** The board takes the old PIN and a new one twice, all on its buttons; nothing of the PIN travels. */
-  async changePin(generation:bigint,account:string,onBoard:()=>void) {
+  async changePin(generation:bigint,account:string,onBoard:()=>void):Promise<void> {
     await this.readyForAction(generation,account);
     const reply=await this.spendingAction(Uint8Array.of(pinChangeOperation),onBoard).catch(error=>this.pinNotChanged(error,generation));
-    if(reply.length!==1) throw new Error('BOARD_REPLY');
+    if(reply.length===1) return;
+    if(reply.length===3&&reply[0]===pinChangeOperation&&reply[1]===0x01) {
+      const mapped=pinChangeErrorCode(reply[2]);
+      if(mapped) throw new Error(mapped);
+    }
+    throw new Error('BOARD_REPLY');
   }
 
   /**

@@ -4,11 +4,15 @@ import (
 	"bytes"
 	"context"
 	"crypto/ecdsa"
+	"crypto/sha256"
+	"crypto/subtle"
 	"encoding/json"
 	"errors"
 	"io"
 	"math/big"
 	"net/http"
+	"strconv"
+	"strings"
 	"time"
 
 	"github.com/0xmhha/nu-54v-dk-toy/packages/protocol/go/headerhash"
@@ -20,18 +24,63 @@ import (
 )
 
 type Handler struct {
-	Chain  *Chain
-	Signer *ecdsa.PrivateKey
+	Chain       *Chain
+	Signer      *ecdsa.PrivateKey
+	QuoteSigner DigestSigner
+	RateLimiter *IPRateLimiter
+	AuthToken   string
+}
+
+func (h Handler) effectiveQuoteSigner() DigestSigner {
+	if h.QuoteSigner != nil {
+		return h.QuoteSigner
+	}
+	return newBorrowECDSASigner(h.Signer)
+}
+
+func (h Handler) protectMutatingRoute(limiter *IPRateLimiter, next http.HandlerFunc) http.HandlerFunc {
+	var wantHash [32]byte
+	authConfigured := h.AuthToken != ""
+	authValidConfig := len(h.AuthToken) >= MinServeAuthTokenLen
+	if authValidConfig {
+		wantHash = sha256.Sum256([]byte(h.AuthToken))
+	}
+	return func(w http.ResponseWriter, r *http.Request) {
+		if !limiter.Allow(clientIP(r)) {
+			w.Header().Set("Retry-After", strconv.Itoa(limiter.RetryAfterSeconds()))
+			fail(w, http.StatusTooManyRequests, "rate limit exceeded")
+			return
+		}
+		if authConfigured {
+			if !authValidConfig {
+				w.Header().Set("WWW-Authenticate", `Bearer realm="P08 market service"`)
+				fail(w, http.StatusUnauthorized, "unauthorized")
+				return
+			}
+			provided, ok := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer ")
+			gotHash := sha256.Sum256([]byte(provided))
+			if !ok || provided == "" || subtle.ConstantTimeCompare(gotHash[:], wantHash[:]) != 1 {
+				w.Header().Set("WWW-Authenticate", `Bearer realm="P08 market service"`)
+				fail(w, http.StatusUnauthorized, "unauthorized")
+				return
+			}
+		}
+		next(w, r)
+	}
 }
 
 func (h Handler) Routes() http.Handler {
+	limiter := h.RateLimiter
+	if limiter == nil {
+		limiter = NewIPRateLimiter(DefaultServeRateLimitRPS, DefaultServeRateLimitBurst)
+	}
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /v1/profile", h.profile)
 	mux.HandleFunc("GET /v1/wallet/{address}", h.wallet)
 	mux.HandleFunc("GET /v1/positions/{id}", h.position)
 	mux.HandleFunc("GET /v1/positions/{id}/history", h.history)
-	mux.HandleFunc("POST /v1/quotes", h.quote)
-	mux.HandleFunc("POST /v1/transactions", h.relay)
+	mux.HandleFunc("POST /v1/quotes", h.protectMutatingRoute(limiter, h.quote))
+	mux.HandleFunc("POST /v1/transactions", h.protectMutatingRoute(limiter, h.relay))
 	mux.HandleFunc("GET /v1/executions/{hash}/{digest}", h.result)
 	mux.HandleFunc("GET /v1/approvals/{hash}/{user}", h.approval)
 	return http.TimeoutHandler(mux, 15*time.Second, "Market request timed out")
@@ -132,7 +181,7 @@ func (h Handler) quote(w http.ResponseWriter, r *http.Request) {
 	if !readJSON(w, r, &request) {
 		return
 	}
-	approval, err := h.Chain.Quote(r.Context(), h.Signer, request)
+	approval, err := h.Chain.QuoteWithSigner(r.Context(), h.effectiveQuoteSigner(), request)
 	if err != nil {
 		fail(w, 409, "quote unavailable at current price or requested bounds")
 		return

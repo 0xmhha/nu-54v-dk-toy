@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"log/slog"
 	"net/http"
 	"net/url"
 	"os"
@@ -83,26 +84,53 @@ func validCORSOriginSpec(raw string) (string, bool) {
 	return u.Scheme + "://" + u.Host, true
 }
 
-func resolveCORSOrigins(explicit string) []string {
+// PublicCORSConfig holds immutable pre-parsed CORS allowlist settings for public endpoints.
+type PublicCORSConfig struct {
+	allowedOrigins []string
+	allowWildcard  bool
+}
+
+// NewPublicCORSConfig parses an explicit comma-separated origin list (or P07_CORS_ORIGIN when empty)
+// once at server/handler construction. Wildcard '*' is rejected unless P07_CORS_ALLOW_WILDCARD_DEV=1.
+func NewPublicCORSConfig(explicit string) PublicCORSConfig {
 	raw := strings.TrimSpace(explicit)
 	if raw == "" {
 		raw = strings.TrimSpace(os.Getenv("P07_CORS_ORIGIN"))
 	}
 	if raw == "" {
-		return nil
+		return PublicCORSConfig{}
 	}
+	allowWildcardDev := strings.TrimSpace(os.Getenv("P07_CORS_ALLOW_WILDCARD_DEV")) == "1"
 	parts := strings.Split(raw, ",")
-	out := make([]string, 0, len(parts))
+	seen := make(map[string]bool, len(parts))
+	var cfg PublicCORSConfig
 	for _, p := range parts {
-		if normalized, ok := validCORSOriginSpec(p); ok {
-			out = append(out, normalized)
+		normalized, ok := validCORSOriginSpec(p)
+		if !ok {
+			continue
+		}
+		if normalized == "*" {
+			if allowWildcardDev {
+				if !cfg.allowWildcard {
+					slog.Warn("P07 wildcard CORS '*' enabled via P07_CORS_ALLOW_WILDCARD_DEV=1")
+				}
+				cfg.allowWildcard = true
+			} else {
+				slog.Warn("P07 rejecting wildcard '*' in P07_CORS_ORIGIN without P07_CORS_ALLOW_WILDCARD_DEV=1")
+			}
+			continue
+		}
+		if !seen[normalized] {
+			seen[normalized] = true
+			cfg.allowedOrigins = append(cfg.allowedOrigins, normalized)
 		}
 	}
-	return out
+	return cfg
 }
 
-func applyExchangeCORS(w http.ResponseWriter, r *http.Request, allowed []string) bool {
-	if len(allowed) == 0 {
+func applyExchangeCORS(w http.ResponseWriter, r *http.Request, cfg PublicCORSConfig) bool {
+	w.Header().Set("Vary", "Origin")
+	if !cfg.allowWildcard && len(cfg.allowedOrigins) == 0 {
 		return false
 	}
 	reqOrigin := strings.TrimSpace(r.Header.Get("Origin"))
@@ -114,15 +142,14 @@ func applyExchangeCORS(w http.ResponseWriter, r *http.Request, allowed []string)
 		return false
 	}
 	matched := ""
-	for _, candidate := range allowed {
-		if candidate == "*" {
-			matched = "*"
-			break
-		}
+	for _, candidate := range cfg.allowedOrigins {
 		if candidate == normalizedReq {
 			matched = normalizedReq
 			break
 		}
+	}
+	if matched == "" && cfg.allowWildcard {
+		matched = "*"
 	}
 	if matched == "" {
 		return false
@@ -130,24 +157,12 @@ func applyExchangeCORS(w http.ResponseWriter, r *http.Request, allowed []string)
 	w.Header().Set("Access-Control-Allow-Origin", matched)
 	w.Header().Set("Access-Control-Allow-Methods", "GET, OPTIONS")
 	w.Header().Set("Access-Control-Allow-Headers", "Content-Type, Accept")
-	if matched != "*" {
-		w.Header().Add("Vary", "Origin")
-	}
 	return true
 }
 
-// ExchangeHandler serves GET and OPTIONS /v2/explorer/exchange returning { deposits, redeems }
-// with configurable P07_CORS_ORIGIN CORS headers.
-func ExchangeHandler(store ExchangeQueryStore) http.HandlerFunc {
-	return ExchangeHandlerWithCORS(store, "")
-}
-
-// ExchangeHandlerWithCORS serves GET and OPTIONS /v2/explorer/exchange with an explicit
-// comma-separated CORS allowlist (falling back to P07_CORS_ORIGIN if empty).
-func ExchangeHandlerWithCORS(store ExchangeQueryStore, corsOrigin string) http.HandlerFunc {
+func exchangeHandlerWithConfig(store ExchangeQueryStore, cfg PublicCORSConfig) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		allowed := resolveCORSOrigins(corsOrigin)
-		corsAllowed := applyExchangeCORS(w, r, allowed)
+		corsAllowed := applyExchangeCORS(w, r, cfg)
 
 		if r.Method == http.MethodOptions {
 			webHeaders(w)
@@ -191,8 +206,19 @@ func ExchangeHandlerWithCORS(store ExchangeQueryStore, corsOrigin string) http.H
 	}
 }
 
-func (s *PublicStore) exchange(w http.ResponseWriter, r *http.Request) {
-	ExchangeHandlerWithCORS(s, s.CORSOrigin).ServeHTTP(w, r)
+// ExchangeHandler serves GET and OPTIONS /v2/explorer/exchange returning { deposits, redeems }
+// with configurable P07_CORS_ORIGIN CORS headers and per-IP rate limiting.
+func ExchangeHandler(store ExchangeQueryStore) http.HandlerFunc {
+	return ExchangeHandlerWithCORS(store, "")
+}
+
+// ExchangeHandlerWithCORS serves GET and OPTIONS /v2/explorer/exchange with an explicit
+// comma-separated CORS allowlist (falling back to P07_CORS_ORIGIN if empty), parsed once
+// at handler construction and protected by a per-IP token-bucket rate limiter.
+func ExchangeHandlerWithCORS(store ExchangeQueryStore, corsOrigin string) http.HandlerFunc {
+	cfg := NewPublicCORSConfig(corsOrigin)
+	limiter := newPublicRateLimiterFromEnv()
+	return limiter.wrapFunc(exchangeHandlerWithConfig(store, cfg))
 }
 
 func (s *PublicStore) QueryExchange(ctx context.Context, filter ExchangeFilter) (ExchangeResponse, error) {
@@ -207,7 +233,7 @@ func (s *OperatorStore) exchange(w http.ResponseWriter, r *http.Request, lookup 
 	}
 	ctx, stop := context.WithDeadline(r.Context(), expiry)
 	defer stop()
-	ExchangeHandlerWithCORS(operatorExchangeReader{db: s.db}, s.CORSOrigin).ServeHTTP(w, r.WithContext(ctx))
+	exchangeHandlerWithConfig(operatorExchangeReader{db: s.db}, NewPublicCORSConfig(s.CORSOrigin)).ServeHTTP(w, r.WithContext(ctx))
 }
 
 type operatorExchangeReader struct{ db *pgxpool.Pool }
@@ -217,6 +243,9 @@ func (o operatorExchangeReader) QueryExchange(ctx context.Context, filter Exchan
 }
 
 func queryExchangePool(ctx context.Context, db *pgxpool.Pool, f ExchangeFilter) (ExchangeResponse, error) {
+	if db == nil {
+		return ExchangeResponse{}, errors.New("exchange store database unavailable")
+	}
 	tx, err := db.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
 	if err != nil {
 		return ExchangeResponse{}, err

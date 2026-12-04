@@ -660,6 +660,69 @@ static void test_add_request_staging(void)
 	puts("ok an add request is staged for SW1 and used once");
 }
 
+/* M-02: Positive 0x85 (NU54_SPEND_ACCOUNT_PROOF_OP) proof digest, recoverable signature, and
+ * malformed chain/index/length rejection coverage. */
+static void test_0x85_account_proof_boundaries(void)
+{
+	uint8_t address[20], entry[NU54_SPEND_ENTRY_SIZE], signature[65], challenge[32], statement[NU54_SPEND_STATEMENT_SIZE];
+	uint8_t digest[32];
+	assert(NU54_SPEND_ACCOUNT_PROOF_OP == 0x85);
+	assert(NU54_SPEND_PROOF_REQUEST_SIZE == 38);
+	assert(NU54_SPEND_PROOF_REPLY_SIZE == 188);
+	memset(challenge, 0x9d, sizeof(challenge));
+
+	fresh_board();
+	register_owner(test_entropy, address);
+	assert(!device_spending_hd_add(NU54_SPEND_CHAIN_STABLENET, 1, entry));
+	assert(!device_spending_hd_add(NU54_SPEND_CHAIN_ETHEREUM_SEPOLIA, 0, entry));
+	assert(!device_spending_hd_add(NU54_SPEND_CHAIN_ETHEREUM_SEPOLIA, 1, entry));
+	assert(!device_spending_hd_add(NU54_SPEND_CHAIN_BITCOIN_TESTNET, 0, entry));
+
+	/* Positive proofs on non-zero index & across all 3 supported chains. */
+	static const struct {
+		uint8_t chain;
+		uint32_t index;
+	} cases[] = {
+		{NU54_SPEND_CHAIN_STABLENET, 0},
+		{NU54_SPEND_CHAIN_STABLENET, 1},
+		{NU54_SPEND_CHAIN_ETHEREUM_SEPOLIA, 0},
+		{NU54_SPEND_CHAIN_ETHEREUM_SEPOLIA, 1},
+		{NU54_SPEND_CHAIN_BITCOIN_TESTNET, 0},
+	};
+	for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); ++i) {
+		challenge[0] = (uint8_t)(0x20 + i);
+		assert(!device_spending_hd_prove(cases[i].chain, cases[i].index, challenge, entry, signature));
+		verify_proof(cases[i].chain, cases[i].index, entry, signature, challenge);
+		assert(!nu54_spend_proof_statement(cases[i].chain, cases[i].index, challenge, entry + 5, entry + 38,
+						   signature, statement));
+		assert(statement[56] == cases[i].chain);
+	}
+
+	/* Negative rejections: invalid chains, out-of-range index, unadded index, zero challenge, staging refusal. */
+	assert(device_spending_hd_prove(0, 0, challenge, entry, signature) != 0);
+	assert(device_spending_hd_prove(4, 0, challenge, entry, signature) != 0);
+	assert(device_spending_hd_prove(NU54_SPEND_CHAIN_STABLENET, NU54_SPEND_CHAIN_ACCOUNTS, challenge, entry,
+					signature) != 0);
+	assert(device_spending_hd_prove(NU54_SPEND_CHAIN_BITCOIN_TESTNET, 1, challenge, entry, signature) != 0);
+	assert(device_spending_hd_prove(NU54_SPEND_CHAIN_BITCOIN_TESTNET, 0, (const uint8_t[32]){0}, entry, signature) != 0);
+	assert(nu54_spend_proof_digest(NULL, entry + 38, challenge, sha256, digest) != 0);
+	assert(nu54_spend_proof_statement(0, 0, challenge, entry + 5, entry + 38, signature, statement) != 0);
+	assert(nu54_spend_proof_statement(NU54_SPEND_CHAIN_STABLENET, NU54_SPEND_CHAIN_ACCOUNTS, challenge, entry + 5,
+					  entry + 38, signature, statement) != 0);
+
+	/* 0x85 is an immediate management query, never staged via nu54_spend_stage (even with 38B payload). */
+	nu54_v2_link link = {.profile = NU54_V2_MANAGEMENT, .local = NU54_V2_BOARD, .peer = NU54_V2_OWNER,
+			     .pending_expiry = 1800000060};
+	uint8_t req85[NU54_SPEND_PROOF_REQUEST_SIZE] = {NU54_SPEND_ACCOUNT_PROOF_OP, NU54_SPEND_CHAIN_STABLENET};
+	memcpy(req85 + 6, challenge, 32);
+	nu54_v2_request request = {.command = NU54_V2_MANAGE, .expires = 1800000060, .payload = req85,
+				   .payload_length = sizeof(req85)};
+	nu54_spend_action action = {0};
+	assert(nu54_spend_stage(&action, &link, &request, 1800000000, 1800000000, 1, 9) != 0);
+	assert(!live_handles());
+	puts("ok 0x85 account proof: multi-chain/index positive proofs & negative boundary rejections");
+}
+
 static void print_vectors(void)
 {
 	char sentence[NU54_BIP39_SENTENCE_MAX + 1];
@@ -712,6 +775,7 @@ int main(int argc, char **argv)
 	test_account_add_survives_power_loss();
 	test_board_of_earlier_firmware();
 	test_add_request_staging();
+	test_0x85_account_proof_boundaries();
 	puts("spending HD: all passed");
 	return 0;
 }

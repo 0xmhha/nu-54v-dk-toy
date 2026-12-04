@@ -1433,7 +1433,27 @@ static int spending_button(uint32_t prompt, bool approved)
 			      || spend_action.op == NU54_SPEND_RETURN_V2_OP
 #endif
 			      )) ? 0 : pilot_pin(false, prompt);
-	if (pin || prompt != (uint32_t)atomic_get(&pending_prompt) || !connection || pay_link_waiting() ||
+	if (pin) {
+		if (spend_action.op == NU54_SPEND_PIN_CHANGE_OP && prompt == (uint32_t)atomic_get(&pending_prompt) &&
+		    connection && !pay_link_waiting() && (!owner_idle.generation || session_live(k_uptime_get()))) {
+#if defined(__ZEPHYR__) || defined(NU54_TEST_PIN_ERR_REASON)
+			uint8_t err_code = (uint8_t)device_recovery_pin_last_error();
+			if (err_code == 0x00u) {
+				int32_t wait_now = device_recovery_pin_wait();
+				err_code = DEVICE_PIN_IS_LOCKED(wait_now) ? 0x03u : (wait_now > 0 ? 0x02u : 0x01u);
+			}
+#else
+			int32_t wait_now = device_recovery_pin_wait();
+			uint8_t err_code = DEVICE_PIN_IS_LOCKED(wait_now) ? 0x03u : (wait_now > 0 ? 0x02u : 0x01u);
+#endif
+			uint8_t pin_err[3] = {NU54_SPEND_PIN_CHANGE_OP, 0x01u, err_code};
+			reply.payload = pin_err;
+			reply.payload_length = sizeof(pin_err);
+			(void)nu54_v2_link_send(&link, &reply, send_frame, NULL);
+		}
+		return -1;
+	}
+	if (prompt != (uint32_t)atomic_get(&pending_prompt) || !connection || pay_link_waiting() ||
 	    !device_install_policy() || !vault->enabled ||
 	    ((vault->record.flags & NU54_VAULT_REVOKED) && !reset_of_released(spend_action.op, vault)) ||
 	    (recovering && k_uptime_get() >= recovery_window) ||
@@ -1463,7 +1483,27 @@ static int spending_button(uint32_t prompt, bool approved)
 		k_mutex_unlock(&pilot_lock);
 		int changed = device_recovery_pin_replace(guarded ? owner_pin_live : NULL, &prompt);
 		k_mutex_lock(&pilot_lock, K_FOREVER);
-		if (changed || (guarded && !session_live(k_uptime_get()))) return -1;
+		if (changed) {
+			if (prompt == (uint32_t)atomic_get(&pending_prompt) && connection && !pay_link_waiting() &&
+			    (!guarded || session_live(k_uptime_get()))) {
+#if defined(__ZEPHYR__) || defined(NU54_TEST_PIN_ERR_REASON)
+				uint8_t err_code = (uint8_t)device_recovery_pin_last_error();
+				if (err_code == 0x00u) {
+					int32_t wait_now = device_recovery_pin_wait();
+					err_code = DEVICE_PIN_IS_LOCKED(wait_now) ? 0x03u : (wait_now > 0 ? 0x02u : 0x01u);
+				}
+#else
+				int32_t wait_now = device_recovery_pin_wait();
+				uint8_t err_code = DEVICE_PIN_IS_LOCKED(wait_now) ? 0x03u : (wait_now > 0 ? 0x02u : 0x01u);
+#endif
+				uint8_t pin_err[3] = {NU54_SPEND_PIN_CHANGE_OP, 0x01u, err_code};
+				reply.payload = pin_err;
+				reply.payload_length = sizeof(pin_err);
+				(void)nu54_v2_link_send(&link, &reply, send_frame, NULL);
+			}
+			return -1;
+		}
+		if (guarded && !session_live(k_uptime_get())) return -1;
 		reply.payload_length = 1;
 		return nu54_v2_link_send(&link, &reply, send_frame, NULL);
 	}
@@ -2971,6 +3011,9 @@ static int sign(void *context, const uint8_t digest[32], uint8_t signature[64])
 void device_pilot_button(uint32_t prompt, bool approved)
 {
 	k_mutex_lock(&pilot_lock, K_FOREVER);
+#if defined(__ZEPHYR__) || defined(NU54_TEST_PILOT_DISCONNECT_ON_FAIL)
+	struct bt_conn *failed_conn = NULL;
+#endif
 #if defined(CONFIG_NU54_SPENDING_PROFILE)
 	bool done_well = false; /* the session ends, but nothing was refused */
 	bool unowned_pin = false; /* the PIN was set for a first owner the vault has not taken */
@@ -3249,6 +3292,9 @@ answered:
 	status_led_waiting(false);
 	goto done;
 failed:
+#if defined(__ZEPHYR__) || defined(NU54_TEST_PILOT_DISCONNECT_ON_FAIL)
+	failed_conn = (profile == NU54_V2_MANAGEMENT && connection) ? bt_conn_ref(connection) : NULL;
+#endif
 	reset_link();
 #if defined(CONFIG_NU54_SPENDING_PROFILE)
 	if (!done_well) status_led_event(NU54_EVENT_REFUSED);
@@ -3260,6 +3306,12 @@ done:
 	if (unowned_pin) device_spending_withdraw();
 #endif
 	k_mutex_unlock(&pilot_lock);
+#if defined(__ZEPHYR__) || defined(NU54_TEST_PILOT_DISCONNECT_ON_FAIL)
+	if (failed_conn) {
+		bt_conn_disconnect(failed_conn, BT_HCI_ERR_REMOTE_USER_TERM_CONN);
+		bt_conn_unref(failed_conn);
+	}
+#endif
 }
 
 bool device_pilot_waiting(void)

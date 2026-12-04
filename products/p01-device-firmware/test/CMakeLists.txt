@@ -621,7 +621,7 @@ add_custom_command(OUTPUT ${CMAKE_CURRENT_BINARY_DIR}/board_hw_v2_boot_wipe.h
     hw_v2_wipe_verify_absent hw_v2_wipe_zeroize_ram device_pilot_hw_v2_boot_check
     hw_v2_reboot_fn hw_v2_schedule_factory_reboot
     hw_v2_load_accounts hw_v2_btc_hash256 hw_v2_btc_derive_cb hw_v2_btc_sign_cb hw_v2_btc_policy_build
-    hw_v2_handle_mode_lifecycle hw_v2_button reset_of_released spending_button
+    hw_v2_handle_mode_lifecycle hw_v2_button reset_of_released spending_button spending_accounts
     stream poll_tls device_pilot_button device_pilot_device_id receive_bytes
   DEPENDS extract_c.py ../app/src/device_pilot.c VERBATIM)
 add_executable(test_hw_v2_boot_wipe test_hw_v2_boot_wipe.c
@@ -692,3 +692,26 @@ target_compile_definitions(test_boot_health_spending PRIVATE CONFIG_NU54_PILOT_T
 target_link_libraries(test_boot_health_spending PRIVATE nu54_crypto)
 target_compile_options(test_boot_health_spending PRIVATE -Wall -Wextra -Werror)
 add_test(NAME boot_health_spending COMMAND test_boot_health_spending)
+
+# Phase 2 M-01 (Contract A): Typed PIN change failure status [0x8a, 0x01, err_code]
+# and immediate management BLE disconnect after releasing pilot_lock.
+add_custom_command(OUTPUT ${CMAKE_CURRENT_BINARY_DIR}/board_pin_change.h
+  COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/extract_c.py ${CMAKE_CURRENT_BINARY_DIR}/board_pin_change.h
+    ${CMAKE_CURRENT_SOURCE_DIR}/../app/src/device_pilot.c
+    owner_absent reset_of_released reset_link session_live owner_pin_live pilot_pin
+    spending_button device_pilot_button
+  DEPENDS extract_c.py ../app/src/device_pilot.c VERBATIM)
+add_executable(test_pin_change_status test_pin_change_status.c
+  ${CMAKE_CURRENT_BINARY_DIR}/board_pin_change.h
+  ../core/src/nu54_spending.c ../core/src/nu54_pin_entry.c ../core/src/nu54_pin_attempt.c
+  ../core/src/nu54_owner.c ../core/src/nu54_install.c ../core/src/nu54_local_approval.c
+  ../core/src/nu54_vault.c ../core/src/nu54_pilot.c ../core/src/nu54_order.c
+  ../../../packages/protocol/c/src/nu54_quote_v2.c ../../../packages/protocol/c/src/nu54_transport_v2.c)
+target_include_directories(test_pin_change_status BEFORE PRIVATE fakes-spending ../app/src ${CMAKE_CURRENT_BINARY_DIR})
+target_compile_definitions(test_pin_change_status PRIVATE
+  CONFIG_NU54_SPENDING_PROFILE=1
+  NU54_TEST_PIN_ERR_REASON=1
+  NU54_TEST_PILOT_DISCONNECT_ON_FAIL=1)
+target_link_libraries(test_pin_change_status PRIVATE nu54_crypto)
+target_compile_options(test_pin_change_status PRIVATE -Wall -Wextra -Werror)
+add_test(NAME pin_change_status COMMAND test_pin_change_status)

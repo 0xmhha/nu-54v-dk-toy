@@ -1,0 +1,29 @@
+// Opt-in Gradle init script to route Maven Central lookups through Google's Asia Maven Central mirror
+// when repo.maven.apache.org returns HTTP 429 rate limits.
+// Usage (in products/<app>/android):
+//   ./gradlew -I ../../../scripts/android/maven-mirror.init.gradle ...
+def mirrorUrl = 'https://maven-central-asia.storage-download.googleapis.com/maven2'
+
+def rewriteCentral = { repositories ->
+    repositories.configureEach { repo ->
+        if (repo instanceof org.gradle.api.artifacts.repositories.MavenArtifactRepository) {
+            def urlStr = repo.url?.toString()
+            if (urlStr != null && (urlStr.startsWith('https://repo.maven.apache.org/maven2') ||
+                    urlStr.startsWith('https://repo1.maven.org/maven2'))) {
+                repo.setUrl(mirrorUrl)
+            }
+        }
+    }
+}
+
+gradle.settingsEvaluated { settings ->
+    rewriteCentral(settings.pluginManagement.repositories)
+    rewriteCentral(settings.dependencyResolutionManagement.repositories)
+}
+
+allprojects {
+    buildscript {
+        rewriteCentral(repositories)
+    }
+    rewriteCentral(repositories)
+}

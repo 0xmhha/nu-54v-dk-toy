@@ -34,6 +34,8 @@
 #include <openssl/hmac.h>
 #include <psa/crypto.h>
 #include <psa/internal_trusted_storage.h>
+#include <secp256k1.h>
+#include <secp256k1_recovery.h>
 #include <zephyr/kernel.h>
 
 #include <assert.h>
@@ -103,6 +105,10 @@ static inline uint64_t sys_get_be64(const uint8_t src[8])
 static inline uint32_t sys_get_le32(const uint8_t src[4])
 {
 	return (uint32_t)src[0] | ((uint32_t)src[1] << 8) | ((uint32_t)src[2] << 16) | ((uint32_t)src[3] << 24);
+}
+static inline uint32_t sys_get_be32(const uint8_t src[4])
+{
+	return ((uint32_t)src[0] << 24) | ((uint32_t)src[1] << 16) | ((uint32_t)src[2] << 8) | (uint32_t)src[3];
 }
 
 /* ---- Fake PSA ITS + Crypto (OpenSSL SHA-256/512, HMAC, P-256, Ed25519) ---- */
@@ -538,6 +544,8 @@ static int mbedtls_ssl_read(int *c, uint8_t *out, size_t size)
 /* Captured outbound frames from send_frame */
 static uint8_t last_sent_frame[1024];
 static size_t last_sent_frame_len;
+static uint8_t sent_frames[4][1024];
+static size_t sent_frame_lens[4];
 static unsigned send_frame_calls;
 static bool fail_send_frame;
 static bool sent_before_reboot_check;
@@ -545,11 +553,15 @@ static bool sent_before_reboot_check;
 static int send_frame(void *ctx, const uint8_t *frame_bytes, size_t length)
 {
 	(void)ctx;
-	++send_frame_calls;
+	unsigned idx = send_frame_calls++;
 	if (sys_reboot_calls == 0) sent_before_reboot_check = true;
 	if (fail_send_frame || length > sizeof(last_sent_frame)) return -1;
 	memcpy(last_sent_frame, frame_bytes, length);
 	last_sent_frame_len = length;
+	if (idx < 4u) {
+		memcpy(sent_frames[idx], frame_bytes, length);
+		sent_frame_lens[idx] = length;
+	}
 	return 0;
 }
 
@@ -644,7 +656,14 @@ static int device_recovery_pin_replace(bool (*guard)(void *, bool, uint32_t), vo
 	return -1;
 }
 static void spending_erase_and_reboot(void) {}
+static int spending_request(nu54_v2_request *r, uint64_t now, const nu54_vault *v)
+{
+	(void)r; (void)now; (void)v;
+	return -1;
+}
 static int spending_button(uint32_t prompt, bool approved);
+static int spending_accounts(nu54_v2_request *request, uint64_t now, const nu54_vault *vault,
+			     const nu54_install_policy *policy);
 static int order_button(uint32_t p, bool a, bool *d) { (void)p; (void)a; (void)d; return -1; }
 static void clear_legacy_bonds(void) {}
 static void report_legacy_bonds(uint8_t s[NU54_OWNER_STATUS_SIZE]) { (void)s; }
@@ -1326,6 +1345,149 @@ static void test_h01_device_pilot_0x87_receive_vs_transfer(void)
 	assert(nu54_sig_recover(dig_xfr, rep_p + 2, 65, rec_bad) != NU54_SIG_OK || memcmp(rec_bad, from, 20) != 0);
 }
 
+/* ============================================================================
+ * Case 8 (M-02): Positive & negative 0x85 (NU54_SPEND_ACCOUNT_PROOF_OP) wire
+ *                execution through extracted spending_accounts() + P-256
+ *                device_install_account_statement() + secp256k1 recovery.
+ * ============================================================================ */
+static void test_m02_0x85_account_proof_wire_and_p256_verification(void)
+{
+	uint8_t peer[32];
+	memset(peer, 0x42, 32);
+
+	reset_all();
+	provision_active_owner_and_seed(NU54_DEVICE_MODE_PERSONAL, 0);
+	uint8_t entry_tmp[NU54_SPEND_ENTRY_SIZE];
+	assert(device_spending_hd_add(NU54_SPEND_CHAIN_ETHEREUM_SEPOLIA, 0, entry_tmp) == 0);
+	assert(device_spending_hd_add(NU54_SPEND_CHAIN_BITCOIN_TESTNET, 0, entry_tmp) == 0);
+	open_fake_v2_session(peer);
+
+	memset(&active_policy, 0, sizeof(active_policy));
+	active_policy.allowlist.commercial_testnet = true;
+	active_policy.payer_role = NU54_V2_OWNER_ROLE;
+	active_policy.not_after = trusted_now() + 600;
+
+	/* Phone-side link to decode and authenticate the board's 0x85 wire replies. */
+	nu54_v2_link phone;
+	uint8_t epoch[NU54_V2_EPOCH_SIZE] = {1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16};
+	uint8_t board_peer[32] = {0xaa};
+	nu54_v2_journal_entry pj_slots[8] = {0};
+	nu54_v2_journal pj = {pj_slots, 8, hash, 0};
+	assert(nu54_v2_link_init(&phone, NU54_V2_MANAGEMENT, NU54_V2_OWNER, epoch, board_peer, &pj) == 0);
+
+	/* Positive 0x85 proofs across ALL 3 chains (StableNet, Ethereum Sepolia, Bitcoin Testnet). */
+	static const uint8_t chains[3] = {
+		NU54_SPEND_CHAIN_STABLENET,
+		NU54_SPEND_CHAIN_ETHEREUM_SEPOLIA,
+		NU54_SPEND_CHAIN_BITCOIN_TESTNET,
+	};
+	for (size_t i = 0; i < 3; ++i) {
+		uint8_t req_buf[NU54_SPEND_PROOF_REQUEST_SIZE];
+		uint8_t challenge[32];
+		memset(challenge, (int)(0x60 + i), sizeof(challenge));
+		req_buf[0] = NU54_SPEND_ACCOUNT_PROOF_OP;
+		req_buf[1] = chains[i];
+		sys_put_be32(0u, req_buf + 2);
+		memcpy(req_buf + 6, challenge, 32);
+
+		nu54_v2_request req = {
+			.command = NU54_V2_MANAGE,
+			.expires = trusted_now() + 30u,
+			.payload = req_buf,
+			.payload_length = sizeof(req_buf),
+		};
+		memset(req.id, (int)(0x85 + i), sizeof(req.id));
+		send_frame_calls = 0;
+		assert(nu54_v2_link_send(&phone, &req, send_frame, NULL) == 0);
+		assert(send_frame_calls == 1);
+		nu54_v2_request board_req;
+		assert(nu54_v2_link_receive(&link, last_sent_frame, last_sent_frame_len, trusted_now(), &board_req) ==
+		       NU54_V2_NEW);
+
+		send_frame_calls = 0;
+		last_sent_frame_len = 0;
+		unsigned p256_before = p256_sign_hash_calls;
+		assert(spending_accounts(&board_req, trusted_now(), device_vault_owner(), &active_policy) == 0);
+		assert(send_frame_calls >= 1 && send_frame_calls <= 4);
+		assert(p256_sign_hash_calls == p256_before + 1);
+		assert(ed25519_sign_calls == 0);
+		assert(last_sign_key_id == 0x54b0u);
+
+		nu54_v2_request reply;
+		nu54_v2_result rr = NU54_V2_MORE;
+		for (unsigned f = 0; f < send_frame_calls; ++f) {
+			rr = nu54_v2_link_receive(&phone, sent_frames[f], sent_frame_lens[f], trusted_now(), &reply);
+			if (f + 1u < send_frame_calls) assert(rr == NU54_V2_MORE);
+		}
+		assert(rr == NU54_V2_NEW);
+		assert(reply.command == NU54_V2_REPLY);
+		assert(reply.payload_length == NU54_SPEND_PROOF_REPLY_SIZE);
+		const uint8_t *p = reply.payload;
+		assert(p[0] == NU54_SPEND_ACCOUNT_PROOF_OP);
+		const uint8_t *entry = p + 1;
+		const uint8_t *acct_sig = entry + NU54_SPEND_ENTRY_SIZE;
+		const uint8_t *board_sig = acct_sig + 65;
+		assert(entry[0] == chains[i] && sys_get_be32(entry + 1) == 0u);
+
+		/* Verify 65B recoverable secp256k1 account signature over nu54_spend_proof_digest. */
+		uint8_t digest[32], recovered_pub[33];
+		size_t pub_len = 33;
+		secp256k1_ecdsa_recoverable_signature rsig;
+		secp256k1_pubkey point;
+		assert(nu54_spend_proof_digest(nu54_spend_chain_get(chains[i]), entry + 38, challenge, hash, digest) == 0);
+		assert(acct_sig[64] == 27u || acct_sig[64] == 28u);
+		assert(secp256k1_ecdsa_recoverable_signature_parse_compact(secp256k1_context_static, &rsig, acct_sig,
+									   acct_sig[64] - 27));
+		assert(secp256k1_ecdsa_recover(secp256k1_context_static, &point, &rsig, digest));
+		assert(secp256k1_ec_pubkey_serialize(secp256k1_context_static, recovered_pub, &pub_len, &point,
+						     SECP256K1_EC_COMPRESSED));
+		assert(memcmp(recovered_pub, entry + 5, 33) == 0);
+
+		/* Verify 64B P-256 board identity signature over 203B nu54_spend_proof_statement. */
+		uint8_t stmt[NU54_SPEND_STATEMENT_SIZE];
+		assert(nu54_spend_proof_statement(chains[i], 0u, challenge, entry + 5, entry + 38, acct_sig, stmt) == 0);
+		assert(p256_verify_msg(p256_install_id, stmt, sizeof(stmt), board_sig) == 0);
+	}
+
+	/* Negative 0x85 wire rejections: bad length, invalid chain, unadded index, zero challenge, expiry, policy. */
+	uint8_t bad_req[NU54_SPEND_PROOF_REQUEST_SIZE + 1];
+	memset(bad_req, 0x55, sizeof(bad_req));
+	bad_req[0] = NU54_SPEND_ACCOUNT_PROOF_OP;
+	bad_req[1] = NU54_SPEND_CHAIN_STABLENET;
+	sys_put_be32(0u, bad_req + 2);
+	nu54_v2_request neg = {
+		.command = NU54_V2_MANAGE,
+		.expires = trusted_now() + 30u,
+		.payload = bad_req,
+		.payload_length = NU54_SPEND_PROOF_REQUEST_SIZE - 1u,
+	};
+	send_frame_calls = 0;
+	assert(spending_accounts(&neg, trusted_now(), device_vault_owner(), &active_policy) == -1);
+	neg.payload_length = NU54_SPEND_PROOF_REQUEST_SIZE + 1u;
+	assert(spending_accounts(&neg, trusted_now(), device_vault_owner(), &active_policy) == -1);
+	neg.payload_length = NU54_SPEND_PROOF_REQUEST_SIZE;
+	bad_req[1] = 0u; /* invalid chain 0 */
+	assert(spending_accounts(&neg, trusted_now(), device_vault_owner(), &active_policy) == -1);
+	bad_req[1] = 4u; /* unknown chain 4 */
+	assert(spending_accounts(&neg, trusted_now(), device_vault_owner(), &active_policy) == -1);
+	bad_req[1] = NU54_SPEND_CHAIN_BITCOIN_TESTNET;
+	sys_put_be32(1u, bad_req + 2); /* unadded BTC index 1 */
+	assert(spending_accounts(&neg, trusted_now(), device_vault_owner(), &active_policy) == -1);
+	sys_put_be32(0u, bad_req + 2);
+	memset(bad_req + 6, 0, 32); /* all-zero challenge */
+	assert(spending_accounts(&neg, trusted_now(), device_vault_owner(), &active_policy) == -1);
+	memset(bad_req + 6, 0x77, 32);
+	neg.expires = trusted_now() + NU54_PILOT_BRIEF_SECONDS + 1u; /* exceeds brief window */
+	assert(spending_accounts(&neg, trusted_now(), device_vault_owner(), &active_policy) == -1);
+	neg.expires = trusted_now(); /* expired */
+	assert(spending_accounts(&neg, trusted_now(), device_vault_owner(), &active_policy) == -1);
+	neg.expires = trusted_now() + 30u;
+	active_policy.allowlist.commercial_testnet = false;
+	assert(spending_accounts(&neg, trusted_now(), device_vault_owner(), &active_policy) == -1);
+	active_policy.allowlist.commercial_testnet = true;
+	assert(send_frame_calls == 0);
+}
+
 int main(void)
 {
 	init_keys();
@@ -1336,10 +1498,11 @@ int main(void)
 	test_post_wipe_reboot_scheduling_and_led_preservation();
 	test_hw_02_account_statement_uses_p256_not_ed25519();
 	test_h01_device_pilot_0x87_receive_vs_transfer();
+	test_m02_0x85_account_proof_wire_and_p256_verification();
 
 	EVP_PKEY_free(p256_install_id);
 	EVP_PKEY_free(ed25519_device_key);
 	EVP_PKEY_free(ed25519_operator_key);
-	printf("test_hw_v2_boot_wipe: all 7 HW-01/HW-02/H-01 test suites passed\n");
+	printf("test_hw_v2_boot_wipe: all 8 HW-01/HW-02/H-01/M-02 test suites passed\n");
 	return 0;
 }

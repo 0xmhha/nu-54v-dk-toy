@@ -35,6 +35,7 @@ type Bindings struct {
 	Directory                                           string
 	Authority, IdentityKey, CoordinatorKey, OperatorKey ed25519.PublicKey
 	LegacySubject                                       string
+	AllowLabRecoveryDelay                               bool
 }
 
 type profileEnvelope struct{ Payload, Signature []byte }
@@ -79,8 +80,18 @@ func (b *Bindings) load(actor Claims) (AccountProfile, [32]byte, error) {
 }
 
 func (b *Bindings) valid(p AccountProfile) bool {
+	const (
+		minProductionDelaySeconds = 3600
+		minLabDelaySeconds        = 60
+		maxLabDelaySeconds        = 600
+		maxRecoveryDelaySeconds   = 30 * 24 * 3600
+	)
+	delayValid := p.DelaySeconds >= minProductionDelaySeconds && p.DelaySeconds <= maxRecoveryDelaySeconds
+	if b.AllowLabRecoveryDelay && p.DelaySeconds >= minLabDelaySeconds && p.DelaySeconds <= maxLabDelaySeconds {
+		delayValid = true
+	}
 	if len(p.ApprovalKey) != 32 || len(p.RecoveryKey) != 32 || p.ApprovalKey.Equal(p.RecoveryKey) ||
-		len(p.Committees) == 0 || len(p.Committees) > 16 || p.DelaySeconds < 60 || p.DelaySeconds > 600 ||
+		len(p.Committees) == 0 || len(p.Committees) > 16 || !delayValid ||
 		p.Operator != "" && (!canonicalUUID(p.Operator) || p.Operator == p.Subject) {
 		return false
 	}

@@ -41,10 +41,12 @@ type config struct {
 	RecoveryKey             ed25519.PublicKey
 	RecoveryRefusalCA       string
 	RefusalCA               string
+	RefusalAllowedSPKIs     []string
 	First                   []ceremony.Peer
 	Replacement             []ceremony.Peer
 	Future                  [][]ceremony.Peer
 	RecoveryDelaySeconds    uint64
+	AllowLabRecoveryDelay   bool
 	MobileRequests          string
 	MobileApproved          string
 	RecoveryOperatorIssuer  string
@@ -57,15 +59,56 @@ type config struct {
 
 func main() {
 	file := flag.String("config", "", "coordinator configuration file")
+	allowLabRecoveryDelay := flag.Bool("allow-lab-recovery-delay", false, "allow 60..600s recovery delay in lab/CI environments")
 	flag.Parse()
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
-	if err := run(ctx, *file); err != nil {
+	if err := run(ctx, *file, *allowLabRecoveryDelay); err != nil {
 		log.Fatal(err)
 	}
 }
 
-func run(ctx context.Context, file string) error {
+const (
+	minProductionRecoveryDelaySeconds = 3600
+	minLabRecoveryDelaySeconds        = 60
+	maxLabRecoveryDelaySeconds        = 600
+	maxProductionRecoveryDelaySeconds = 30 * 24 * 3600
+)
+
+func validateRecoveryDelay(seconds uint64, allowLab bool) error {
+	if seconds >= minProductionRecoveryDelaySeconds && seconds <= maxProductionRecoveryDelaySeconds {
+		return nil
+	}
+	if allowLab && seconds >= minLabRecoveryDelaySeconds && seconds <= maxLabRecoveryDelaySeconds {
+		return nil
+	}
+	if allowLab {
+		return errors.New("lab P03 profile requires recovery delay in 60..600s or >= 3600s")
+	}
+	return errors.New("production P03 profile requires recovery delay >= 3600 seconds")
+}
+
+func validateCoordinatorPolicy(c config, allowLabFlag bool) error {
+	allowLab := allowLabFlag || c.AllowLabRecoveryDelay
+	if c.IdentityIssuer == "" || len(c.IdentityKey) != ed25519.PublicKeySize {
+		return errors.New("P03 requires a dedicated identity authority")
+	}
+	if c.ProfileSubject != "" {
+		if len(c.ApprovalKey) != ed25519.PublicKeySize || len(c.RecoveryKey) != ed25519.PublicKeySize ||
+			c.IdentityKey.Equal(c.ApprovalKey) || c.IdentityKey.Equal(c.RecoveryKey) || c.ApprovalKey.Equal(c.RecoveryKey) {
+			return errors.New("legacy P03 profile requires independent approval keys")
+		}
+		if err := validateRecoveryDelay(c.RecoveryDelaySeconds, allowLab); err != nil {
+			return err
+		}
+	}
+	if _, err := wallet.ParseSPKIPins(c.RefusalAllowedSPKIs); err != nil {
+		return errors.New("invalid RefusalAllowedSPKIs configuration")
+	}
+	return nil
+}
+
+func run(ctx context.Context, file string, allowLabFlag bool) error {
 	raw, err := os.ReadFile(file)
 	if err != nil {
 		return errors.New("cannot read coordinator configuration")
@@ -74,13 +117,9 @@ func run(ctx context.Context, file string) error {
 	if err := json.Unmarshal(raw, &c); err != nil {
 		return errors.New("invalid coordinator configuration")
 	}
-	if c.IdentityIssuer == "" || len(c.IdentityKey) != ed25519.PublicKeySize {
-		return errors.New("P03 requires a dedicated identity authority")
-	}
-	if c.ProfileSubject != "" && (len(c.ApprovalKey) != ed25519.PublicKeySize || len(c.RecoveryKey) != ed25519.PublicKeySize ||
-		c.IdentityKey.Equal(c.ApprovalKey) || c.IdentityKey.Equal(c.RecoveryKey) || c.ApprovalKey.Equal(c.RecoveryKey) ||
-		c.RecoveryDelaySeconds < 60 || c.RecoveryDelaySeconds > 600) {
-		return errors.New("legacy P03 profile requires independent approval keys and recovery delay")
+	allowLab := allowLabFlag || c.AllowLabRecoveryDelay
+	if err := validateCoordinatorPolicy(c, allowLabFlag); err != nil {
+		return err
 	}
 
 	subject, err := uuid.Parse(c.ProfileSubject)
@@ -171,7 +210,8 @@ func run(ctx context.Context, file string) error {
 		}
 		store.Bindings = &wallet.Bindings{Directory: c.ProfilesDirectory, Authority: c.ProfilesAuthority, IdentityKey: c.IdentityKey,
 			CoordinatorKey: public, OperatorKey: c.RecoveryOperatorKey, LegacySubject: c.ProfileSubject,
-			LegacyEndpoints: c.Endpoints, LegacyApproval: c.ApprovalKey, LegacyRecovery: c.RecoveryKey}
+			LegacyEndpoints: c.Endpoints, LegacyApproval: c.ApprovalKey, LegacyRecovery: c.RecoveryKey,
+			AllowLabRecoveryDelay: allowLab}
 		router = &wallet.BoundParticipants{Store: store, Legacy: control, CertPath: c.ParticipantCertificate, KeyPath: c.ParticipantKey, CAPath: c.ParticipantCA}
 	}
 	worker := wallet.Worker{Store: store, Control: router, SigningKey: signing}
@@ -179,7 +219,7 @@ func run(ctx context.Context, file string) error {
 	done := make(chan error, 1)
 	go func() { done <- worker.Run(workerCtx) }()
 	defer func() { stopWorker(); <-done }()
-	api := wallet.API{Store: store, Mobile: wallet.MobileRegistry{Requests: c.MobileRequests, Approved: c.MobileApproved}, ProfileSubject: c.ProfileSubject, RecoveryOperatorSubject: c.RecoveryOperatorSubject, RecoveryOperator: wallet.IdentityVerifier{Issuer: c.RecoveryOperatorIssuer, Key: c.RecoveryOperatorKey}, Identity: wallet.IdentityVerifier{Issuer: c.IdentityIssuer, Key: c.IdentityKey}, ApprovalKey: c.ApprovalKey, RecoveryKey: c.RecoveryKey, OperatorParticipants: router, OperatorGrant: grantSource(c.RecoveryOperatorGrants)}
+	api := wallet.API{Store: store, Mobile: wallet.MobileRegistry{Requests: c.MobileRequests, Approved: c.MobileApproved}, ProfileSubject: c.ProfileSubject, RecoveryOperatorSubject: c.RecoveryOperatorSubject, RecoveryOperator: wallet.IdentityVerifier{Issuer: c.RecoveryOperatorIssuer, Key: c.RecoveryOperatorKey}, Identity: wallet.IdentityVerifier{Issuer: c.IdentityIssuer, Key: c.IdentityKey}, ApprovalKey: c.ApprovalKey, RecoveryKey: c.RecoveryKey, OperatorParticipants: router, OperatorGrant: grantSource(c.RecoveryOperatorGrants), RefusalAllowedSPKIs: c.RefusalAllowedSPKIs}
 	tlsConfig := &tls.Config{MinVersion: tls.VersionTLS13}
 	if c.RefusalCA != "" && c.RecoveryRefusalCA != "" && c.RefusalCA != c.RecoveryRefusalCA {
 		return errors.New("conflicting refusal client authorities")
@@ -192,6 +232,13 @@ func run(ctx context.Context, file string) error {
 		}
 		tlsConfig.ClientCAs = roots
 		tlsConfig.ClientAuth = tls.VerifyClientCertIfGiven
+	}
+	if len(c.RefusalAllowedSPKIs) > 0 {
+		allowedPins, err := wallet.ParseSPKIPins(c.RefusalAllowedSPKIs)
+		if err != nil {
+			return errors.New("invalid RefusalAllowedSPKIs configuration")
+		}
+		tlsConfig.VerifyConnection = wallet.RefusalVerifyConnection(allowedPins)
 	}
 	server := &http.Server{Addr: c.Listen, Handler: api.Handler(), ReadHeaderTimeout: 4 * time.Second, ReadTimeout: 8 * time.Second,
 		WriteTimeout: 8 * time.Second, IdleTimeout: 30 * time.Second, TLSConfig: tlsConfig}

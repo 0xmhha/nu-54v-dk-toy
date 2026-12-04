@@ -515,7 +515,7 @@ test('effectivePayAmount, attachTouristTaxRefund, and pay() charge exact netPaya
   };
   const prov: Provision = {
     config: {
-      rpc: 'http://unused',
+      rpc: 'https://rpc.example',
       chainId: 8283,
       settlement: SETTLEMENT,
       token: TOKEN,

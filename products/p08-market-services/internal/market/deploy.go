@@ -86,6 +86,14 @@ func deploymentBytecode(path string) (hexutil.Bytes, error) {
 
 // Deploy creates a faucet-only venue on a locally routed 8283 fixture.
 func Deploy(ctx context.Context, endpoint, artifactPath string, key *ecdsa.PrivateKey, roles [4]common.Address) (Profile, error) {
+	return DeployWithSigner(ctx, endpoint, artifactPath, newBorrowECDSASigner(key), roles)
+}
+
+// DeployWithSigner creates a faucet-only venue using a DigestSigner boundary.
+func DeployWithSigner(ctx context.Context, endpoint, artifactPath string, signer DigestSigner, roles [4]common.Address) (Profile, error) {
+	if signer == nil {
+		return Profile{}, errors.New("admin signer is required")
+	}
 	if !loopback(endpoint) {
 		return Profile{}, errors.New("market deployment requires loopback RPC")
 	}
@@ -106,13 +114,13 @@ func Deploy(ctx context.Context, endpoint, artifactPath string, key *ecdsa.Priva
 	if err != nil {
 		return Profile{}, err
 	}
-	from := crypto.PubkeyToAddress(key.PublicKey)
+	from := signer.Address()
 	parameters, err := venueABI.Constructor.Inputs.Pack(from, roles[0], roles[1], roles[2], roles[3])
 	if err != nil {
 		return Profile{}, err
 	}
 	data := append(bytecode, parameters...)
-	receipt, err := submit(ctx, client, key, nil, data)
+	receipt, err := submitWithSigner(ctx, client, signer, nil, data)
 	if err != nil {
 		return Profile{}, err
 	}
@@ -151,7 +159,14 @@ func Deploy(ctx context.Context, endpoint, artifactPath string, key *ecdsa.Priva
 }
 
 func submit(ctx context.Context, client *ethclient.Client, key *ecdsa.PrivateKey, to *common.Address, data []byte) (*types.Receipt, error) {
-	from := crypto.PubkeyToAddress(key.PublicKey)
+	return submitWithSigner(ctx, client, newBorrowECDSASigner(key), to, data)
+}
+
+func submitWithSigner(ctx context.Context, client *ethclient.Client, signer DigestSigner, to *common.Address, data []byte) (*types.Receipt, error) {
+	if signer == nil {
+		return nil, errors.New("transaction signer is required")
+	}
+	from := signer.Address()
 	nonce, err := client.PendingNonceAt(ctx, from)
 	if err != nil {
 		return nil, err
@@ -164,8 +179,13 @@ func submit(ctx context.Context, client *ethclient.Client, key *ecdsa.PrivateKey
 	if err != nil {
 		return nil, err
 	}
-	tx, err := types.SignTx(types.NewTx(&types.LegacyTx{To: to, Nonce: nonce, GasPrice: price, Gas: gas + gas/5, Data: data}),
-		types.LatestSignerForChainID(big.NewInt(ChainID)), key)
+	chainSigner := types.LatestSignerForChainID(big.NewInt(ChainID))
+	unsigned := types.NewTx(&types.LegacyTx{To: to, Nonce: nonce, GasPrice: price, Gas: gas + gas/5, Data: data})
+	sig, err := signer.SignHash(chainSigner.Hash(unsigned).Bytes())
+	if err != nil {
+		return nil, err
+	}
+	tx, err := unsigned.WithSignature(chainSigner, sig)
 	if err != nil {
 		return nil, err
 	}

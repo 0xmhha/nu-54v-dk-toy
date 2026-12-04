@@ -36,6 +36,7 @@ import {persistWalletSignature, WalletProfileStore} from './walletStorage.ts';
 import {importRecoveryTrust} from './recoveryProof.ts';
 import {BoardStepPanel} from './BoardStepPanel.tsx';
 import {closeBoardSessions, walletClock} from './boardClock.ts';
+import {discoverSimV2Devices} from './boardLink.ts';
 import {boardFailure, forgetReturn, pendingReset} from './boardReturn.ts';
 import {forgetSend} from './boardSend.ts';
 import {recentStores} from '../merchant/storeDirectory.ts';
@@ -536,6 +537,15 @@ export function WalletHome({rental, orders, permission, honorExistingRental, onP
       });
       try {
         await Ble.scanOwner(OWNER_GATT.service, scanSeconds);
+        if (__DEV__) {
+          const simDevices = await discoverSimV2Devices();
+          for (const simRow of simDevices) {
+            const simKey = 'address:' + simRow.address;
+            heard.add(simKey);
+            setFound(previous => previous.some(entry => entry.address === simRow.address)
+              ? previous.map(entry => entry.address === simRow.address ? simRow : entry) : [...previous, simRow]);
+          }
+        }
       } finally {
         clearInterval(ticking);
         listener.remove();
@@ -1876,7 +1886,8 @@ export function WalletHome({rental, orders, permission, honorExistingRental, onP
       {boardWait && <BoardStepPanel wait={boardWait} t={t} />}
       {/* The board has no screen: its label carries the last six digits of its ID (board-held-enrollment.md 11). */}
       {isOwner && profile && !stored?.verified && <Text style={styles.body} testID="board-id-suffix">
-        {t('보드 ID 끝자리')} {boardIdSuffix(profile.device)}. {t('보드 라벨의 끝 6자리와 같은지 확인하세요. 다르면 보드에서 SW2를 눌러 거절하세요.')}
+        {t('보드 ID 끝자리')} {boardIdSuffix(profile.device)}. {t('보드 라벨의 끝 6자리와 같은지 확인하세요.')}
+        {!boardRegistered && status?.state !== 'active' ? ` ${t('다르면 보드에서 SW2를 눌러 거절하세요.')}` : ''}
       </Text>}
       {displayBinding && <View>
         <Action title={showDisplayBinding ? (language==='ko'?'요청 정보 숨기기':'Hide private request') :
@@ -2090,14 +2101,14 @@ export function WalletHome({rental, orders, permission, honorExistingRental, onP
         </View>}
         {isPersonal && !tabbed && !homeTabs && <Action title={language === 'ko' ? '설정' : 'Settings'} disabled={busy} run={openSettings} variant="secondary" />}
         {demoAllowed && !stored.verified && <Action title={t('시연용 지갑 화면 보기')} variant="row" disabled={busy} run={() => setScreen('demo')} />}
-        {!stored.verified && (tabbed ? <Card>
+        {!stored.verified && status?.state !== 'active' && !boardRegistered && (tabbed ? <Card>
           <Text accessibilityRole="header" style={styles.sectionTitle}>{t('보드 연결하기')}</Text>
           {['보드의 SW4를 1초 이상 길게 누르세요.',
             '하드월렛 기기 찾기를 누르고 목록에서 보드를 고르세요. 입력할 것은 없습니다. 앱이 운영자가 발급한 보드인지 확인합니다.',
             '보드 ID 끝 6자리가 보드 라벨과 같은지 보고, 보드에서 SW1을 누른 뒤 PIN을 두 번 입력하세요.'].map((step, index) =>
             <Text key={step} style={styles.body}>{`${index + 1}. ${t(step)}`}</Text>)}
         </Card> : <>
-        {!stored.verified && <Text style={styles.body}>{language === 'ko' ? '입력할 것은 없습니다. 앱이 운영자 서명으로 보드를 스스로 확인하므로 독립 설치 기록의 값을 옮겨 적지 않습니다. 보드의 SW4를 길게 누른 뒤 아래에서 보드를 찾으세요. 이 보드에는 화면이 없습니다. 보드 버튼으로 승인하고 PIN을 입력합니다.' : 'There is nothing to type. The app itself checks the board by the operator signature, so no values are copied from the independent installation records. Hold SW4 on the board, then find it below. The board has no screen. Approve and enter the PIN with the board buttons.'}</Text>}
+        <Text style={styles.body}>{language === 'ko' ? '입력할 것은 없습니다. 앱이 운영자 서명으로 보드를 스스로 확인하므로 독립 설치 기록의 값을 옮겨 적지 않습니다. 보드의 SW4를 길게 누른 뒤 아래에서 보드를 찾으세요. 이 보드에는 화면이 없습니다. 보드 버튼으로 승인하고 PIN을 입력합니다.' : 'There is nothing to type. The app itself checks the board by the operator signature, so no values are copied from the independent installation records. Hold SW4 on the board, then find it below. The board has no screen. Approve and enter the PIN with the board buttons.'}</Text>
         </>)}
         <Action title={t('휴대전화의 등록 공개키 보기')} variant="row" disabled={!native || busy} run={() => work(async () => {
           if (!native) throw new Error('SECURE_IDENTITY_REQUIRED');

@@ -210,8 +210,9 @@ nu54_vault *device_vault_owner(void) { return &vault; }
 
 /* ---- buttons, lamp, clock ---- */
 static int64_t uptime = 1000;
-static const char *taps;
+static const char *taps, *taps2;
 static unsigned digit, tapped, locked_shown, started;
+static bool button_timeout;
 int64_t k_uptime_get(void) { return uptime; }
 void status_led_pin(status_pin_t what) { if (what == STATUS_PIN_START) ++started; }
 void status_led_pin_end(void) {}
@@ -221,6 +222,10 @@ void status_led_pin_locked(void) { ++lock_shown; }
 int board_button_wait(board_button_event_t *out, int32_t timeout_ms)
 {
 	(void)timeout_ms;
+	if (button_timeout) {
+		uptime += 1000;
+		return -1;
+	}
 	uptime += 20;
 	*out = (board_button_event_t){.event = NU54_BTN_CLICK};
 	if (tapped < (unsigned)(taps[digit] - '0')) {
@@ -230,12 +235,18 @@ int board_button_wait(board_button_event_t *out, int32_t timeout_ms)
 		out->button = 2;
 		tapped = 0;
 		digit = (digit + 1) % 4;
+		if (!digit && taps2) {
+			taps = taps2;
+			taps2 = NULL;
+		}
 	}
 	return 0;
 }
 static int enter(const char *pin, bool virgin)
 {
 	taps = pin;
+	taps2 = NULL;
+	button_timeout = false;
 	digit = tapped = 0;
 	return device_recovery_pin(virgin);
 }
@@ -245,6 +256,7 @@ static int boot(void)
 	const nu54_vault_storage io = {NULL, vault_read, vault_write, vault_key};
 	uptime = 1000;
 	wait_from = 0;
+	last_pin_err = NU54_PIN_ERR_NONE;
 	/* What device_install_init reads back; the grant itself is restored after this start. */
 	active = false;
 	clock_saved = (nu54_install_clock){0};
@@ -891,8 +903,93 @@ static void test_return_of_a_locked_board(void)
 static int replace(const char *pin)
 {
 	taps = pin;
+	taps2 = NULL;
+	button_timeout = false;
 	digit = tapped = 0;
 	return device_recovery_pin_replace(NULL, NULL);
+}
+
+static int replace_pair(const char *first, const char *second)
+{
+	taps = first;
+	taps2 = second;
+	button_timeout = false;
+	digit = tapped = 0;
+	return device_recovery_pin_replace(NULL, NULL);
+}
+
+static void test_pin_last_error_codes(void)
+{
+	uint8_t before[20];
+
+	/* Virgin weak PIN -> NU54_PIN_ERR_WEAK */
+	memset(&flash, 0, sizeof(flash));
+	assert(!boot());
+	assert(enter("0000", true) == -1 && device_recovery_pin_last_error() == NU54_PIN_ERR_WEAK);
+	assert(enter("1234", true) == -1 && device_recovery_pin_last_error() == NU54_PIN_ERR_WEAK);
+
+	/* Virgin confirmation mismatch -> NU54_PIN_ERR_MISMATCH */
+	taps = "1593";
+	taps2 = "1594";
+	button_timeout = false;
+	digit = tapped = 0;
+	assert(device_recovery_pin(true) == -1 && device_recovery_pin_last_error() == NU54_PIN_ERR_MISMATCH);
+
+	/* Virgin entry timeout -> NU54_PIN_ERR_TIMEOUT */
+	taps = "1593";
+	taps2 = NULL;
+	button_timeout = true;
+	digit = tapped = 0;
+	assert(device_recovery_pin(true) == -1 && device_recovery_pin_last_error() == NU54_PIN_ERR_TIMEOUT);
+	button_timeout = false;
+
+	/* Success clears last_pin_err to NU54_PIN_ERR_NONE */
+	memset(&flash, 0, sizeof(flash));
+	use_wallet(before);
+	assert(device_recovery_pin_last_error() == NU54_PIN_ERR_NONE);
+
+	/* Replace weak PIN -> NU54_PIN_ERR_WEAK */
+	assert(enter("1593", false) == 0 && device_recovery_pin_last_error() == NU54_PIN_ERR_NONE);
+	assert(replace("0000") == -1 && device_recovery_pin_last_error() == NU54_PIN_ERR_WEAK);
+	assert(replace("1234") == -1 && device_recovery_pin_last_error() == NU54_PIN_ERR_WEAK);
+	assert(replace("9876") == -1 && device_recovery_pin_last_error() == NU54_PIN_ERR_WEAK);
+
+	/* Replace confirm mismatch -> NU54_PIN_ERR_MISMATCH */
+	assert(replace_pair("2580", "2581") == -1 && device_recovery_pin_last_error() == NU54_PIN_ERR_MISMATCH);
+
+	/* Replace timeout -> NU54_PIN_ERR_TIMEOUT */
+	taps = "2580";
+	taps2 = NULL;
+	button_timeout = true;
+	digit = tapped = 0;
+	assert(device_recovery_pin_replace(NULL, NULL) == -1 &&
+	       device_recovery_pin_last_error() == NU54_PIN_ERR_TIMEOUT);
+	button_timeout = false;
+
+	/* Wrong PIN attempts 1..4 -> NU54_PIN_ERR_WRONG; replace with count > 0 -> NU54_PIN_ERR_WRONG */
+	for (int i = 0; i < 4; ++i) {
+		assert(enter("9999", false) == -1 && device_recovery_pin_last_error() == NU54_PIN_ERR_WRONG);
+	}
+	assert(replace("2580") == -1 && device_recovery_pin_last_error() == NU54_PIN_ERR_WRONG);
+
+	/* 5th wrong PIN triggers cooldown (attempt itself failed as WRONG); next attempt during cooldown -> WAIT */
+	assert(enter("9999", false) == -1 && device_recovery_pin_last_error() == NU54_PIN_ERR_WRONG);
+	assert(device_recovery_pin_wait() > 0);
+	assert(enter("1593", false) == -1 && device_recovery_pin_last_error() == NU54_PIN_ERR_WAIT);
+	assert(replace("2580") == -1 && device_recovery_pin_last_error() == NU54_PIN_ERR_WAIT);
+
+	/* Drive to 10th wrong PIN -> NU54_PIN_ERR_LOCKED on 10th and on subsequent guarded/replace attempts */
+	for (int i = 5; i < 9; ++i) {
+		wait_out();
+		assert(enter("9999", false) == -1 && device_recovery_pin_last_error() == NU54_PIN_ERR_WRONG);
+	}
+	wait_out();
+	assert(enter("9999", false) == -1 && device_recovery_pin_last_error() == NU54_PIN_ERR_LOCKED);
+	assert(enter("1593", false) == -1 && device_recovery_pin_last_error() == NU54_PIN_ERR_LOCKED);
+	assert(replace("2580") == -1 && device_recovery_pin_last_error() == NU54_PIN_ERR_LOCKED);
+
+	/* Erase resets last error to NONE */
+	assert(device_recovery_pin_erase() == 0 && device_recovery_pin_last_error() == NU54_PIN_ERR_NONE);
 }
 
 /* The PIN change: the old PIN in the same action, then a new one that is not weak, twice. */
@@ -973,6 +1070,7 @@ int main(void)
 	test_return_of_a_locked_board();
 	test_pin_change();
 	test_weak_pin_at_registration();
+	test_pin_last_error_codes();
 	puts("spending store ok");
 	return 0;
 }

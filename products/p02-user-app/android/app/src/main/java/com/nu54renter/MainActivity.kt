@@ -24,10 +24,16 @@ class MainActivity : ReactActivity() {
       secureAlreadySet = (window.attributes.flags and WindowManager.LayoutParams.FLAG_SECURE) != 0
       window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
       if (Build.VERSION.SDK_INT >= 33) setRecentsScreenshotEnabled(false)
+      if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+        window.decorView.setAccessibilityDataSensitive(View.ACCESSIBILITY_DATA_SENSITIVE_YES)
+      }
       if (!focused) { showPrivacyCover(); hideWalletAccessibility() }
     } else {
       if (!secureAlreadySet) window.clearFlags(WindowManager.LayoutParams.FLAG_SECURE)
       if (Build.VERSION.SDK_INT >= 33 && resumed && focused) setRecentsScreenshotEnabled(true)
+      if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+        window.decorView.setAccessibilityDataSensitive(View.ACCESSIBILITY_DATA_SENSITIVE_AUTO)
+      }
       if (resumed && focused) { removePrivacyCover(); restoreWalletAccessibility() }
     }
     homeProtected = enabled
