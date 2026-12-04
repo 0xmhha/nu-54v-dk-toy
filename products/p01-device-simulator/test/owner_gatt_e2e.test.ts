@@ -551,6 +551,12 @@ test("Workstream A: /v2/owner-gatt TLS 1.3 + EXPORTER-NU54-wire2 + V2Link discov
         assert.equal(st.owner, "0".repeat(64));
         assert.notEqual(st.device, "0".repeat(64));
         deviceIdHex = st.device;
+        // The advertised name ends like the device ID the app shows for the board label check.
+        const advNow = await bridge.handleHttp("GET", "/v2/sim/adv");
+        assert.equal(
+          ((JSON.parse(advNow.body) as Record<string, unknown>).adv as Record<string, unknown>).name,
+          `NU54 ${deviceIdHex.slice(-6)}`,
+        );
 
         const docReply = await session.sendRequest(makeReq("manage", Uint8Array.of(0x86), nowSec), { nowSec });
         const doc = verifyBoardDocumentGrant(
