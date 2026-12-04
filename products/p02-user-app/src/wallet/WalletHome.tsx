@@ -58,7 +58,7 @@ import {color, font} from '../ui/theme.ts';
 import type {BoardWait} from './boardSteps.ts';
 import {importEnrollment, OWNER_GATT, type CommissioningPins, type Enrollment, type OwnerStatus, type SpendingStatus} from './ownerWire.ts';
 import {WalletGlyph} from '../ui/WalletGlyph.tsx';
-import {boardCheckBusy, boardCheckFailure, boardName, boardNameSuffix, boardWindowOpen, boardCheckLine, boardCheckReason, boardIdSuffix, enrollmentAuthorities, registrationWindowSentence, type BoardCheckState, type BoardCheckStep} from './boardEnrollment.ts';
+import {boardCheckBusy, boardCheckFailure, boardName, boardNameSuffix, boardWindowOpen, boardCheckLine, boardCheckReason, boardIdSuffix, enrollmentAuthorities, registrationFailureReason, registrationWindowSentence, weakPinSentence, type BoardCheckState, type BoardCheckStep} from './boardEnrollment.ts';
 
 // The cloud wallet stays out of the menus in this release; its screens and code remain.
 const showCloudWallet: boolean = false;
@@ -743,6 +743,8 @@ export function WalletHome({rental, orders, permission, honorExistingRental, onP
             throw new Error('INSTALL_PROOF_STALE');
         }
         const regStage = {current: 'register' as 'register' | 'clock' | 'confirm'};
+        // What the board last told of the PIN: a board that ends the session without a reason is explained by it.
+        const pinSeen = {started: false, last: undefined as {entry: 1 | 2; kept: number} | undefined};
         const clearClockCheck = () => setCheck(previous => previous?.stage === 'clock' ? undefined : previous);
         const onClock = () => {
           regStage.current = 'clock';
@@ -761,18 +763,24 @@ export function WalletHome({rental, orders, permission, honorExistingRental, onP
         // The board says when SW1 was taken (firmware 0b83272b); a board that does not say so keeps the approval step.
         const pinStarted = () => {
           regStage.current = 'confirm';
+          pinSeen.started = true;
           clearClockCheck();
           waitOnBoard({flow:'register',step:'pin',title:'보드에서 PIN을 정하세요',
             substeps:['처음 입력','같은 PIN 한 번 더(확인)'],
-            note:'앱은 보드가 몇 번째 입력을 기다리는지 볼 수 없습니다. 보드가 두 번째 입력을 기다리면 같은 PIN을 다시 입력하세요.'},'보드에서 PIN을 정하세요');
+            note:`${weakPinSentence} 앱은 보드가 몇 번째 입력을 기다리는지 볼 수 없습니다. 보드가 두 번째 입력을 기다리면 같은 PIN을 다시 입력하세요.`},'보드에서 PIN을 정하세요');
         };
         // A board that reports the PIN entry (firmware 4ce7a320) says which entry and how many digits are kept, never a digit.
         const pinProgress = (pin: {entry: 1 | 2; kept: number}) => {
           regStage.current = 'confirm';
+          pinSeen.started = true;
+          pinSeen.last = pin;
           clearClockCheck();
+          // The board refuses a weak first PIN right after entry 1 and starts no confirmation: promise none before entry 2.
           waitOnBoard({flow:'register',step:'pin',title:'보드에서 PIN을 정하세요',
             substeps:['처음 입력','같은 PIN 한 번 더(확인)'],pin,
-            note:pin.entry === 2 || pin.kept === 4 ? '같은 PIN을 한 번 더 입력하세요' : 'PIN 4자리를 입력하세요. 앱에는 입력한 자리 수만 보이고 숫자는 보이지 않습니다.'},'보드에서 PIN을 정하세요');
+            note:pin.entry === 2 ? '같은 PIN을 한 번 더 입력하세요'
+              : pin.kept === 4 ? `보드가 처음 입력한 PIN을 확인하는 중입니다. ${weakPinSentence} 너무 단순한 숫자가 아니면 보드가 확인 입력으로 넘어갑니다.`
+              : `PIN 4자리를 입력하세요. ${weakPinSentence} 앱에는 입력한 자리 수만 보이고 숫자는 보이지 않습니다.`},'보드에서 PIN을 정하세요');
         };
         const before = action === 'register' ? await session.status() : undefined;
         const starting = before?.state === 'new' || before?.state === 'released';
@@ -787,6 +795,8 @@ export function WalletHome({rental, orders, permission, honorExistingRental, onP
             setCheck({stage:'failed',at:'register',reason:registrationWindowSentence});
           } else if (action === 'register' && regStage.current === 'clock') {
             setCheck({stage:'failed',at:'clock',reason:boardCheckReason('clock', error)});
+          } else if (action === 'register' && regStage.current === 'confirm' && error instanceof Error && error.message === 'OWNER_DISCONNECTED') {
+            setCheck({stage:'failed',at:'register',reason:registrationFailureReason(pinSeen.started ? 'pin' : 'approve', pinSeen.last)});
           }
           throw error;
         }

@@ -67,6 +67,22 @@ export const boardCheckBusy = (state: BoardCheckState) =>
 /** The board refused to start a registration in a session not opened while its SW4 window was open. */
 export const registrationWindowSentence = '보드의 SW4를 1초 이상 누른 뒤 120초 안에 다시 찾고 등록을 시작하세요.';
 
+/** The PIN rule the board enforces on a first entry; the registration PIN screens and a refused registration both say it. */
+export const weakPinSentence = '0000처럼 같은 숫자 넷이나 1234, 9876처럼 이어지는 숫자는 PIN으로 쓸 수 없습니다.';
+
+/** How far a registration got, after the clock, before the board ended the session. */
+export type RegistrationReach = 'approve' | 'pin';
+
+/** Why a registration that the board ended without a reason most likely stopped, by the last step the app saw. */
+export function registrationFailureReason(reached: RegistrationReach, lastPin?: {entry: 1 | 2; kept: number}): string {
+  if (reached === 'pin' && lastPin?.kept === 4) {
+    if (lastPin.entry === 1) return `보드가 첫 PIN을 받지 않았습니다. 너무 단순한 PIN이었을 수 있습니다. ${weakPinSentence} 보드의 SW4를 누르고 다른 PIN으로 다시 등록하세요.`;
+    return '두 번 입력한 PIN이 서로 달랐을 수 있습니다. 등록을 다시 하세요.';
+  }
+  if (reached === 'approve') return '보드에서 SW2로 거절했거나 승인 시간이 지났습니다. 등록을 다시 하세요.';
+  return '보드가 PIN 입력을 끝내기 전에 멈췄습니다. PIN 입력 제한 시간이 지났을 수 있습니다. 등록을 다시 하세요.';
+}
+
 const stepNames: Record<BoardCheckStep, string> = {
   scanning: '검색', scanned: '검색', connecting: '연결', secure: '보안 연결', status: '상태 요청', document: '등록서 요청',
   checked: '보드 확인', register: '등록 시작', clock: '시각 맞추기', registered: '등록', 'registered-late': '등록',
