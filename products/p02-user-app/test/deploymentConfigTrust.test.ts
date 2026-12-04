@@ -194,6 +194,8 @@ const merchantRecord: MerchantRecord = {
   beneficiary: mockPolicy.beneficiary,
   keyVersion: mockPolicy.keyVersion,
   beneficiaryVersion: mockPolicy.beneficiaryVersion,
+  confirmWindow: 172800,
+  deliveryWindow: 604800,
 };
 const word = (value: string | bigint) =>
   typeof value === 'string' ? value.replace(/^0x/, '').padStart(64, '0') : value.toString(16).padStart(64, '0');

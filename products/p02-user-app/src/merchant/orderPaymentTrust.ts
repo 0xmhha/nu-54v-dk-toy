@@ -454,7 +454,11 @@ export function orderPaymentPin(pin: OrderPaymentPin | undefined = approvedOrder
 }
 
 /** A store's record in the order contract, as the chain holds it. */
-export type MerchantRecord = {signer: string; beneficiary: string; keyVersion: number; beneficiaryVersion: number};
+export type MerchantRecord = {signer: string; beneficiary: string; keyVersion: number; beneficiaryVersion: number;
+  /** Seconds the store has to confirm an order (`confirmWindow` of the contract's merchant record). */
+  confirmWindow: number;
+  /** Seconds after payment within which the store must deliver, else the buyer may take the order back (`deliveryWindow`). */
+  deliveryWindow: number};
 
 export type PaymentTrustCode =
   /** The chain could not be read, or what it answered is not this contract. Nothing can be paid now. */
@@ -474,6 +478,11 @@ function words(result: unknown, count: number): string[] {
 const addressWord = (word: string) => {
   if (!/^0{24}/.test(word)) throw new PaymentTrustError('CHAIN_UNREADABLE');
   return '0x' + word.slice(24);
+};
+const windowWord = (word: string) => {
+  const value = BigInt('0x' + word);
+  if (value > 0xffffffffn) throw new PaymentTrustError('CHAIN_UNREADABLE');
+  return Number(value);
 };
 const versionWord = (word: string) => {
   const value = BigInt('0x' + word);
@@ -506,7 +515,7 @@ export async function readMerchantRecord(rpc: EvmRpc, genesis: string, pin: Orde
   if (active > 1n) throw new PaymentTrustError('CHAIN_UNREADABLE');
   if (active !== 1n || /^0x0+$/.test(signer) || /^0x0+$/.test(beneficiary) || keyVersion < 1 || beneficiaryVersion < 1)
     throw new PaymentTrustError('MERCHANT_UNKNOWN');
-  return {signer, beneficiary, keyVersion, beneficiaryVersion};
+  return {signer, beneficiary, keyVersion, beneficiaryVersion, confirmWindow: windowWord(merchant[4]), deliveryWindow: windowWord(merchant[5])};
 }
 
 const pinned = new WeakSet<CommercePaymentProfile>();

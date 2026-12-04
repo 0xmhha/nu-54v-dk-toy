@@ -8,6 +8,7 @@ import (
 	"encoding/hex"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
 
@@ -117,5 +118,59 @@ func TestPublicTravelOptionsRouteValidationAndRateLimit(t *testing.T) {
 	})
 	if win.SlotCount != 2 || win.EarliestStartsAt == nil || !win.EarliestStartsAt.Equal(t1) || win.LatestStartsAt == nil || !win.LatestStartsAt.Equal(t2) {
 		t.Fatalf("unexpected booking window summary: %+v", win)
+	}
+}
+
+func TestTravelReserveRequestMatchesHold(t *testing.T) {
+	requestRef := "d41513c7-8036-43e5-8339-724afb603b69"
+	base := TravelRequest{Branch: "d6d10219-1c27-492c-9bdf-ec14d7d092bd", Slot: "5eb86d05-907a-4602-ab91-f85dd71d845c",
+		Key: requestRef, Party: 2, Terms: 3, Asset: "0x" + strings.Repeat("2", 40),
+		Deposit: "10000000", Balance: "0"}
+	cases := []struct {
+		name   string
+		mutate func(*TravelRequest)
+		valid  bool
+	}{
+		{"complete", func(*TravelRequest) {}, true},
+		{"zero balance", func(r *TravelRequest) { r.Balance = "0" }, true},
+		{"missing slot", func(r *TravelRequest) { r.Slot = "" }, false},
+		{"missing key", func(r *TravelRequest) { r.Key = "" }, false},
+		{"party zero", func(r *TravelRequest) { r.Party = 0 }, false},
+		{"party above twenty", func(r *TravelRequest) { r.Party = 21 }, false},
+		{"zero deposit", func(r *TravelRequest) { r.Deposit = "0" }, false},
+		{"no terms", func(r *TravelRequest) { r.Terms = 0 }, false},
+		{"bad asset", func(r *TravelRequest) { r.Asset = "0xABC" }, false},
+		{"with booking", func(r *TravelRequest) { r.Booking = r.Slot }, false},
+		{"with sale", func(r *TravelRequest) { r.Sale = r.Slot }, false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			hold, reserve := base, base
+			hold.Operation, reserve.Operation = "hold", "reserve"
+			tc.mutate(&hold)
+			tc.mutate(&reserve)
+			if hold.valid() != tc.valid || reserve.valid() != tc.valid {
+				t.Fatalf("hold=%v reserve=%v want %v", hold.valid(), reserve.valid(), tc.valid)
+			}
+		})
+	}
+}
+
+func TestTravelCreatesBookingFunction(t *testing.T) {
+	cases := []struct {
+		operation string
+		function  string
+		creates   bool
+	}{
+		{"hold", "ledger.travel_hold", true},
+		{"reserve", "ledger.travel_reserve", true},
+		{"options", "", false},
+		{"cancel", "", false},
+	}
+	for _, tc := range cases {
+		function, creates := travelCreateFunction(tc.operation)
+		if function != tc.function || creates != tc.creates {
+			t.Fatalf("%s: got %q %v", tc.operation, function, creates)
+		}
 	}
 }

@@ -48,7 +48,7 @@ var financeCapabilities = map[string][]string{
 	"refund-queue":  {"refund_request", "refund_approve", "refund_submit"},
 	"refund-submit": {"refund_submit"},
 	"escrow-orders": {"report_read"}, "escrow-claims": {"report_read"}, "escrow-claim": {"escrow_claim"},
-	"escrow-resolve":         {"escrow_dispute_request"},
+	"escrow-resolve": {"escrow_dispute_request"}, operationTravelStoreCancel: {"escrow_claim"},
 	"escrow-resolve-approve": {"escrow_dispute_approve"}, "escrow-resolve-reject": {"escrow_dispute_approve"},
 }
 
@@ -210,7 +210,7 @@ func (h FinanceHTTP) serve(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	switch r.PathValue("operation") {
-	case "escrow-orders", "escrow-claims", "escrow-claim", "escrow-resolve", "escrow-resolve-approve", "escrow-resolve-reject":
+	case "escrow-orders", "escrow-claims", "escrow-claim", "escrow-resolve", "escrow-resolve-approve", "escrow-resolve-reject", operationTravelStoreCancel:
 		if h.OperatorOrigin == "" || r.Header.Get("Origin") != h.OperatorOrigin || r.Header.Get("Content-Type") != "application/json" ||
 			!h.Targets[in.Branch].Escrow() || (strings.HasPrefix(operation, "escrow-resolve") && h.Resolver == (common.Address{})) {
 			http.NotFound(w, r)

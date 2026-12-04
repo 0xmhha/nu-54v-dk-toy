@@ -87,7 +87,7 @@ export function LegalHome({language, consents = [], setAlerts, busy, back, top}:
       {!!notices.firmwareLicenses?.length && <KitButton variant="row" label={ko ? '보드 펌웨어 라이선스' : 'Board firmware licences'} run={() => setPage('firmware')} />}
     </Section>
     <Section title={ko ? '내 동의 기록' : 'What I agreed to'}>
-      {consents.filter(item => item.id !== 'alerts').map(item => <View key={item.id} style={styles.consent}>
+      {consents.filter(item => item.id !== 'alerts' && !item.declined).map(item => <View key={item.id} style={styles.consent}>
         <Text style={type.label}>{notice(item.id as NoticeId, language)?.title ?? item.id}</Text>
         <Text style={type.small}>{`${ko ? '판' : 'Edition'} ${item.edition} · ${day(item.at, ko)}`}</Text>
       </View>)}

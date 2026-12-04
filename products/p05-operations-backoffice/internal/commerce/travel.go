@@ -2,12 +2,14 @@ package commerce
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"github.com/0xmhha/nu-54v-dk-toy/products/p05-operations-backoffice/internal/authority"
 	"io"
 	"net/http"
 	"regexp"
+	"slices"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -62,6 +64,8 @@ type TravelSlot struct {
 	Starts time.Time `json:"startsAt"`
 	TravelTerms
 	Remaining int `json:"remaining"`
+	// PayNow says the deposit of this slot can be paid in the app: it is locked in OrderEscrow. It is always present.
+	PayNow bool `json:"payNow"`
 }
 
 type TravelLeg struct {
@@ -96,6 +100,24 @@ type TravelBooking struct {
 	State  string     `json:"state"`
 }
 
+// Operations that create a booking. A hold takes the seat for ten minutes pending an in-app deposit; a reserve takes
+// it until the slot starts and is paid on site.
+const (
+	travelOpHold    = "hold"
+	travelOpReserve = "reserve"
+)
+
+// travelCreateFunction names the store function behind a booking-creating operation.
+func travelCreateFunction(operation string) (function string, creates bool) {
+	switch operation {
+	case travelOpHold:
+		return "ledger.travel_hold", true
+	case travelOpReserve:
+		return "ledger.travel_reserve", true
+	}
+	return "", false
+}
+
 func pickupTerminalOperation(operation string) bool {
 	return operation == "pickup-queue" || operation == "pickup-detail" || operation == "pickup-change"
 }
@@ -128,7 +150,7 @@ func (req TravelRequest) valid() bool {
 	switch req.Operation {
 	case "options", "pickup-options":
 		return unset && req.Slot == "" && req.Booking == "" && req.Key == ""
-	case "hold":
+	case travelOpHold, travelOpReserve:
 		return req.Booking == "" && travelUUID.MatchString(req.Slot) && travelUUID.MatchString(req.Key) &&
 			req.Party >= 1 && req.Party <= 20 && req.Terms > 0 && travelAsset.MatchString(req.Asset) && travelAmount.MatchString(req.Deposit) &&
 			travelBalance.MatchString(req.Balance)
@@ -198,8 +220,9 @@ func (h HTTP) travel(w http.ResponseWriter, r *http.Request, principal service.P
 		travelFailure(w, http.StatusNotFound, "booking_unavailable")
 		return
 	}
-	// Only a hold carries amounts. At a won branch they are whole won, as menu prices are.
-	if token := h.Profiles[req.Branch].Token; req.Operation == "hold" && !(token.wholePrice(req.Deposit) && token.wholePrice(req.Balance)) {
+	// Only a hold or a reserve carries amounts. At a won branch they are whole won, as menu prices are.
+	_, carriesAmounts := travelCreateFunction(req.Operation)
+	if token := h.Profiles[req.Branch].Token; carriesAmounts && !(token.wholePrice(req.Deposit) && token.wholePrice(req.Balance)) {
 		travelFailure(w, http.StatusBadRequest, "invalid_booking")
 		return
 	}
@@ -350,11 +373,15 @@ func (h HTTP) travel(w http.ResponseWriter, r *http.Request, principal service.P
 		if slots == nil {
 			slots = []TravelSlot{}
 		}
+		if err := h.markPayNow(ctx, req.Branch, slots); err != nil {
+			failTravelStore(w, err)
+			return
+		}
 		result = map[string]any{"slots": slots}
 	default:
 		booking, key := req.Booking, req.Key
-		if req.Operation == "hold" {
-			err := h.Store.db.QueryRow(ctx, `SELECT ledger.travel_hold($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)::text`,
+		if function, creates := travelCreateFunction(req.Operation); creates {
+			err := h.Store.db.QueryRow(ctx, `SELECT `+function+`($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)::text`,
 				principal.Tenant, req.Branch, principal.Subject, key, req.Slot, req.Party, req.Terms, req.Deposit, req.Balance, req.Asset).Scan(&booking)
 			if err != nil {
 				failTravelStore(w, err)
@@ -404,6 +431,30 @@ func (h HTTP) travel(w http.ResponseWriter, r *http.Request, principal service.P
 	w.Header().Set("Content-Type", "application/json")
 	w.Header().Set("Cache-Control", "no-store")
 	_ = json.NewEncoder(w).Encode(result)
+}
+
+// payNowProfile reports whether a branch's enrolled payment profile can take a travel deposit in the app: the contract is
+// OrderEscrow and the token is won. A branch with another profile takes no deposit in escrow, whatever its slots say.
+func payNowProfile(profile Profile) bool { return profile.Escrow && profile.Token.won() }
+
+// markPayNow sets PayNow on every slot of the branch. A slot is payable when the profile allows it and the ledger lists
+// it: the branch is enrolled for travel escrow, the slot refunds the whole deposit, and it starts within the lead.
+func (h HTTP) markPayNow(ctx context.Context, branch string, slots []TravelSlot) error {
+	if !payNowProfile(h.Profiles[branch]) || len(slots) == 0 {
+		return nil
+	}
+	rows, err := h.Store.db.Query(ctx, `SELECT slot::text FROM ledger.travel_pay_now_slots($1) AS slot`, branch)
+	if err != nil {
+		return err
+	}
+	payable, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		return err
+	}
+	for i := range slots {
+		slots[i].PayNow = slices.Contains(payable, slots[i].ID)
+	}
+	return nil
 }
 
 // TravelBookingWindow summarizes the public booking window spanned by available slots.
@@ -473,6 +524,10 @@ func (h HTTP) publicTravelOptions(w http.ResponseWriter, r *http.Request) {
 	}
 	if slots == nil {
 		slots = []TravelSlot{}
+	}
+	if err := h.markPayNow(r.Context(), branch, slots); err != nil {
+		failTravelStore(w, err)
+		return
 	}
 
 	var pickupWindows []TravelPickupWindow

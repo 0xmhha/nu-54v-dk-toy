@@ -2,16 +2,24 @@
 id: location
 language: en
 title: About location
-edition: draft-1
+edition: draft-2
 status: draft
 effective: null
 ---
 
 > This is an unreviewed draft and not legal advice. Blanks are filled in `publisher.json`. It is not distributed before they are filled and the text is reviewed.
 
-## The app does not read your location
+## The travel finder reads your approximate location
 
-This edition of the app has no function that reads the phone’s current location from GPS or the network. It does not send a location to a server.
+Only if you agreed, the app reads the phone’s approximate current location. It reads it each time you enter the travel finder and when you tap “My location”.
+
+The only purpose is to show nearby places on the map and in the list. The app does not ask for precise (GPS) location. It uses only the system’s “approximate location” permission.
+
+The location is sent to the travel server only inside the request for nearby places. The app does not store it on the phone. It is gone from the app when you leave the screen.
+
+You are asked separately before the first read. If you do not agree, you can still pick a region and find places. You can change your choice at any time in the travel finder with "내 위치로" (use my location) and "위치 사용 끄기" (stop using location). You are asked again when this notice gets a new edition.
+
+If the system denies the location permission, nothing is read. The travel server finds nearby places from the location it receives and may keep a record of the request only for the period the privacy policy states.
 
 ## Bluetooth and the location permission
 
@@ -35,6 +43,6 @@ Location requests of DApp sites opened inside the app are blocked.
 
 The privacy policy states how long these records are kept.
 
-If the app comes to use your current location, this notice gets a new edition and you are asked separately first.
+If the app comes to read your location more widely or use it for another purpose, this notice gets a new edition and you are asked separately first.
 
 Contact: {{publisher.contact}}

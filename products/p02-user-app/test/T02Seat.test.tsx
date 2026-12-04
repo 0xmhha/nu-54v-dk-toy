@@ -53,7 +53,7 @@ jest.mock('../src/specs/NativeCommerceHttp.ts', () => ({
         termsVersion:mockCurrentOptions ? 2 : 1, remaining:3,
         startsAt:mockCurrentOptions ? '2026-12-01T13:00:00Z' : '2026-12-01T12:00:00Z',
         cancellation:mockCurrentOptions ? '새 취소 조건' : '이전 취소 조건',
-        asset:mockAsset, deposit:mockCurrentOptions ? '12000000' : '10000000', balance:'20000000',
+        asset:mockAsset, deposit:mockCurrentOptions ? '12000000' : '10000000', balance:'20000000', payNow:true,
       }]});
     },
   },
@@ -120,10 +120,10 @@ test.each([
   await openPlace();
   await chooseTwo();
   expect(contents()).toContain('60.00 TestUSDC');
-  await press('이 조건으로 예약 보류');
+  await press('지금 결제');
   expect(contents()).toContain(notice);
   expect(button('같은 예약 요청 다시 시도')).toBeUndefined();
-  expect(button('이 조건으로 예약 보류')).toBeUndefined();
+  expect(button('지금 결제')).toBeUndefined();
   expect(button('예약 가능한 시간').props.disabled).toBeFalsy();
   expect([...mockJournal.values()]).toEqual(['']);
   mockCurrentOptions=true;
@@ -132,7 +132,7 @@ test.each([
   expect(contents()).toContain('64.00 TestUSDC');
   expect(commands()).toHaveLength(1);
   mockOutcome='accepted';
-  await press('이 조건으로 예약 보류');
+  await press('지금 결제');
   expect(commands()).toHaveLength(2);
   expect(commands()[1]).toMatchObject({slot:mockOther,partySize:2,termsVersion:2,deposit:'24000000'});
   expect(commands()[1].requestKey).not.toBe(commands()[0].requestKey);
@@ -143,7 +143,7 @@ test('a lost reply is restored after restart only in the original place and cust
   mockOutcome='lost';
   await openPlace();
   await chooseTwo();
-  await press('이 조건으로 예약 보류');
+  await press('지금 결제');
   const original=commands()[0];
   expect(button('예약 가능한 시간').props.disabled).toBe(true);
   expect(button('같은 예약 요청 다시 시도')).toBeDefined();
@@ -151,7 +151,7 @@ test('a lost reply is restored after restart only in the original place and cust
   await openPlace('별관');
   expect(contents()).toContain('처음 요청한 장소');
   expect(button('같은 예약 요청 다시 시도')).toBeUndefined();
-  expect(button('이 조건으로 예약 보류')).toBeUndefined();
+  expect(button('지금 결제')).toBeUndefined();
   await Renderer.act(async()=>{app!.unmount();app=undefined;});
   mockActiveBranch=mockOther;
   await openPlace('다른 지점');
@@ -169,7 +169,7 @@ test('a lost reply is restored after restart only in the original place and cust
   expect(contents()).toContain('조건 버전');
   expect(contents()).toContain('20.00 TestUSDC');
   expect(contents()).toContain('40.00 TestUSDC');
-  expect(button('이 조건으로 예약 보류')).toBeUndefined();
+  expect(button('지금 결제')).toBeUndefined();
   mockOutcome='accepted';
   await press('같은 예약 요청 다시 시도');
   expect(commands()).toEqual([original,original]);

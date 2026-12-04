@@ -491,8 +491,9 @@ func (s *Store) Status(ctx context.Context, auth service.Bound) (Order, error) {
 }
 
 // EscrowQuoteAllowed refuses orders OrderEscrow cannot serve: a rented payer, whose money never
-// sits in the account the board signs for, and travel or subscription orders, whose cancellation
-// uses the SettlementV2 refund.
+// sits in the account the board signs for, and subscription orders, whose cancellation uses the
+// SettlementV2 refund. A travel order is served only for the deposit of a booking at a branch
+// enrolled for travel escrow (ledger.travel_escrow_branch); the rest of a booking is paid on site.
 func (s *Store) EscrowQuoteAllowed(ctx context.Context, auth service.Bound, claim [32]byte) error {
 	var allowed bool
 	err := s.db.QueryRow(ctx, "SELECT ledger.order_escrow_allowed($1,$2,$3,$4,$5)",

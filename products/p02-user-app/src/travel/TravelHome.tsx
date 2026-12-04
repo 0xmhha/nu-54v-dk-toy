@@ -2,14 +2,14 @@ import {inputPlaceholder} from '../ui/theme.ts';
 import {sha256} from '@noble/hashes/sha256';
 import {useCallback, useEffect, useMemo, useRef, useState, type ComponentRef} from 'react';
 import {AppState, Keyboard, Pressable, ScrollView, StyleSheet, Text, TextInput, View} from 'react-native';
-import {commerceProfile, commerceRequestId, fromBase64, formatPickupTime, paymentProfile, readPickupCustomer, toBase64, utf8Encode, type CommercePaymentProfile, type PickupCustomerOrder} from '@nu54/protocol';
+import {commerceProfile, commerceRequestId, fromBase64, formatPickupTime, paymentProfile, paysThroughEscrow, readPickupCustomer, toBase64, utf8Encode, type CommercePaymentProfile, type PickupCustomerOrder} from '@nu54/protocol';
 
 import Http from '../specs/NativeCommerceHttp.ts';
 import {configuredEntrance, CustomerEntrance, devEntrance} from '../merchant/customerEntrance.ts';
 import {CustomerOrders} from '../merchant/CustomerOrders.tsx';
 import {customerDigest} from '../merchant/customerJournal.ts';
-import {holdJournal, matchesHold, readHold, type Hold, type HoldCheckpoint, type HoldRejection} from './bookingHold.ts';
-import {BookingPaymentTerms, BookingPolicy, type TravelBooking as Booking, type TravelBookingPayment, type TravelBookingScope, type TravelLegKind, type TravelTerms as Terms} from './BookingPaymentTerms.tsx';
+import {holdJournal, matchesHold, readHold, type BookingMode, type Hold, type HoldCheckpoint, type HoldRejection} from './bookingHold.ts';
+import {BookingPaymentTerms, BookingPolicy, escrowDepositPolicy, type TravelBooking as Booking, type TravelBookingPayment, type TravelBookingScope, type TravelLegKind, type TravelTerms as Terms} from './BookingPaymentTerms.tsx';
 import {TravelMap, type MapAnchor} from './TravelMap.tsx';
 import {pickupStateLabel} from './TravelPickupDetail.tsx';
 import {TravelPrivate, type PrivateTravelScreen} from './TravelPrivate.tsx';
@@ -54,10 +54,15 @@ import {
 } from './catalog.ts';
 import {buildExternalMapLinks, openExternalNavigation, type ExternalMapProvider} from './externalMapLinks.ts';
 import {formatKSTDateTime} from './kstFormat.ts';
+import {locationAnswer, type Consent as AppConsent} from '../legal/consent.ts';
+import {locationSupported, readDeviceLocation, type LocationFailure} from './deviceLocation.ts';
+import {locationConsentAvailable, loadLocationConsents, saveLocationAnswer} from './locationConsent.ts';
+import {LocationSheet} from './LocationSheet.tsx';
+import {readEscrowDeliveryWindow, withinDeliveryWindow} from './escrowDeliveryWindow.ts';
 
 export type {TravelBookingScope} from './BookingPaymentTerms.tsx';
 
-type Slot = Terms & {id: string; startsAt: string; remaining: number};
+type Slot = Terms & {id: string; startsAt: string; remaining: number; payNow?: boolean};
 type Leg = {kind: TravelLegKind; saleRef: string; state: string; amount: string; receiptRef?: string; refunded: string;
   lastObservedAt?: string; refundExpected?: string; refundState?: 'not-requested' | 'waiting-payment' | 'not-due' | 'settled' | 'waiting-refund'};
 type PickupWindow = {id: string; startsAt: string; endsAt: string; timezone: string};
@@ -69,6 +74,25 @@ type Reply = {error?: unknown; pickupWindows?: PickupWindow[]; slots?: Slot[]; b
 const pickupRef = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
 const slotAssetRef = /^0x[0-9a-f]{40}$/i;
 const nonNegIntStr = /^(0|[1-9][0-9]{0,77})$/;
+/** Places farther than this from the phone are not "near" it; the cloud sorts by distance but may not cut. */
+const nearMeRadiusKm = 10;
+const nearMeLimit = 20;
+const myLocationLabel = '내 위치';
+const locationNotes: Record<Exclude<LocationFailure, 'no-consent'>, string> = {
+  'permission-denied': '위치 권한이 없어 가까운 여행지를 찾지 못했습니다. 지역을 골라 찾을 수 있습니다.',
+  unavailable: '현재 위치를 확인하지 못했습니다. 위치 기능을 켠 뒤 "내 위치로"를 다시 눌러 주세요.',
+  timeout: '위치 확인이 오래 걸려 멈췄습니다. 잠시 뒤 "내 위치로"를 다시 눌러 주세요.',
+  invalid: '휴대전화가 준 위치를 읽지 못했습니다. 지역을 골라 찾을 수 있습니다.',
+};
+
+const onSiteOnly = '이 시간은 현장 결제만 가능합니다';
+const windowUnknown = '주문 보관 계약의 보관 기간을 확인하지 못해 현장 결제만 가능합니다';
+function payNowGate(slot: Slot, escrow: boolean, deliveryWindow: number | undefined, nowMs: number): string | undefined {
+  if (slot.payNow !== true) return onSiteOnly;
+  if (!escrow) return undefined;
+  if (deliveryWindow === undefined) return windowUnknown;
+  return withinDeliveryWindow(Date.parse(slot.startsAt), nowMs, deliveryWindow) ? undefined : onSiteOnly;
+}
 
 function parsePublicTravelSlots(body: Record<string, unknown>): Slot[] {
   const rawSlots = body.slots;
@@ -116,6 +140,7 @@ function parsePublicTravelSlots(body: Record<string, unknown>): Slot[] {
       asset: s.asset,
       deposit: s.deposit,
       balance: s.balance,
+      payNow: s.payNow === true,
     });
   }
   return validated;
@@ -128,7 +153,7 @@ function pickupLabel(window: PickupWindow) {
 }
 
 const bookingStates: Record<string, string> = {
-  held: '예약 보류', expired: '보류 만료', pending_payment: '예약 지급',
+  held: '예약 보류', reserved: '예약 확정 · 현장 결제', expired: '보류 만료', pending_payment: '예약 지급',
   cancelling: '취소 처리 중', cancelled: '취소 완료',
 };
 
@@ -184,7 +209,7 @@ async function exchange(branch: string, operation: string, values?: Hold | {book
     throw new Error('Booking enrollment changed');
   const response = JSON.parse(reply) as Reply;
   if (!response || typeof response !== 'object') throw new Error('Booking response unavailable');
-  const rejectedHold = operation === 'hold' && (response.error === 'sold_out' || response.error === 'terms_changed');
+  const rejectedHold = (operation === 'hold' || operation === 'reserve') && (response.error === 'sold_out' || response.error === 'terms_changed');
   if (response.error !== undefined && !rejectedHold) {
     throw new Error('Booking response unavailable');
   }
@@ -223,10 +248,19 @@ export function TravelHome({
   const [discoveredTaxFreeBranches, setDiscoveredTaxFreeBranches] = useState<string[]>(initialTaxFreeBranches ?? []);
   const [nearbyItems, setNearbyItems] = useState<NearbyPlaceItem[]>([]);
   const [nearbyLoading, setNearbyLoading] = useState(false);
+  // undefined: the location feature is off in this build or the agreements could not be read.
+  const [locationConsents, setLocationConsents] = useState<AppConsent[]>();
+  const [locationAsk, setLocationAsk] = useState(false);
+  const [locationAskFailed, setLocationAskFailed] = useState(false);
+  const [locationBusy, setLocationBusy] = useState(false);
+  const [locationNote, setLocationNote] = useState('');
   const [myTrip, setMyTrip] = useState(false);
   const [myTripBooking, setMyTripBooking] = useState<TravelBookingScope>();
   const [myTripBookingError, setMyTripBookingError] = useState(false);
   const [policy, setPolicy] = useState<CommercePaymentProfile>();
+  // Seconds the order contract holds a deposit for this store; undefined until read, or when it cannot be read.
+  const [retryRefusal, setRetryRefusal] = useState<string>();
+  const [deliveryWindow, setDeliveryWindow] = useState<number>();
   const [regions, setRegions] = useState<Region[]>([]);
   const [region, setRegion] = useState<Region>();
   const [regionText, setRegionText] = useState('');
@@ -503,6 +537,22 @@ export function TravelHome({
     (booking.chainId === undefined || booking.chainId === policy.chain);
 
   const count = /^(?:[1-9]|1[0-9]|20)$/.test(party) ? Number(party) : 0;
+  const slotBlocked = (slot: Slot) => busy || !!pending || !count || count > slot.remaining || slot.asset !== policy?.asset;
+
+  const onEscrowDeposit = (entries?: Leg[]) => !!entries?.some(leg => leg.kind === 'deposit' && leg.state === 'paid');
+  const escrowDeposit = !!policy && paysThroughEscrow(policy);
+  /** Why "지금 결제" is off for this time, or undefined when it is on. */
+  const payNowRefusal = (slot: Slot) => payNowGate(slot, escrowDeposit, deliveryWindow, clock);
+  /** The same gate against fresh options, for a deposit that is about to start from a hold or a retry. */
+  async function depositRefusal(slotId: string): Promise<string | undefined> {
+    if (!branch) return undefined;
+    const enrollment = await customerEnrollment(branch);
+    const escrow = !!enrollment.payment && paysThroughEscrow(enrollment.payment);
+    const slot = (await exchange(branch, 'options')).slots?.find(item => item.id === slotId);
+    if (!slot) return escrow ? onSiteOnly : undefined;
+    const window = escrow ? await readEscrowDeliveryWindow(enrollment.payment!) : undefined;
+    return payNowGate(slot, escrow, window, Date.now());
+  }
 
   async function run(action: () => Promise<void>, error: string) {
     if (running.current) return;
@@ -531,6 +581,88 @@ export function TravelHome({
     }
     setEndpoint(origin);
     setRegions(options);
+    return origin;
+  }
+
+  /** Clears what the phone's position produced, keeping a stay anchor the traveller chose themselves. */
+  function forgetLocation() {
+    setStayAnchor(current => current?.kind === 'here' ? initialAnchor : current);
+    setNearbyItems([]);
+  }
+
+  async function locate(consents: AppConsent[], origin: string) {
+    setLocationBusy(true);
+    setLocationNote('');
+    try {
+      const position = await readDeviceLocation(consents);
+      if (!mountedRef.current) return;
+      if (!position.ok) {
+        if (position.reason !== 'no-consent') setLocationNote(locationNotes[position.reason]);
+        else setLocationAsk(true);
+        return;
+      }
+      const client = v3Client ?? new TravelV3Client();
+      const res = await client.nearbyPlaces({
+        latitude: position.latitude,
+        longitude: position.longitude,
+        radiusKm: nearMeRadiusKm,
+        ...(taxFreeBranchList.length > 0 ? {taxFreeBranches: taxFreeBranchList} : {}),
+        limit: nearMeLimit,
+      });
+      if (!mountedRef.current) return;
+      const found = (Array.isArray(res?.places) ? res.places : [])
+        .filter(item => Number.isFinite(item?.distanceKm) && item.distanceKm <= nearMeRadiusKm);
+      if (found.length === 0) {
+        forgetLocation();
+        setLocationNote('가까운 공개 여행지가 없습니다. 지역을 골라 찾아 주세요.');
+        return;
+      }
+      setStayAnchor({latitude: position.latitude, longitude: position.longitude, label: myLocationLabel, kind: 'here'});
+      setNearbyItems(found);
+      mergeDiscoveredTaxFree(found.filter(item => item.taxFreeEligible && typeof item.place.branchRef === 'string').map(item => item.place.branchRef as string));
+      try {
+        await openMap(origin);
+      } catch {
+        if (mountedRef.current) setLocationNote('지도를 불러오지 못했습니다. 아래 목록에서 가까운 장소를 볼 수 있습니다.');
+      }
+    } catch {
+      if (mountedRef.current) setLocationNote('가까운 여행지를 불러오지 못했습니다. 잠시 뒤 "내 위치로"를 다시 눌러 주세요.');
+    } finally {
+      if (mountedRef.current) setLocationBusy(false);
+    }
+  }
+
+  /** On entering: ask once per edition, then read only if the owner agreed. A failure here never blocks the region flow. */
+  async function startLocation(origin: string) {
+    if (!locationSupported() || !locationConsentAvailable()) return;
+    const consents = await loadLocationConsents().catch(() => undefined);
+    if (!consents || !mountedRef.current) return;
+    setLocationConsents(consents);
+    const answer = locationAnswer(consents);
+    if (answer === undefined) setLocationAsk(true);
+    else if (answer === 'agreed') await locate(consents, origin);
+  }
+
+  async function answerLocation(agreed: boolean) {
+    setLocationBusy(true);
+    setLocationAskFailed(false);
+    try {
+      const consents = await saveLocationAnswer(agreed);
+      if (!mountedRef.current) return;
+      setLocationConsents(consents);
+      setLocationAsk(false);
+      if (agreed) await locate(consents, endpoint);
+      else forgetLocation();
+    } catch {
+      if (mountedRef.current) setLocationAskFailed(true);
+    } finally {
+      if (mountedRef.current) setLocationBusy(false);
+    }
+  }
+
+  function refreshLocation() {
+    if (locationConsents && locationAnswer(locationConsents) === 'agreed') locate(locationConsents, endpoint).catch(() => {});
+    else setLocationAsk(true);
   }
 
   const loadNearbyPlaces = useCallback(async (): Promise<void> => {
@@ -623,8 +755,14 @@ export function TravelHome({
 
   useEffect(() => {
     if (bookingScope) return;
-    workspace().catch(() => setMessage('승인된 여행 서비스 설정을 확인한 후 다시 시도하세요.'))
-      .finally(() => setLoading(false));
+    let origin: string | undefined;
+    workspace().then(found => { origin = found; })
+      .catch(() => setMessage('승인된 여행 서비스 설정을 확인한 후 다시 시도하세요.'))
+      .finally(() => setLoading(false))
+      .then(() => origin ? startLocation(origin) : undefined)
+      .catch(() => {});
+    // Runs once on entering; the handlers it starts use only setters, refs and props.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [bookingScope]);
 
   useEffect(() => {
@@ -824,6 +962,8 @@ export function TravelHome({
     const journal = holdJournal(enrollment.scope);
     const checkpoint = readHold(await Http!.loadJournal(journal), branch);
     setPolicy(enrollment.payment);
+    setDeliveryWindow(undefined);
+    if (enrollment.payment && paysThroughEscrow(enrollment.payment)) setDeliveryWindow(await readEscrowDeliveryWindow(enrollment.payment));
     setPublicBookingBrowse(false);
     if (checkpoint && checkpoint.place !== place.id) {
       setSlots(undefined);
@@ -844,7 +984,7 @@ export function TravelHome({
     setSlots(reply.slots);
   }
 
-  async function hold(slot?: Slot) {
+  async function book(requested: BookingMode, slot?: Slot, onSite = false) {
     if (!branch || !place || !Http || (!pending && (!slot || slot.asset !== policy?.asset || count < 1 || count > slot.remaining))) return;
     const enrollment = await customerEnrollment(branch);
     const journal = holdJournal(enrollment.scope);
@@ -869,10 +1009,12 @@ export function TravelHome({
       deposit: (BigInt(slot!.deposit) * BigInt(count)).toString(),
       balance: (BigInt(slot!.balance) * BigInt(count)).toString(),
     };
-    const checkpoint = stored ?? {place: place.id, startsAt: slot!.startsAt, intent};
+    // A retry resends the recorded mode; only a fresh request takes the button's mode.
+    const mode: BookingMode = onSite ? 'reserve' : stored?.mode ?? requested;
+    const checkpoint: HoldCheckpoint = stored ?? {place: place.id, startsAt: slot!.startsAt, mode, intent};
     if (!stored) await Http.saveJournal(journal, JSON.stringify(checkpoint));
     setPending(checkpoint);
-    const reply = await exchange(intent.branch, 'hold', intent, journal);
+    const reply = await exchange(intent.branch, mode, intent, journal);
     // P05 checks the original request key before capacity or terms.
     if (reply.error === 'sold_out' || reply.error === 'terms_changed') {
       await Http.saveJournal(journal, '');
@@ -886,7 +1028,8 @@ export function TravelHome({
     setBookings([reply.booking]);
     setSlots(undefined);
     setPending(undefined);
-    await refreshLegs(reply.booking);
+    // An on-site booking has no payment legs to look up.
+    if (mode === 'hold') await refreshLegs(reply.booking);
   }
 
   async function reviewLeg(booking: Booking, kind: TravelLegKind) {
@@ -910,12 +1053,17 @@ export function TravelHome({
         kind === 'balance' && !original.some(entry => entry.kind === 'deposit' && entry.state === 'paid' &&
           entry.amount === current.deposit && entry.refunded === '0' && !!entry.receiptRef))
       throw new Error('Booking payment unavailable');
+    const refusal = kind === 'deposit' ? await depositRefusal(current.slot) : undefined;
+    if (revision !== bookingRevision.generation) return;
+    if (refusal !== undefined) throw new Error(refusal);
     setPaymentReview(payment);
   }
 
   async function startLeg(payment: TravelBookingPayment) {
     const {scope, booking, kind} = payment;
     const revision = bookingRevision.generation;
+    const refusal = kind === 'deposit' ? await depositRefusal(booking.slot) : undefined;
+    if (refusal !== undefined) { setPaymentReview(undefined); setMessage(refusal); return; }
     const reply = await exchange(scope.branch, `start-${kind}`, {booking: booking.id}, undefined, scope);
     if (revision !== bookingRevision.generation) return;
     if (!reply.saleRef || !pickupRef.test(reply.saleRef)) throw new Error('Missing booking order');
@@ -940,7 +1088,8 @@ export function TravelHome({
     const revision = bookingRevision.generation;
     await exchange(branch, 'cancel', {booking: booking.id}, undefined, scope);
     if (revision !== bookingRevision.generation) return;
-    await refreshLegs(booking, scope);
+    // A reserved booking never had payment legs, so there is nothing to look up.
+    if (booking.state !== 'reserved') await refreshLegs(booking, scope);
     const result = await exchange(branch, 'my-bookings', undefined, undefined, scope);
     if (revision === bookingRevision.generation) setBookings(result.bookings ?? []);
   }
@@ -1088,19 +1237,29 @@ export function TravelHome({
     const hasRefund = paid.some(leg => leg.refunded !== '0');
     const cancellation = cancelling?.booking === item.id && cancelling.scope.branch === branch ? cancelling : undefined;
     const cancellationAvailable = cancellation?.preview.canCancel && Date.parse(cancellation.preview.cancellationDeadline) > Date.now();
+    const onSite = item.state === 'reserved';
+    // For a reserved booking expiresAt is the slot start; the server refuses cancel from then on.
+    const started = onSite && clock >= Date.parse(item.expiresAt);
+    const total = amount((paidUnits(item.deposit, item.asset) + paidUnits(item.balance, item.asset)).toString(), item.asset);
     return <View key={item.id} style={styles.item}>
       <Text selectable>{`예약 참조 ${item.id}`}</Text>
       <Text>{bookingStates[item.state] ?? '예약 상태 확인 중'} · {item.partySize}명</Text>
       <Text>{formatKSTDateTime(item.expiresAt, true)}</Text>
-      <Text>{`총액 ${amount((paidUnits(item.deposit, item.asset) + paidUnits(item.balance, item.asset)).toString(), item.asset)}`}</Text>
-      <Text>예약금 {amount(item.deposit, item.asset)} · 잔금 {amount(item.balance, item.asset)}</Text>
+      <Text>{`총액 ${total}`}</Text>
+      {onSite ? <Text>{`현장에서 결제할 금액 ${total}`}</Text> :
+        <Text>예약금 {amount(item.deposit, item.asset)} · 잔금 {amount(item.balance, item.asset)}</Text>}
+      {escrowDeposit && onEscrowDeposit(entries) && <>
+        <Text>예약금 결제 완료 · 주문 보관 계약에 맡겨졌습니다</Text>
+        <Text>잔금 {amount(item.balance, item.asset)}은 현장에서 결제합니다</Text>
+        <Text>{`취소 기한 전까지 취소할 수 있습니다. ${escrowDepositPolicy}`}</Text>
+      </>}
       {paidAmount === fullAmount && <Text>{item.balance === '0' ? '예약금 지급이 확인됐어요' : '예약금과 잔금이 확인됐어요'}</Text>}
       {inProgress && <Text>{hasRefund ? '부분 환불' : '환불 확인 중'}</Text>}
-      <BookingPolicy terms={cancellation && item.cancellationDeadline === undefined ?
-        {...item,cancellationDeadline:cancellation.preview.cancellationDeadline} : item} />
-      {['held', 'pending_payment'].includes(item.state) && (cancellation ? <View>
+      {started ? <Text>이용 시각이 지났습니다 · 현장 결제</Text> : <BookingPolicy terms={cancellation && item.cancellationDeadline === undefined ?
+        {...item,cancellationDeadline:cancellation.preview.cancellationDeadline} : item} />}
+      {!started && ['held', 'pending_payment', 'reserved'].includes(item.state) && (cancellation ? <View>
         {cancellationAvailable ? <>
-          <Text>이 예약을 취소할 때의 예상 환불액입니다.</Text>
+          <Text>{onSite ? '현장 결제 예약은 미리 결제한 금액이 없어 환불액이 없습니다. 취소하면 예약이 해제됩니다.' : '이 예약을 취소할 때의 예상 환불액입니다.'}</Text>
           {cancellation.preview.legs.map(leg => <View key={leg.saleRef}>
             <Text>{leg.kind === 'deposit' ? '예약금' : '잔금'} {leg.refundExpected === undefined ?
               '지급이 확정되지 않아 예상 환불액을 표시할 수 없습니다.' : `예상 환불 ${amount(leg.refundExpected, item.asset, 'refund')}`}</Text>
@@ -1118,8 +1277,8 @@ export function TravelHome({
         <Action label="예약 유지" disabled={busy} onPress={() => setCancelling(undefined)} />
       </View> : <Action label="예약 취소 검토" disabled={busy}
         onPress={() => {run(() => previewCancellation(item), '이 예약의 예상 환불액을 확인할 수 없습니다.');}} />)}
-      <Action label="예약 지급 및 영수증 조회" disabled={busy}
-        onPress={() => {run(async () => { await refreshLegs(item); }, '예약 지급 상태를 확인할 수 없습니다.');}} />
+      {!onSite && <Action label="예약 지급 및 영수증 조회" disabled={busy}
+        onPress={() => {run(async () => { await refreshLegs(item); }, '예약 지급 상태를 확인할 수 없습니다.');}} />}
       {/* A booking has one deposit and one balance at most: each payment is told by its kind and its amount. */}
       {entries?.map(leg => <View key={leg.saleRef} style={styles.item}>
         <Text>{leg.kind === 'deposit' ? '예약금' : '잔금'} {amount(leg.amount, item.asset)}</Text>
@@ -1137,7 +1296,7 @@ export function TravelHome({
       {eligibleForPayment(item) && entries && !entries.some(leg => leg.kind === 'deposit' && ['paid', 'closed'].includes(leg.state)) &&
         <Action label={entries.some(leg => leg.kind === 'deposit' && leg.state === 'checking') ? '같은 예약금 주문 조회' : '예약금 결제 검토'} disabled={busy}
           onPress={() => {run(() => reviewLeg(item, 'deposit'), '예약금 지급을 열 수 없습니다.');}} />}
-      {eligibleForPayment(item) && item.balance !== '0' && entries?.some(leg => leg.kind === 'deposit' && leg.state === 'paid' && !!leg.receiptRef && leg.refunded === '0') &&
+      {eligibleForPayment(item) && !escrowDeposit && item.balance !== '0' && entries?.some(leg => leg.kind === 'deposit' && leg.state === 'paid' && !!leg.receiptRef && leg.refunded === '0') &&
         !entries.some(leg => leg.kind === 'balance' && ['paid', 'closed'].includes(leg.state)) &&
         <Action label={entries.some(leg => leg.kind === 'balance' && leg.state === 'checking') ? '같은 잔금 주문 조회' : '잔금 결제 검토'} disabled={busy}
           onPress={() => {run(() => reviewLeg(item, 'balance'), '잔금 지급을 열 수 없습니다.');}} />}
@@ -1170,8 +1329,19 @@ export function TravelHome({
       <Action label="맞춤 여행 프로필·추천" disabled={busy} onPress={() => setV3Screen('profile')} />
       <Action label="내 여행 동선·기억" disabled={busy} onPress={() => setV3Screen('memories')} />
     </View>
+    {locationConsents !== undefined && <>
+      {locationAsk ? <LocationSheet busy={locationBusy} failed={locationAskFailed}
+        agree={() => {answerLocation(true).catch(() => {});}} decline={() => {answerLocation(false).catch(() => {});}} />
+        : <View style={styles.row}>
+          <Action label="내 위치로" disabled={locationBusy || busy} onPress={refreshLocation} />
+          {locationAnswer(locationConsents) === 'agreed' &&
+            <Action label="위치 사용 끄기" disabled={locationBusy} onPress={() => {answerLocation(false).catch(() => {});}} />}
+        </View>}
+      {locationBusy && !locationAsk && <Text>현재 위치를 확인하는 중입니다.</Text>}
+      {!!locationNote && <Text accessibilityRole="alert" testID="travel-location-note">{locationNote}</Text>}
+    </>}
     {loading ? <Text>공개 지역을 불러오는 중입니다.</Text> : !endpoint ?
-      <Action label="여행 서비스 다시 연결" disabled={busy} onPress={() => {run(workspace, '승인된 여행 서비스 설정을 확인해 주세요.');}} />
+      <Action label="여행 서비스 다시 연결" disabled={busy} onPress={() => {run(async () => {await workspace();}, '승인된 여행 서비스 설정을 확인해 주세요.');}} />
       : <>
         <TextInput placeholderTextColor={inputPlaceholder} accessibilityLabel="지역 이름" placeholder="지역 이름 예시 서울" editable={!busy && !pending}
           value={regionText} onChangeText={setRegionText} style={styles.input} />
@@ -1181,6 +1351,21 @@ export function TravelHome({
       </>}
     {retryRegion && !busy && <Action label={`${retryRegion.name} 검색 다시 시도`} disabled={!!pending}
       onPress={() => {search(retryRegion, true);}} />}
+    {stayAnchor?.kind === 'here' && nearbyItems.length > 0 && !catalog && <View style={styles.nearbyCard} testID="travel-near-me">
+      <Text style={styles.nearbyTitle}>내 위치 주변 여행지</Text>
+      {mode === 'map' && mapInfo && <TravelMap key={`here/${mapAttempt}/${stayAnchor.latitude},${stayAnchor.longitude}`}
+        origin={endpoint} info={mapInfo} places={nearbyItems.map(item => item.place)} select={select} fallback={() => setMode('list')}
+        disabled={busy || !!pending} anchor={stayAnchor} taxFreeBranches={taxFreeBranchSet} onOpenStore={openStore} nearbyItems={nearbyItems} />}
+      {nearbyItems.map(item => <View key={item.place.id} style={styles.nearbyRow}>
+        <Action label={item.place.name} disabled={busy || !!pending} onPress={() => select(item.place)} />
+        <Text style={styles.nearbyMeta}>{[
+          formatDistanceKm(item.distanceKm),
+          item.place.category === 'attraction' ? '명소' : item.place.category === 'restaurant' ? '맛집' : '',
+          item.walkMinutes !== undefined ? `도보 ${item.walkMinutes}분` : '',
+          item.taxFreeEligible || isPlaceTaxFree(item.place, taxFreeBranchSet) ? '즉시 면세 · Tax-Free' : '',
+        ].filter(Boolean).join(' · ')}</Text>
+      </View>)}
+    </View>}
     {catalog && <View
       testID="travel-catalog-section"
       onLayout={event => {
@@ -1375,29 +1560,34 @@ export function TravelHome({
             <Text>1인 예약금 {amount(slot.deposit, slot.asset)} · 잔금 {amount(slot.balance, slot.asset)}</Text>
             {count > 0 && <Text>{count}명 합계 {amount(((paidUnits(slot.deposit, slot.asset) + paidUnits(slot.balance, slot.asset)) * BigInt(count)).toString(), slot.asset)}</Text>}
             <BookingPolicy terms={slot} />
-            <Action
-              label="이 조건으로 예약 보류"
-              disabled={
-                busy ||
-                !!pending ||
-                !count ||
-                count > slot.remaining ||
-                (!publicBookingBrowse && slot.asset !== policy?.asset)
-              }
-              onPress={() => {
-                if (publicBookingBrowse) {
-                  setMessage('예약 가능한 지점입니다. 예약을 진행하려면 먼저 이 지점에 고객 등록을 완료해 주세요.');
-                  return;
-                }
-                run(() => hold(slot), '보류 결과를 확인하지 못했습니다. 같은 요청을 재시도하거나 내 예약을 확인하세요.');
-              }}
-            />
+            {!publicBookingBrowse && count > 0 && <Text>{`현장에서 결제하면 총 ${amount(((paidUnits(slot.deposit, slot.asset) + paidUnits(slot.balance, slot.asset)) * BigInt(count)).toString(), slot.asset)}을 장소에서 지급합니다.`}</Text>}
+            {!publicBookingBrowse && <>
+              {escrowDeposit && payNowRefusal(slot) === undefined && <Text>{escrowDepositPolicy}</Text>}
+              {payNowRefusal(slot) !== undefined && <Text>{payNowRefusal(slot)}</Text>}
+              <Action label="지금 결제" disabled={slotBlocked(slot) || payNowRefusal(slot) !== undefined}
+                onPress={() => {run(() => book('hold', slot), '보류 결과를 확인하지 못했습니다. 같은 요청을 재시도하거나 내 예약을 확인하세요.');}} />
+              <Action label="현장에서 결제" disabled={slotBlocked(slot)}
+                onPress={() => {run(() => book('reserve', slot), '예약 결과를 확인하지 못했습니다. 같은 요청을 재시도하거나 내 예약을 확인하세요.');}} />
+            </>}
           </View>)}
         </>}
         {pending && <>
           <Text>{formatKSTDateTime(pending.startsAt, true)} · {pending.intent.partySize}명 · 조건 버전 {pending.intent.termsVersion}</Text>
+          <Text>{pending.mode === 'reserve' ? '현장에서 결제하는 예약 요청' : '지금 결제하는 예약 요청'}</Text>
           <Text>예약금 {amount(pending.intent.deposit, pending.intent.asset)} · 잔금 {amount(pending.intent.balance, pending.intent.asset)}</Text>
-          <Action label="같은 예약 요청 다시 시도" disabled={busy} onPress={() => {run(() => hold(), '예약 결과를 아직 확인하지 못했습니다. 같은 요청을 다시 시도해 주세요.');}} />
+          <Action label="같은 예약 요청 다시 시도" disabled={busy} onPress={() => {run(async () => {
+            setRetryRefusal(undefined);
+            if (pending.mode === 'hold') {
+              const refusal = await depositRefusal(pending.intent.slot);
+              if (refusal !== undefined) { setRetryRefusal(refusal); return; }
+            }
+            await book(pending.mode);
+          }, '예약 결과를 아직 확인하지 못했습니다. 같은 요청을 다시 시도해 주세요.');}} />
+          {retryRefusal !== undefined && <>
+            <Text accessibilityRole="alert">{retryRefusal}</Text>
+            <Action label="현장에서 결제" disabled={busy}
+              onPress={() => {run(() => book('reserve', undefined, true), '예약 결과를 확인하지 못했습니다. 같은 요청을 재시도하거나 내 예약을 확인하세요.');}} />
+          </>}
         </>}
         {bookingDetails}
       </>}

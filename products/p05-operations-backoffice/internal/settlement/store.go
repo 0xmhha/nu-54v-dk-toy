@@ -296,7 +296,7 @@ func sqlError(err error) error {
 			return service.Mismatch
 		case "P1062":
 			return service.BadRequest
-		case "P1003", "P1030":
+		case "P1003", "P1030", "P1070":
 			return service.Conflict
 		case "P1004", "55P03":
 			return service.Busy

@@ -10,7 +10,9 @@ export type Hold = {
   branch: string; slot: string; requestKey: string; partySize: number;
   termsVersion: number; asset: string; deposit: string; balance: string;
 };
-export type HoldCheckpoint = {place: string; startsAt: string; intent: Hold};
+/** 'hold' pays in the app; 'reserve' is paid on site. Old checkpoints carry no mode and mean 'hold'. */
+export type BookingMode = 'hold' | 'reserve';
+export type HoldCheckpoint = {place: string; startsAt: string; mode: BookingMode; intent: Hold};
 export type HoldRejection = 'sold_out' | 'terms_changed';
 
 export function holdJournal(scope: CommerceProfile) {
@@ -21,10 +23,11 @@ export function holdJournal(scope: CommerceProfile) {
 export function readHold(raw: string, branch: string): HoldCheckpoint | undefined {
   if (!raw) return undefined;
   if (raw.length > 1024) throw new Error('Invalid booking recovery data');
-  const value = JSON.parse(raw) as HoldCheckpoint | null;
+  const value = JSON.parse(raw) as (Omit<HoldCheckpoint, 'mode'> & {mode?: unknown}) | null;
   const intent = value?.intent;
   if (!intent || typeof value?.place !== 'string' || !placeID.test(value.place) ||
       typeof value.startsAt !== 'string' || !Number.isFinite(Date.parse(value.startsAt)) || intent.branch !== branch ||
+      (value.mode !== undefined && value.mode !== 'hold' && value.mode !== 'reserve') ||
       typeof intent.slot !== 'string' || !reference.test(intent.slot) ||
       typeof intent.requestKey !== 'string' || !reference.test(intent.requestKey) ||
       !Number.isSafeInteger(intent.partySize) || intent.partySize < 1 || intent.partySize > 20 ||
@@ -34,7 +37,7 @@ export function readHold(raw: string, branch: string): HoldCheckpoint | undefine
       typeof intent.balance !== 'string' || !amount.test(intent.balance)) throw new Error('Invalid booking recovery data');
   // Rebuild the wire object from the originally reviewed fields.
   const {slot, requestKey, partySize, termsVersion, asset: unit, deposit, balance} = intent;
-  return {place: value.place, startsAt: value.startsAt, intent: {branch, slot, requestKey, partySize, termsVersion, asset: unit, deposit, balance}};
+  return {place: value.place, startsAt: value.startsAt, mode: value.mode ?? 'hold', intent: {branch, slot, requestKey, partySize, termsVersion, asset: unit, deposit, balance}};
 }
 
 export function matchesHold(booking: HoldBooking | undefined, intent: Hold) {

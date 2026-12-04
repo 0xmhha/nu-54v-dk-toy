@@ -9,6 +9,31 @@ import (
 // P05 opsd --dev, P09 placesd --dev, and P09 recordsd --dev.
 const DevOpsBranchID = "00000000-0000-4000-8000-000000000001"
 
+// Attraction branch UUIDs are a cross-product contract: the P05 demo server
+// registers the same branches so admission slots on these places can be reserved.
+const (
+	// GyeongbokgungBranchID is the booking branch of Gyeongbokgung Palace.
+	GyeongbokgungBranchID = "a7000000-0000-4000-8000-000000000001"
+	// NSeoulTowerBranchID is the booking branch of N Seoul Tower.
+	NSeoulTowerBranchID = "a7000000-0000-4000-8000-000000000002"
+	// SeongsuAtelierBranchID is the booking branch of the Seongsu atelier.
+	SeongsuAtelierBranchID = "a7000000-0000-4000-8000-000000000003"
+	// BusanHaeundaeBeachBranchID is the booking branch of Haeundae Beach.
+	BusanHaeundaeBeachBranchID = "a7000000-0000-4000-8000-000000000004"
+	// BusanGamcheonVillageBranchID is the booking branch of Gamcheon Culture Village.
+	BusanGamcheonVillageBranchID = "a7000000-0000-4000-8000-000000000005"
+	// JejuSeongsanIlchulbongBranchID is the booking branch of Seongsan Ilchulbong.
+	JejuSeongsanIlchulbongBranchID = "a7000000-0000-4000-8000-000000000006"
+	// GyeongjuBulguksaBranchID is the booking branch of Bulguksa Temple.
+	GyeongjuBulguksaBranchID = "a7000000-0000-4000-8000-000000000007"
+	// GyeongjuDonggungWoljiBranchID is the booking branch of Donggung and Wolji.
+	GyeongjuDonggungWoljiBranchID = "a7000000-0000-4000-8000-000000000008"
+)
+
+// capabilityBooking is the only capability attractions publish: admission
+// tickets are reservable but neither pickup nor tax-free goods.
+const capabilityBooking = "booking"
+
 func devFloatPtr(v float64) *float64 { return &v }
 func devStringPtr(v string) *string  { return &v }
 
@@ -72,6 +97,8 @@ func SeedDevCatalog(now time.Time) Catalog {
 			Address:      "161 Sajik-ro, Jongno-gu, Seoul",
 			Latitude:     devFloatPtr(37.5796),
 			Longitude:    devFloatPtr(126.9770),
+			BranchRef:    GyeongbokgungBranchID,
+			Capabilities: []string{capabilityBooking},
 			PlanningCost: devStringPtr("3000"),
 			PlanningUnit: devStringPtr("KRW"),
 			Opening:      allHours,
@@ -121,6 +148,8 @@ func SeedDevCatalog(now time.Time) Catalog {
 			Address:      "105 Namsangongwon-gil, Yongsan-gu, Seoul",
 			Latitude:     devFloatPtr(37.5512),
 			Longitude:    devFloatPtr(126.9882),
+			BranchRef:    NSeoulTowerBranchID,
+			Capabilities: []string{capabilityBooking},
 			PlanningCost: devStringPtr("21000"),
 			PlanningUnit: devStringPtr("KRW"),
 			Opening:      allHours,
@@ -153,6 +182,8 @@ func SeedDevCatalog(now time.Time) Catalog {
 			Address:      "88 Yeonmujang-gil, Seongdong-gu, Seoul",
 			Latitude:     devFloatPtr(37.5445),
 			Longitude:    devFloatPtr(127.0560),
+			BranchRef:    SeongsuAtelierBranchID,
+			Capabilities: []string{capabilityBooking},
 			PlanningCost: devStringPtr("12000"),
 			PlanningUnit: devStringPtr("KRW"),
 			Opening:      allHours,
@@ -169,6 +200,8 @@ func SeedDevCatalog(now time.Time) Catalog {
 			Address:      "264 Haeundaehaebyeon-ro, Haeundae-gu, Busan",
 			Latitude:     devFloatPtr(35.1587),
 			Longitude:    devFloatPtr(129.1604),
+			BranchRef:    BusanHaeundaeBeachBranchID,
+			Capabilities: []string{capabilityBooking},
 			PlanningCost: devStringPtr("0"),
 			PlanningUnit: devStringPtr("KRW"),
 			Opening:      allHours,
@@ -201,6 +234,8 @@ func SeedDevCatalog(now time.Time) Catalog {
 			Address:      "203 Gamnae 2-ro, Saha-gu, Busan",
 			Latitude:     devFloatPtr(35.0975),
 			Longitude:    devFloatPtr(129.0106),
+			BranchRef:    BusanGamcheonVillageBranchID,
+			Capabilities: []string{capabilityBooking},
 			PlanningCost: devStringPtr("3000"),
 			PlanningUnit: devStringPtr("KRW"),
 			Opening:      allHours,
@@ -234,6 +269,8 @@ func SeedDevCatalog(now time.Time) Catalog {
 			Address:      "284-12 Ilchul-ro, Seongsan-eup, Seogwipo-si, Jeju",
 			Latitude:     devFloatPtr(33.4581),
 			Longitude:    devFloatPtr(126.9425),
+			BranchRef:    JejuSeongsanIlchulbongBranchID,
+			Capabilities: []string{capabilityBooking},
 			PlanningCost: devStringPtr("5000"),
 			PlanningUnit: devStringPtr("KRW"),
 			Opening:      allHours,
@@ -284,6 +321,8 @@ func SeedDevCatalog(now time.Time) Catalog {
 			Address:      "385 Bulguk-ro, Gyeongju-si, Gyeongsangbuk-do",
 			Latitude:     devFloatPtr(35.7901),
 			Longitude:    devFloatPtr(129.3320),
+			BranchRef:    GyeongjuBulguksaBranchID,
+			Capabilities: []string{capabilityBooking},
 			PlanningCost: devStringPtr("0"),
 			PlanningUnit: devStringPtr("KRW"),
 			Opening:      allHours,
@@ -299,6 +338,8 @@ func SeedDevCatalog(now time.Time) Catalog {
 			Address:      "102 Wonhwa-ro, Gyeongju-si, Gyeongsangbuk-do",
 			Latitude:     devFloatPtr(35.8348),
 			Longitude:    devFloatPtr(129.2266),
+			BranchRef:    GyeongjuDonggungWoljiBranchID,
+			Capabilities: []string{capabilityBooking},
 			PlanningCost: devStringPtr("3000"),
 			PlanningUnit: devStringPtr("KRW"),
 			Opening:      allHours,

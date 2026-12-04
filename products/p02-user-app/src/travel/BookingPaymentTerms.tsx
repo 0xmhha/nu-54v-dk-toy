@@ -1,5 +1,5 @@
 import {Text, View} from 'react-native';
-import type {CommercePaymentProfile} from '@nu54/protocol';
+import {paysThroughEscrow, type CommercePaymentProfile} from '@nu54/protocol';
 import {orderMoney, orderUnits} from '../wallet/tokens.ts';
 
 export type TravelTerms = {
@@ -34,6 +34,9 @@ export type TravelBookingPayment = {
 const bookingTime = (value?: string) => value && Number.isFinite(Date.parse(value))
   ? new Date(value).toLocaleString(undefined, {timeZoneName: 'short'}) : '원예약 기록 없음';
 
+/** What the customer is told when the deposit is kept by the order contract. */
+export const escrowDepositPolicy = '예약금은 주문 보관 계약에 맡겨집니다. 취소 기한 전에 취소하면 예약금 전액을 돌려받고, 기한이 지난 뒤 취소하거나 방문하지 않으면 예약금 전액이 장소에 지급됩니다. 잔금은 현장에서 결제합니다.';
+
 export function BookingPolicy({terms}: {terms: TravelTerms}) {
   return <View>
     <Text>예약 정책 v{terms.termsVersion} · 가격 {terms.priceVersion === undefined ? '기록 없음' : `v${terms.priceVersion}`}</Text>
@@ -57,5 +60,6 @@ export function BookingPaymentTerms({payment, policy}: {payment: TravelBookingPa
     <Text>{kind === 'balance' ? '기확정 예약금' : '이번 예약금'} {amount(booking.deposit)}</Text>
     <Text>{kind === 'balance' ? '이번 잔금' : '별도 잔금'} {amount(booking.balance)}</Text>
     <BookingPolicy terms={booking} />
+    {kind === 'deposit' && policy && paysThroughEscrow(policy) && <Text>{escrowDepositPolicy}</Text>}
   </View>;
 }
