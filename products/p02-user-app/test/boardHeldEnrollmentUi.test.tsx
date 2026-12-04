@@ -4,6 +4,7 @@ import React from 'react';
 import Renderer from 'react-test-renderer';
 import {Platform, TextInput} from 'react-native';
 import {WalletHome} from '../src/wallet/WalletHome';
+import {registrationFailureReason, weakPinSentence} from '../src/wallet/boardEnrollment';
 
 jest.mock('react-native-safe-area-context', () => require('react-native-safe-area-context/jest/mock').default);
 let mockStored = '';
@@ -515,10 +516,91 @@ test('the PIN guide shows which entry the board is at and how many digits it kep
     expect(shown(tree)).not.toContain('같은 PIN을 한 번 더 입력하세요');
     await next();
     expect(shown(tree)).toContain('●●●●');
-    expect(shown(tree)).toContain('같은 PIN을 한 번 더 입력하세요');
+    expect(shown(tree)).not.toContain('한 번 더 입력하세요');
+    expect(shown(tree)).toContain('너무 단순한 숫자');
     await next();
     expect(pin(tree).props.accessibilityLabel).toBe('확인 입력 · 4자리 중 1자리 입력');
     expect(shown(tree)).toContain('●○○○');
+    expect(shown(tree)).toContain('같은 PIN을 한 번 더 입력하세요');
     await next();
   } finally { await Renderer.act(async () => tree?.unmount()); }
+});
+
+describe('what the status line says once the board has answered the time request', () => {
+  const busy = (tree: Renderer.ReactTestRenderer) => tree.root.findAll(node => node.props.testID === 'board-check-busy').length;
+  const start = async (tree: Renderer.ReactTestRenderer) => {
+    await tap(tree, '설치된 보드 연결');
+    await tap(tree, '하드월렛 기기 찾기');
+    await tap(tree, '기기 등록 시작', 0);
+  };
+  const failAfter = (calls: number) => {
+    let seen = 0;
+    mockAfterConfirm = async () => { if (++seen >= calls) throw new Error('OWNER_DISCONNECTED'); };
+  };
+  const run = async (body: (tree: Renderer.ReactTestRenderer) => Promise<void>) => {
+    let tree!: Renderer.ReactTestRenderer;
+    try {
+      await Renderer.act(async () => { tree = Renderer.create(app()); });
+      await body(tree);
+    } finally { await Renderer.act(async () => tree?.unmount()); }
+  };
+
+  test('SW1 taken and the PIN pending: no time-sync line, no spinner', async () => {
+    mockAfterConfirm = () => new Promise<void>(() => {});
+    await run(async tree => {
+      await start(tree);
+      expect(status(tree)).not.toBe('보드 시각 맞추는 중');
+      expect(busy(tree)).toBe(0);
+    });
+  });
+
+  test('the first PIN refused (board drops the link after entry 1) names the too-simple PIN rule', async () => {
+    mockPinSteps = [{entry: 1, kept: 4}];
+    failAfter(2);
+    await run(async tree => {
+      await start(tree);
+      expect(status(tree)).toBe('실패 · 등록 시작: ' + registrationFailureReason('pin', {entry: 1, kept: 4}));
+      expect(status(tree)).toContain('0000처럼 같은 숫자 넷');
+      expect(busy(tree)).toBe(0);
+    });
+  });
+
+  test('the link dropping after the confirm entry says the two PINs differed', async () => {
+    mockPinSteps = [{entry: 1, kept: 4}, {entry: 2, kept: 4}];
+    failAfter(3);
+    await run(async tree => {
+      await start(tree);
+      expect(status(tree)).toContain('서로 달랐을 수 있습니다');
+      expect(busy(tree)).toBe(0);
+    });
+  });
+
+  test('a failure that is not a dropped link before the time request is not blamed on the clock', async () => {
+    mockRegister.mockRejectedValue(new Error('OWNER_ALREADY_BOUND'));
+    await run(async tree => {
+      await start(tree);
+      expect(status(tree)).not.toContain('시각');
+      expect(busy(tree)).toBe(0);
+    });
+  });
+
+  test('the board not answering after the time request fails at 시각 맞추기', async () => {
+    mockHold = async () => { throw new Error('OWNER_DISCONNECTED'); };
+    await run(async tree => {
+      await start(tree);
+      expect(status(tree)).toMatch(/^실패 · 시각 맞추기: /);
+      expect(busy(tree)).toBe(0);
+    });
+  });
+});
+
+test.each([
+  ['pin', {entry: 1, kept: 4}, '같은 숫자 넷'],
+  ['pin', {entry: 2, kept: 4}, '서로 달랐을 수 있습니다'],
+  ['pin', {entry: 1, kept: 2}, '입력 제한 시간'],
+  ['approve', undefined, 'SW2로 거절'],
+] as const)('registrationFailureReason(%s, %j) mentions %s', (reached, last, text) => {
+  const reason = registrationFailureReason(reached, last as {entry: 1 | 2; kept: number} | undefined);
+  expect(reason).toContain(text);
+  if (reached === 'pin' && last?.entry === 1 && last.kept === 4) expect(reason).toContain(weakPinSentence);
 });
