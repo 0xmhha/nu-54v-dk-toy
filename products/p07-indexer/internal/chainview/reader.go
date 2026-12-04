@@ -17,7 +17,7 @@ var (
 )
 
 const (
-	batchSize     = 32
+	batchSize     = 256 // fetched concurrently (fetchWorkers), so one poll stays well inside its deadline
 	maxReorgDepth = 512
 	maxPollEvents = 5000 // a crowded block ends the batch, so one poll stays within its deadline
 )
@@ -117,27 +117,31 @@ func (r *Reader) Poll(ctx context.Context) error {
 	}
 	blocks := make([]Block, 0, end-ancestor)
 	events := 0
-	for height := ancestor + 1; height <= end; height++ {
-		head, err := r.Source.Header(ctx, height)
+	full := false
+	for from := ancestor + 1; from <= end && !full; from += fetchWindow {
+		fetched, err := fetchRange(ctx, r.Source, from, min(end, from+fetchWindow-1))
 		if err != nil {
-			return err
+			// A later window failing does not void the windows already checked: commit them so a
+			// flaky RPC still makes progress. Nothing is committed if the first window fails.
+			if len(blocks) == 0 || ctx.Err() != nil {
+				return err
+			}
+			end = blocks[len(blocks)-1].Height
+			break
 		}
-		if head.Height != height || head.Hash == (common.Hash{}) ||
-			(height == r.Profile.StartHeight && head.Hash != r.Profile.StartHash) ||
-			(height > r.Profile.StartHeight && head.Parent != parent) {
-			return errors.New("block parent or deployment anchor changed")
-		}
-		block, err := r.Source.Block(ctx, head)
-		if err != nil {
-			return err
-		}
-		if block.Header != head {
-			return errors.New("receipt block does not match its requested header")
-		}
-		blocks = append(blocks, block)
-		parent = block.Hash
-		if events += len(block.Events); events >= maxPollEvents {
-			end = height
+		for _, block := range fetched {
+			height := block.Height
+			if block.Hash == (common.Hash{}) ||
+				(height == r.Profile.StartHeight && block.Hash != r.Profile.StartHash) ||
+				(height > r.Profile.StartHeight && block.Parent != parent) {
+				return errors.New("block parent or deployment anchor changed")
+			}
+			blocks = append(blocks, block)
+			parent = block.Hash
+			if events += len(block.Events); events >= maxPollEvents {
+				end, full = height, true
+				break
+			}
 		}
 	}
 	last, err := r.Source.Header(ctx, end)
