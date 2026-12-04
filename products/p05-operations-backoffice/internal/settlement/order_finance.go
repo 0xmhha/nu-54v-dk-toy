@@ -16,7 +16,11 @@ type escrowInput struct {
 	Sales    []string `json:"saleIds,omitempty"`
 	Outcome  string   `json:"outcome,omitempty"`
 	Decision string   `json:"decisionId,omitempty"`
+	Booking  string   `json:"bookingId,omitempty"`
 }
+
+// operationTravelStoreCancel ends a travel booking the store cannot serve and returns its escrow deposit.
+const operationTravelStoreCancel = "escrow-travel-cancel"
 
 var (
 	escrowStatuses = []string{"", "held", "waiting", "claimable", "claiming", "disputed", "paid", "refunded"}
@@ -56,6 +60,11 @@ func (h FinanceHTTP) escrow(ctx context.Context, actor service.Principal, operat
 			return nil, false, nil
 		}
 		query, args = "SELECT ledger.finance_escrow_claim($1,$2,$3,$4,$5::text[]::uuid[])", append(args, key, in.Sales)
+	case operationTravelStoreCancel:
+		if !financeRef.MatchString(in.Booking) {
+			return nil, false, nil
+		}
+		query, args = "SELECT ledger.finance_travel_store_cancel($1,$2,$3,$4,$5)", append(args, key, in.Booking)
 	case "escrow-resolve":
 		if !financeRef.MatchString(sale) || (in.Outcome != "pay-merchant" && in.Outcome != "refund-buyer") || !slices.Contains(escrowReasons, reason) {
 			return nil, false, nil
@@ -68,7 +77,7 @@ func (h FinanceHTTP) escrow(ctx context.Context, actor service.Principal, operat
 		query, args = "SELECT ledger.finance_escrow_decide($1,$2,$3,$4,$5)", append(args, in.Decision, operation == "escrow-resolve-approve")
 	}
 	var raw []byte
-	if err := h.Store.db.QueryRow(ctx, query, args...).Scan(&raw); err != nil || strings.HasPrefix(operation, "escrow-resolve") {
+	if err := h.Store.db.QueryRow(ctx, query, args...).Scan(&raw); err != nil || strings.HasPrefix(operation, "escrow-resolve") || operation == operationTravelStoreCancel {
 		return json.RawMessage(raw), true, err
 	}
 	// Request keys belong to this certificate and branch, like the other finance receipts.

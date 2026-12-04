@@ -2296,6 +2296,9 @@
       "introducedVersion": 133,
       "basisRef": "docs/design-v3/PHASE1-SECURITY-HARDENING-DESIGN.md#15-contract-e-p05-01--h-05-p05-additive-migration-133_rental_redeem_wipe_hardeningsql--field-purposejson",
       "periodRef": "p05-deployment-policy:commercial-record-retention"
-    }
+    },
+    {"table":"ledger.travel_booking","columns":["reserved_at"],"purpose":"Mark a pay-on-site reservation that holds a seat until the slot starts and opens no in-app payment.","retentionTrigger":"Hold expired unused or completed booking and every associated payment reconciled.","disposal":"Expire or archive with the closed booking according to merchant policy and legal receipt obligations.","introducedVersion":134,"basisRef":"commercial/architecture/experience.md","periodRef":"P05-BOOKING-CLOSURE","owner":"p05"},
+    {"table":"ledger.travel_escrow_branch","columns":["branch_id","max_lead_seconds"],"purpose":"Enable escrow-held deposits for a branch and bound how far ahead of the slot start a deposit may be paid.","retentionTrigger":"The branch stops taking escrow deposits and every related booking has closed.","disposal":"Remove the branch row when the branch retires from escrow deposits.","introducedVersion":135,"basisRef":"commercial/architecture/experience.md","periodRef":"P05-BOOKING-CLOSURE","owner":"p05"},
+    {"table":"ledger.travel_booking","columns":["store_cancelled_at"],"purpose":"Record that the store ended the booking so the escrow deposit is returned whatever the cancellation cutoff.","retentionTrigger":"Hold expired unused or completed booking and every associated payment reconciled.","disposal":"Expire or archive with the closed booking according to merchant policy and legal receipt obligations.","introducedVersion":135,"basisRef":"commercial/architecture/experience.md","periodRef":"P05-BOOKING-CLOSURE","owner":"p05"}
   ]
 }

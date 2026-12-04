@@ -26,8 +26,8 @@ func TestTravelHoldAmountsAreWholeWon(t *testing.T) {
 	HTTP{Credentials: map[string]service.Principal{hex.EncodeToString(digest[:]): {Tenant: "11111111-1111-4111-8111-111111111111",
 		Subject: "22222222-2222-4222-8222-222222222222", Role: "customer", ExpiresAt: time.Now().Unix() + 60}},
 		Profiles: map[string]Profile{wonBranch: {Token: testWon}, coinBranch: {Token: coin}, dollarBranch: {}}}.Register(mux)
-	hold := func(branch, deposit, balance string) int {
-		body := `{"travel":{"operation":"hold","branch":"` + branch + `","slot":"568299aa-19ef-492e-9bd3-eca7eec67d0b",` +
+	hold := func(operation, branch, deposit, balance string) int {
+		body := `{"travel":{"operation":"` + operation + `","branch":"` + branch + `","slot":"568299aa-19ef-492e-9bd3-eca7eec67d0b",` +
 			`"requestKey":"d41513c7-8036-43e5-8339-724afb603b69","partySize":1,"termsVersion":1,"asset":"0x` + strings.Repeat("2", 40) +
 			`","deposit":"` + deposit + `","balance":"` + balance + `"}}`
 		request := httptest.NewRequest("POST", "/v2/commerce", bytes.NewBufferString(body))
@@ -50,8 +50,10 @@ func TestTravelHoldAmountsAreWholeWon(t *testing.T) {
 		{coinBranch, "33333" + strings.Repeat("0", 17) + "1", "0", refused},
 		{dollarBranch, "3333350", "1000001", accepted}, // dollars are unchanged
 	} {
-		if got := hold(c.branch, c.deposit, c.balance); got != c.want {
-			t.Errorf("hold at %s of %s and %s: %d, want %d", c.branch, c.deposit, c.balance, got, c.want)
+		for _, operation := range []string{travelOpHold, travelOpReserve} {
+			if got := hold(operation, c.branch, c.deposit, c.balance); got != c.want {
+				t.Errorf("%s at %s of %s and %s: %d, want %d", operation, c.branch, c.deposit, c.balance, got, c.want)
+			}
 		}
 	}
 }
