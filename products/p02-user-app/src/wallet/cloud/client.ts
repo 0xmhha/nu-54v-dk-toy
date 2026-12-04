@@ -146,7 +146,7 @@ export function prepareTransfer(to: string, valueWei: string, nonce: string, max
   return t;
 }
 
-const bigintBytes = (number: bigint): Uint8Array => {
+export const bigintBytes = (number: bigint): Uint8Array => {
   if (!number) return new Uint8Array();
   const hex = number.toString(16);
   return hexToBytes(hex.length % 2 ? '0'+hex : hex);
@@ -158,11 +158,11 @@ function rlpPrefix(length:number, base:number) {
   return concat(Uint8Array.of(base+55+size.length),size);
 }
 
-function rlpBytes(value: Uint8Array): Uint8Array {
+export function rlpBytes(value: Uint8Array): Uint8Array {
   return value.length === 1 && value[0] < 128 ? value : concat(rlpPrefix(value.length,128),value);
 }
 
-function rlpList(parts: Uint8Array[]): Uint8Array {
+export function rlpList(parts: Uint8Array[]): Uint8Array {
   const payload = concat(...parts);
   return concat(rlpPrefix(payload.length,192),payload);
 }
