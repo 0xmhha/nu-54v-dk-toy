@@ -101,13 +101,13 @@
    "id": "location",
    "language": "ko",
    "title": "위치 정보 안내",
-   "edition": "draft-1",
+   "edition": "draft-2",
    "status": "draft",
    "effective": null,
    "sections": [
     {
-     "heading": "앱은 현재 위치를 읽지 않습니다",
-     "body": "이 판의 앱에는 GPS나 통신망으로 휴대전화의 현재 위치를 읽는 기능이 없습니다. 위치를 서버로 보내지도 않습니다."
+     "heading": "여행지 찾기에서 대략의 현재 위치를 읽습니다",
+     "body": "앱은 동의한 경우에만 휴대전화의 대략적인 현재 위치를 읽습니다. 여행지 찾기 화면에 들어갈 때마다, 그리고 \"내 위치로\"를 누를 때 읽습니다.\n\n읽는 목적은 가까운 여행지를 지도와 목록에 보여 주는 것 하나입니다. 정확한 위치(GPS)는 요청하지 않고, 시스템의 \"대략적인 위치\" 권한만 씁니다.\n\n읽은 위치는 가까운 장소를 찾는 요청에만 실어 여행 서버로 보냅니다. 앱은 그 위치를 휴대전화에 저장하지 않습니다. 화면을 나가면 앱 안에서 사라집니다.\n\n처음 읽기 전에 따로 동의를 받습니다. 동의하지 않아도 지역을 골라 장소를 찾을 수 있습니다. 동의는 여행지 찾기 화면의 \"내 위치로\"와 \"위치 사용 끄기\"로 언제든 바꿀 수 있습니다. 이 안내의 판이 바뀌면 다시 묻습니다.\n\n위치 권한을 시스템이 거절하면 위치를 읽지 않습니다. 여행 서버는 받은 위치로 가까운 장소를 찾은 뒤, 개인정보 처리방침이 정한 기간만 요청 기록을 보관할 수 있습니다."
     },
     {
      "heading": "블루투스와 위치 권한",
@@ -123,7 +123,7 @@
     },
     {
      "heading": "보관과 문의",
-     "body": "위 기록의 보관 기간은 개인정보 처리방침을 따릅니다.\n\n앞으로 현재 위치를 쓰게 되면 이 안내의 판을 바꾸고 쓰기 전에 따로 동의를 받습니다.\n\n문의: [아직 정해지지 않음]"
+     "body": "위 기록의 보관 기간은 개인정보 처리방침을 따릅니다.\n\n현재 위치를 읽는 범위를 넓히거나 다른 목적에 쓰게 되면 이 안내의 판을 바꾸고 쓰기 전에 따로 동의를 받습니다.\n\n문의: [아직 정해지지 않음]"
     }
    ]
   },
@@ -261,13 +261,13 @@
    "id": "location",
    "language": "en",
    "title": "About location",
-   "edition": "draft-1",
+   "edition": "draft-2",
    "status": "draft",
    "effective": null,
    "sections": [
     {
-     "heading": "The app does not read your location",
-     "body": "This edition of the app has no function that reads the phone’s current location from GPS or the network. It does not send a location to a server."
+     "heading": "The travel finder reads your approximate location",
+     "body": "Only if you agreed, the app reads the phone’s approximate current location. It reads it each time you enter the travel finder and when you tap “My location”.\n\nThe only purpose is to show nearby places on the map and in the list. The app does not ask for precise (GPS) location. It uses only the system’s “approximate location” permission.\n\nThe location is sent to the travel server only inside the request for nearby places. The app does not store it on the phone. It is gone from the app when you leave the screen.\n\nYou are asked separately before the first read. If you do not agree, you can still pick a region and find places. You can change your choice at any time in the travel finder with \"내 위치로\" (use my location) and \"위치 사용 끄기\" (stop using location). You are asked again when this notice gets a new edition.\n\nIf the system denies the location permission, nothing is read. The travel server finds nearby places from the location it receives and may keep a record of the request only for the period the privacy policy states."
     },
     {
      "heading": "Bluetooth and the location permission",
@@ -283,7 +283,7 @@
     },
     {
      "heading": "Keeping and contact",
-     "body": "The privacy policy states how long these records are kept.\n\nIf the app comes to use your current location, this notice gets a new edition and you are asked separately first.\n\nContact: [not decided yet]"
+     "body": "The privacy policy states how long these records are kept.\n\nIf the app comes to read your location more widely or use it for another purpose, this notice gets a new edition and you are asked separately first.\n\nContact: [not decided yet]"
     }
    ]
   },

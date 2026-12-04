@@ -16,6 +16,8 @@ export type MapAnchor = {
   latitude: number;
   longitude: number;
   label?: string;
+  /** `here` is the phone's own approximate position; the default is a stay chosen by the traveller. */
+  kind?: 'stay' | 'here';
 };
 
 type PinCategory = 'cafe' | 'food' | 'shop' | 'culture' | 'stay';
@@ -149,7 +151,8 @@ export function TravelMap({
   }, [anchor, markers, nearbyItems, taxFreeBranches]);
 
   const first = markers[0];
-  const initialCenter = first ? {x: first.x, y: first.y} : {x: 0.5, y: 0.5};
+  const initialCenter = anchor?.kind === 'here' && anchorPoint ? {x: anchorPoint.x, y: anchorPoint.y}
+    : first ? {x: first.x, y: first.y} : {x: 0.5, y: 0.5};
   const [center, setCenter] = useState<{x: number; y: number}>(initialCenter);
   const [zoom, setZoom] = useState<number>(() => Math.min(info.maxZoom, Math.max(info.minZoom, 14)));
   const [expanded, setExpanded] = useState<boolean>(false);
@@ -368,7 +371,7 @@ export function TravelMap({
           if (x < -16 || x > layout.width + 16 || y < -16 || y > layout.height + 16) return null;
           return (
             <View pointerEvents="none" style={[styles.anchorPin, {left: x - 14, top: y - 14}]}>
-              <Text style={styles.anchorPinText}>숙소</Text>
+              <Text style={styles.anchorPinText}>{anchor?.kind === 'here' ? '내 위치' : '숙소'}</Text>
             </View>
           );
         })()}
@@ -449,10 +452,10 @@ export function TravelMap({
         <Pressable
           style={styles.control}
           accessibilityRole="button"
-          accessibilityLabel={anchorPoint ? '내 숙소로' : '검색 위치로'}
+          accessibilityLabel={anchorPoint ? (anchor?.kind === 'here' ? '내 위치로 지도 이동' : '내 숙소로') : '검색 위치로'}
           onPress={() => setCenter(anchorPoint ?? {x: first.x, y: first.y})}
         >
-          <Text style={styles.controlText}>{anchorPoint ? '내 숙소' : '검색 위치로'}</Text>
+          <Text style={styles.controlText}>{anchorPoint ? (anchor?.kind === 'here' ? '내 위치' : '내 숙소') : '검색 위치로'}</Text>
         </Pressable>
         <Pressable
           style={styles.control}

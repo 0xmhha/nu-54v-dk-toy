@@ -19,6 +19,7 @@ class RenterPackage : BaseReactPackage() {
       NativeShopQrSpec.NAME -> ShopQrModule(context)
       NativeCommerceHttpSpec.NAME -> CommerceHttpModule(context)
       NativeSubscriptionAlertsSpec.NAME -> SubscriptionAlertsModule(context)
+      NativeDeviceLocationSpec.NAME -> DeviceLocationModule(context)
       else -> null
     }
 
@@ -34,6 +35,10 @@ class RenterPackage : BaseReactPackage() {
       ),
       NativeSubscriptionAlertsSpec.NAME to ReactModuleInfo(
         NativeSubscriptionAlertsSpec.NAME, NativeSubscriptionAlertsSpec.NAME,
+        canOverrideExistingModule = false, needsEagerInit = false, isCxxModule = false, isTurboModule = true,
+      ),
+      NativeDeviceLocationSpec.NAME to ReactModuleInfo(
+        NativeDeviceLocationSpec.NAME, NativeDeviceLocationSpec.NAME,
         canOverrideExistingModule = false, needsEagerInit = false, isCxxModule = false, isTurboModule = true,
       ),
       NativeShopQrSpec.NAME to ReactModuleInfo(
