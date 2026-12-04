@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import base64
+import getpass
 import hashlib
 import json
 import os
@@ -691,6 +692,8 @@ class TestEnrollCommerceDevice(unittest.TestCase):
                     str(ENROLL_SCRIPT),
                     "--local-etc-dir",
                     str(etc_dir),
+                    "--skip-db",
+                    "--no-restart",
                     "--role",
                     "terminal",
                     "--endpoint",
@@ -757,6 +760,8 @@ class TestEnrollCommerceDevice(unittest.TestCase):
                     str(ENROLL_SCRIPT),
                     "--local-etc-dir",
                     str(etc_dir),
+                    "--skip-db",
+                    "--no-restart",
                     "--role",
                     "customer",
                     "--endpoint",
@@ -855,6 +860,8 @@ class TestEnrollCommerceDevice(unittest.TestCase):
                     str(ENROLL_SCRIPT),
                     "--local-etc-dir",
                     str(etc_dir),
+                    "--skip-db",
+                    "--no-restart",
                     "--role",
                     "admin",
                     "--endpoint",
@@ -877,6 +884,8 @@ class TestEnrollCommerceDevice(unittest.TestCase):
                     str(ENROLL_SCRIPT),
                     "--local-etc-dir",
                     str(etc_dir),
+                    "--skip-db",
+                    "--no-restart",
                     "--role",
                     "customer",
                     "--endpoint",
@@ -898,6 +907,114 @@ class TestEnrollCommerceDevice(unittest.TestCase):
                 ]
             )
             self.assertNotEqual(bad_cust_pay.returncode, 0)
+
+    ESCROW_HASH = "59373002ebf06dcdaa3ab586f32b818d6025cd9d026871ec476824769b2f144b"
+    SETTLEMENT_HASH = "c1d469235afb4c231347d070e3c501b5d9cd5a5193477cf69d623a2f0dbe4dca"
+    NAMED_DOMAIN = "NU54 named payment token\n"
+
+    SERVER_TOKEN = {"name": "Test Won", "symbol": "TKRW", "label": "KRW", "decimals": 6}
+
+    def _run_payment_enroll(self, abi_sha256: str | None, token: dict | None):
+        """Enroll a customer against a profiles.json entry; returns (result, enrollment|None, grants_text)."""
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        tmp_dir = Path(tmp.name)
+        etc_dir = tmp_dir / "etc"
+        etc_dir.mkdir(mode=0o700)
+        self._create_ephemeral_ca_and_server(etc_dir)
+        tenant = "11111111-1111-4111-8111-111111111111"
+        branch = "22222222-2222-4222-8222-222222222222"
+        entry = {
+            "chainId": 8283,
+            "contract": "0x" + "a" * 40,
+            "asset": "0x" + "b" * 40,
+            "beneficiary": "0x" + "c" * 40,
+            "signer": "0x" + "d" * 40,
+            "merchantId": "e" * 64,
+            "keyVersion": 1,
+            "beneficiaryVersion": 1,
+        }
+        if abi_sha256 is not None:
+            entry["abiSha256"] = abi_sha256
+        if token is not None:
+            entry["token"] = token
+        (etc_dir / "profiles.json").write_text(json.dumps({branch: entry}), encoding="utf-8")
+        pub = self._gen_ec_pubkey_b64(tmp_dir, "cust")
+        out_dir = tmp_dir / "out"
+        res = run_text(
+            [
+                "bash", str(ENROLL_SCRIPT),
+                "--local-etc-dir", str(etc_dir),
+                "--skip-db", "--no-restart",
+                "--role", "customer",
+                "--endpoint", "https://commerce.example.test:8443",
+                "--tenant", tenant,
+                "--branch", branch,
+                "--pubkey", pub,
+                "--out-dir", str(out_dir),
+            ]
+        )
+        enroll_path = out_dir / "enrollment.json"
+        enrollment = json.loads(enroll_path.read_text(encoding="utf-8")) if enroll_path.exists() else None
+        grants_path = etc_dir / "grants.json"
+        grants_text = grants_path.read_text(encoding="utf-8") if grants_path.exists() else ""
+        return res, enrollment, grants_text
+
+    def _assert_app_accepts(self, enrollment: dict) -> None:
+        node = shutil.which("node")
+        if node is None:
+            self.skipTest("node not available")
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        enroll_file = Path(tmp.name) / "enrollment.json"
+        enroll_file.write_text(json.dumps(enrollment), encoding="utf-8")
+        check = Path(tmp.name) / "check.mts"
+        index = (REPO_ROOT / "packages/protocol/ts/src/index.ts").as_uri()
+        check.write_text(
+            f'import {{ readFileSync }} from "node:fs";\n'
+            f'import {{ paymentProfile }} from "{index}";\n'
+            f'const p = paymentProfile(readFileSync(process.argv[2], "utf8"));\n'
+            f'if (!p) throw new Error("no payment");\n',
+            encoding="utf-8",
+        )
+        res = run_text([node, "--experimental-strip-types", str(check), str(enroll_file)])
+        self.assertEqual(res.returncode, 0, res.stderr)
+
+    def test_named_token_hash_matches_domain_derivation(self) -> None:
+        named = hashlib.sha256((self.NAMED_DOMAIN + self.ESCROW_HASH).encode("utf-8")).hexdigest()
+        self.assertEqual(named, "a6addef8f5f881578f0f6f18646e393c4ccae7bc1db9f9ecb7ad505a731951d6")
+
+    def test_payment_escrow_hash_with_token_maps_to_named_hash(self) -> None:
+        named = hashlib.sha256((self.NAMED_DOMAIN + self.ESCROW_HASH).encode("utf-8")).hexdigest()
+        res, enrollment, _ = self._run_payment_enroll(self.ESCROW_HASH.upper(), self.SERVER_TOKEN)
+        self.assertEqual(res.returncode, 0, res.stderr)
+        assert enrollment is not None
+        self.assertEqual(enrollment["payment"]["abiSha256"], named)
+        self.assertIsInstance(enrollment["payment"]["token"], dict)
+        self.assertEqual(enrollment["payment"]["token"], self.SERVER_TOKEN)
+        self._assert_app_accepts(enrollment)
+
+    def test_payment_escrow_hash_without_token_is_kept(self) -> None:
+        res, enrollment, _ = self._run_payment_enroll(self.ESCROW_HASH, None)
+        self.assertEqual(res.returncode, 0, res.stderr)
+        assert enrollment is not None
+        self.assertEqual(enrollment["payment"]["abiSha256"], self.ESCROW_HASH)
+        self.assertNotIn("token", enrollment["payment"])
+
+    def test_payment_without_abi_hash_has_no_abi_hash(self) -> None:
+        res, enrollment, _ = self._run_payment_enroll(None, None)
+        self.assertEqual(res.returncode, 0, res.stderr)
+        assert enrollment is not None
+        self.assertNotIn("abiSha256", enrollment["payment"])
+        self.assertNotIn("token", enrollment["payment"])
+
+    def test_payment_token_with_non_escrow_hash_is_refused_before_any_write(self) -> None:
+        res, enrollment, grants_text = self._run_payment_enroll(self.SETTLEMENT_HASH, self.SERVER_TOKEN)
+        self.assertNotEqual(res.returncode, 0)
+        self.assertIn("token", res.stderr)
+        self.assertIn("abiSha256", res.stderr)
+        self.assertIsNone(enrollment)
+        self.assertEqual(grants_text, "")
 
     def test_atomic_merge_grants_preserves_owner_under_sudo(self) -> None:
         src = ENROLL_SCRIPT.read_text(encoding="utf-8")
@@ -934,6 +1051,267 @@ class TestEnrollCommerceDevice(unittest.TestCase):
             self.assertIn("old", merged)
             self.assertIn("newfp", merged)
             self.assertEqual(grants_path.stat().st_mode & 0o777, 0o600)
+
+
+class TestEnrollDbGrantAndRestart(unittest.TestCase):
+    TENANT = "11111111-1111-4111-8111-111111111111"
+    BRANCH = "22222222-2222-4222-8222-222222222222"
+    SUBJECT = "33333333-3333-4333-8333-333333333333"
+
+    def setUp(self) -> None:
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.tmp = Path(tmp.name)
+        self.etc = self.tmp / "etc"
+        self.etc.mkdir(mode=0o700)
+        helper = TestEnrollCommerceDevice()
+        helper._create_ephemeral_ca_and_server(self.etc)
+        self.pub = helper._gen_ec_pubkey_b64(self.tmp, "dev")
+        self.bin = self.tmp / "bin"
+        self.bin.mkdir()
+        self.log = self.tmp / "calls.log"
+        self.psql_args = self.tmp / "psql.args"
+        self.psql_stdin = self.tmp / "psql.stdin"
+        self.sudo_args = self.tmp / "sudo.args"
+        self._write_stub(
+            "psql",
+            'echo psql >> "$STUB_LOG"\n'
+            'printf \'%s\\n\' "$@" > "$STUB_PSQL_ARGS"\n'
+            'cat > "$STUB_PSQL_STDIN"\n'
+            'if [ -e "$STUB_DIR/psql.fail" ]; then echo "psql: boom" >&2; exit 3; fi\n'
+            'if [ -e "$STUB_DIR/psql.zero" ]; then echo 0; exit 0; fi\n'
+            "echo 1\n",
+        )
+        self._write_stub(
+            "systemctl",
+            'echo "systemctl $*" >> "$STUB_LOG"\n'
+            'if [ "$1" = restart ] && [ -e "$STUB_DIR/restart.fail" ]; then exit 1; fi\n'
+            'if [ "$1" = is-active ]; then\n'
+            '  if [ -e "$STUB_DIR/inactive" ]; then echo failed; exit 3; fi\n'
+            "  echo active; exit 0\n"
+            "fi\n"
+            "exit 0\n",
+        )
+        self._write_stub(
+            "sudo",
+            'printf \'%s\\n\' "$@" > "$STUB_SUDO_ARGS"\n'
+            'while [ "$1" != "--" ]; do shift; done\n'
+            "shift\n"
+            'exec "$@"\n',
+        )
+
+    def _write_stub(self, name: str, body: str) -> None:
+        path = self.bin / name
+        path.write_text("#!/bin/sh\n" + body, encoding="utf-8")
+        path.chmod(0o755)
+
+    def _run(self, extra: list[str], role: str = "customer", out: str = "out") -> subprocess.CompletedProcess[str]:
+        env = {
+            "PATH": f"{self.bin}{os.pathsep}{os.environ['PATH']}",
+            "STUB_LOG": str(self.log),
+            "STUB_DIR": str(self.tmp),
+            "STUB_PSQL_ARGS": str(self.psql_args),
+            "STUB_PSQL_STDIN": str(self.psql_stdin),
+            "STUB_SUDO_ARGS": str(self.sudo_args),
+        }
+        return run_text(
+            [
+                "bash", str(ENROLL_SCRIPT),
+                "--local-etc-dir", str(self.etc),
+                "--role", role,
+                "--endpoint", "https://commerce.example.test:8443",
+                "--tenant", self.TENANT,
+                "--branch", self.BRANCH,
+                "--subject", self.SUBJECT,
+                "--pubkey", self.pub,
+                "--out-dir", str(self.tmp / out),
+                *extra,
+            ],
+            env=env,
+        )
+
+    def _calls(self) -> list[str]:
+        return self.log.read_text(encoding="utf-8").splitlines() if self.log.exists() else []
+
+    def _grants(self) -> dict[str, dict[str, object]]:
+        path = self.etc / "grants.json"
+        return json.loads(path.read_text(encoding="utf-8")) if path.exists() else {}
+
+    def _me(self) -> str:
+        return getpass.getuser()
+
+    def test_customer_inserts_row_then_restarts(self) -> None:
+        res = self._run(["--db-name", "ledger_db", "--db-user", self._me(), "--service", "opsd-commerce.service"])
+        self.assertEqual(res.returncode, 0, res.stderr)
+        args = self.psql_args.read_text(encoding="utf-8").splitlines()
+        self.assertIn("ON_ERROR_STOP=1", args)
+        self.assertEqual(args[args.index("-d") + 1], "ledger_db")
+        grant = next(iter(self._grants().values()))
+        for var in (
+            f"branch={self.BRANCH}",
+            f"actor={self.SUBJECT}",
+            "role=customer",
+            "mode=",
+            f"expires={grant['expiresAt']}",
+        ):
+            self.assertIn(var, args)
+        sql = self.psql_stdin.read_text(encoding="utf-8")
+        self.assertIn("ledger.commerce_grant", sql)
+        self.assertIn("ON CONFLICT (branch_id, actor_id)", sql)
+        self.assertIn(":'branch'", sql)
+        self.assertNotIn(self.BRANCH, sql)
+        self.assertNotIn(self.SUBJECT, sql)
+        self.assertEqual(
+            self._calls(),
+            ["psql", "systemctl restart opsd-commerce.service", "systemctl is-active opsd-commerce.service"],
+        )
+
+    def test_terminal_mode_is_passed_to_psql(self) -> None:
+        res = self._run(
+            ["--db-name", "ledger_db", "--db-user", self._me(), "--service", "u.service", "--terminal-mode", "pos"],
+            role="terminal",
+        )
+        self.assertEqual(res.returncode, 0, res.stderr)
+        args = self.psql_args.read_text(encoding="utf-8").splitlines()
+        self.assertIn("role=terminal", args)
+        self.assertIn("mode=pos", args)
+
+    def test_terminal_without_mode_is_refused_before_writes(self) -> None:
+        res = self._run(["--db-name", "ledger_db", "--service", "u.service"], role="terminal")
+        self.assertNotEqual(res.returncode, 0)
+        self.assertIn("--terminal-mode", res.stderr)
+        self.assertEqual(self._grants(), {})
+        self.assertEqual(self._calls(), [])
+
+    def test_customer_with_terminal_mode_is_refused(self) -> None:
+        res = self._run(["--db-name", "ledger_db", "--service", "u.service", "--terminal-mode", "pos"])
+        self.assertNotEqual(res.returncode, 0)
+        self.assertEqual(self._grants(), {})
+
+    def test_default_db_user_runs_psql_through_sudo_as_postgres(self) -> None:
+        if os.geteuid() == 0:
+            self.skipTest("root uses runuser instead of sudo")
+        res = self._run(["--db-name", "ledger_db", "--no-restart"])
+        self.assertEqual(res.returncode, 0, res.stderr)
+        sudo_args = self.sudo_args.read_text(encoding="utf-8").splitlines()
+        self.assertEqual(sudo_args[sudo_args.index("-u") + 1], "postgres")
+        self.assertEqual(self._calls(), ["psql"])
+
+    def test_skip_flags_touch_neither_psql_nor_systemctl(self) -> None:
+        res = self._run(["--skip-db", "--no-restart"])
+        self.assertEqual(res.returncode, 0, res.stderr)
+        self.assertEqual(self._calls(), [])
+        self.assertEqual(len(self._grants()), 1)
+
+    def test_skip_db_still_restarts(self) -> None:
+        res = self._run(["--skip-db", "--service", "u.service"])
+        self.assertEqual(res.returncode, 0, res.stderr)
+        self.assertEqual(self._calls(), ["systemctl restart u.service", "systemctl is-active u.service"])
+
+    def test_no_restart_still_inserts(self) -> None:
+        res = self._run(["--db-name", "ledger_db", "--db-user", self._me(), "--no-restart"])
+        self.assertEqual(res.returncode, 0, res.stderr)
+        self.assertEqual(self._calls(), ["psql"])
+
+    def test_missing_required_options_are_refused_before_writes(self) -> None:
+        cases = {
+            "no db name": ["--service", "u.service"],
+            "no service": ["--db-name", "ledger_db"],
+            "skip and name": ["--skip-db", "--db-name", "ledger_db", "--no-restart"],
+            "no-restart and service": ["--skip-db", "--no-restart", "--service", "u.service"],
+        }
+        for label, extra in cases.items():
+            with self.subTest(label):
+                res = self._run(extra)
+                self.assertNotEqual(res.returncode, 0)
+                self.assertEqual(self._grants(), {})
+                self.assertEqual(self._calls(), [])
+
+    def test_invalid_names_are_refused_before_writes(self) -> None:
+        cases = {
+            "db upper": ["--db-name", "Ledger", "--no-restart"],
+            "db injection": ["--db-name", "x;drop", "--no-restart"],
+            "db space": ["--db-name", "a b", "--no-restart"],
+            "db too long": ["--db-name", "a" * 64, "--no-restart"],
+            "db user bad": ["--db-name", "ledger_db", "--db-user", "bad user", "--no-restart"],
+            "unit leading dash": ["--skip-db", "--service", "-evil.service"],
+            "unit shell": ["--skip-db", "--service", "a;b.service"],
+            "unit space": ["--skip-db", "--service", "a b.service"],
+        }
+        for label, extra in cases.items():
+            with self.subTest(label):
+                res = self._run(extra, out=f"out-{label.replace(' ', '-')}")
+                self.assertNotEqual(res.returncode, 0)
+                self.assertEqual(self._grants(), {})
+                self.assertEqual(self._calls(), [])
+                self.assertFalse((self.tmp / f"out-{label.replace(' ', '-')}").exists())
+
+    def test_restart_failure_keeps_enrollment_files_and_names_manual_steps(self) -> None:
+        (self.tmp / "restart.fail").write_text("", encoding="utf-8")
+        res = self._run(["--db-name", "ledger_db", "--db-user", self._me(), "--service", "u.service"])
+        self.assertNotEqual(res.returncode, 0)
+        self.assertIn("systemctl restart u.service", res.stderr)
+        self.assertIn("systemctl is-active u.service", res.stderr)
+        self.assertNotIn("--subject", res.stderr)
+        self.assertEqual(len(self._grants()), 1)
+        self.assertEqual(self._calls()[0], "psql")
+        out = self.tmp / "out"
+        for name in ("enrollment.json", "server-pin.txt", "summary.json"):
+            self.assertTrue((out / name).is_file(), name)
+
+    def test_inactive_after_restart_exits_nonzero_with_enrollment_files(self) -> None:
+        (self.tmp / "inactive").write_text("", encoding="utf-8")
+        res = self._run(["--skip-db", "--service", "u.service"])
+        self.assertNotEqual(res.returncode, 0)
+        self.assertIn("not active", res.stderr)
+        self.assertIn("systemctl restart u.service", res.stderr)
+        self.assertTrue((self.tmp / "out" / "enrollment.json").is_file())
+
+    def test_db_failure_restores_existing_grants_and_writes_nothing(self) -> None:
+        prior = b'{"oldfp": {"role": "terminal"}}\n'
+        grants_path = self.etc / "grants.json"
+        grants_path.write_bytes(prior)
+        os.chmod(grants_path, 0o640)
+        (self.tmp / "psql.fail").write_text("", encoding="utf-8")
+        res = self._run(["--db-name", "ledger_db", "--db-user", self._me(), "--service", "u.service"])
+        self.assertNotEqual(res.returncode, 0)
+        self.assertEqual(self._calls(), ["psql"])
+        self.assertIn("commerce_grant", res.stderr)
+        self.assertIn("nothing was enrolled", res.stderr)
+        self.assertNotIn("--subject", res.stderr)
+        self.assertEqual(grants_path.read_bytes(), prior)
+        self.assertEqual(grants_path.stat().st_mode & 0o777, 0o640)
+        self.assertFalse((self.tmp / "out").exists())
+
+    def test_db_failure_removes_grants_file_it_created(self) -> None:
+        (self.tmp / "psql.fail").write_text("", encoding="utf-8")
+        res = self._run(["--db-name", "ledger_db", "--db-user", self._me(), "--no-restart"])
+        self.assertNotEqual(res.returncode, 0)
+        self.assertFalse((self.etc / "grants.json").exists())
+        self.assertFalse((self.tmp / "out").exists())
+
+    def test_conflicting_existing_row_restores_grants_and_skips_restart(self) -> None:
+        (self.tmp / "psql.zero").write_text("", encoding="utf-8")
+        res = self._run(["--db-name", "ledger_db", "--db-user", self._me(), "--service", "u.service"])
+        self.assertNotEqual(res.returncode, 0)
+        self.assertEqual(self._calls(), ["psql"])
+        self.assertIn("role", res.stderr)
+        self.assertEqual(self._grants(), {})
+
+    def test_psql_connect_timeout_survives_sudo(self) -> None:
+        if os.geteuid() == 0:
+            self.skipTest("root uses runuser instead of sudo")
+        res = self._run(["--db-name", "ledger_db", "--no-restart"])
+        self.assertEqual(res.returncode, 0, res.stderr)
+        sudo_args = self.sudo_args.read_text(encoding="utf-8").splitlines()
+        self.assertIn("PGCONNECT_TIMEOUT=10", sudo_args)
+        self.assertLess(sudo_args.index("env"), sudo_args.index("psql"))
+
+    def test_usage_documents_new_options(self) -> None:
+        res = run_text(["bash", str(ENROLL_SCRIPT), "--help"])
+        self.assertEqual(res.returncode, 0, res.stderr)
+        for opt in ("--db-name", "--db-user", "--skip-db", "--service", "--no-restart", "--terminal-mode"):
+            self.assertIn(opt, res.stdout)
 
 
 if __name__ == "__main__":
