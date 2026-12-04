@@ -95,6 +95,7 @@ export function boardCheckReason(at: BoardCheckStep, error: unknown): string {
     if (at === 'status' || at === 'document') return `보드가 응답하지 않음(${stepNames[at]})`;
     if (at === 'connecting') return '블루투스 연결이 끝나지 않음';
     if (at === 'secure') return '보안 연결이 끝나지 않음';
+    if (at === 'clock') return '보드가 시각 맞추기에 응답하지 않음';
   }
   return boardCheckFailure(error);
 }

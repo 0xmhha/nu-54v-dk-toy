@@ -131,6 +131,44 @@ const CPinReplySchema = z.object({
 });
 export type CPinReply = z.infer<typeof CPinReplySchema>;
 
+export const CPinEntryStartReplySchema = z.object({
+  ok: z.literal(true),
+  active: z.literal(true),
+  entry: z.union([z.literal(1), z.literal(2)]),
+  kept: z.number().int().min(0).max(4),
+  frameHex: z.string(),
+});
+export type CPinEntryStartReply = z.infer<typeof CPinEntryStartReplySchema>;
+
+export const CPinEntryCancelReplySchema = z.object({
+  ok: z.literal(true),
+  active: z.literal(false),
+  entry: z.union([z.literal(1), z.literal(2)]).optional(),
+  kept: z.number().int().min(0).max(4).optional(),
+  frameHex: z.string(),
+});
+export type CPinEntryCancelReply = z.infer<typeof CPinEntryCancelReplySchema>;
+
+export type CPinEntryReply = {
+  readonly ok: true;
+  readonly active: boolean;
+  readonly entry?: 1 | 2 | undefined;
+  readonly kept?: number | undefined;
+  readonly frameHex: string;
+};
+
+const CPinProgressEventSchema = z.object({
+  state: z.enum(["entering", "done", "error"]),
+  entry: z.union([z.literal(1), z.literal(2)]),
+  kept: z.number().int().min(0).max(4),
+  currentDigit: z.number().int().min(0).max(9).optional(),
+  twoPass: z.boolean(),
+  notifyV2: z.boolean(),
+  action: z.enum(["start", "tap", "next", "clear", "done", "error"]).optional(),
+  error: z.string().optional(),
+  pin: z.string().optional(),
+});
+
 const CFaultReplySchema = z.object({
   ok: z.literal(true),
   faultMode: z.string(),
@@ -213,6 +251,18 @@ export interface CPinPromptEvent {
   readonly pinFailCount: number;
 }
 
+export interface CPinProgressEvent {
+  readonly state: "entering" | "done" | "error";
+  readonly entry: 1 | 2;
+  readonly kept: number; // 0..4
+  readonly currentDigit?: number; // 0..9 (for simulator Web UI ONLY — NEVER send to P02!)
+  readonly twoPass: boolean;
+  readonly notifyV2: boolean;
+  readonly action?: "start" | "tap" | "next" | "clear" | "done" | "error";
+  readonly error?: string; // "PIN_WEAK" | "PIN_MISMATCH" | "PIN_TIMEOUT"
+  readonly pin?: string; // 4-digit ASCII string ONLY when state === "done"
+}
+
 export interface CLedChangedEvent {
   readonly ledMask: number;
   readonly patternId: number;
@@ -263,6 +313,7 @@ export class CProcessClient {
   readonly #telemetryListeners = new Set<(frameHex: string) => void>();
   readonly #advListeners = new Set<(adv: CAdvSnapshot) => void>();
   readonly #pinPromptListeners = new Set<(ev: CPinPromptEvent) => void>();
+  readonly #pinProgressListeners = new Set<(ev: CPinProgressEvent) => void>();
   readonly #ledListeners = new Set<(ev: CLedChangedEvent) => void>();
   readonly #v1TxListeners = new Set<(ev: CV1TxFrag) => void>();
   readonly #exitListeners = new Set<(code: number | null, signal: NodeJS.Signals | null) => void>();
@@ -457,6 +508,7 @@ export class CProcessClient {
     this.#telemetryListeners.clear();
     this.#advListeners.clear();
     this.#pinPromptListeners.clear();
+    this.#pinProgressListeners.clear();
     this.#ledListeners.clear();
     this.#v1TxListeners.clear();
     this.#exitListeners.clear();
@@ -482,6 +534,13 @@ export class CProcessClient {
     this.#pinPromptListeners.add(cb);
     return () => {
       this.#pinPromptListeners.delete(cb);
+    };
+  }
+
+  onPinProgress(cb: (ev: CPinProgressEvent) => void): () => void {
+    this.#pinProgressListeners.add(cb);
+    return () => {
+      this.#pinProgressListeners.delete(cb);
     };
   }
 
@@ -532,6 +591,18 @@ export class CProcessClient {
 
   async pin(pin: string): Promise<Result<CPinReply, SimBridgeError>> {
     return this.#rpc("pin", { pin }, CPinReplySchema);
+  }
+
+  async startPinEntry(opts?: { virgin?: boolean; twoPass?: boolean }): Promise<Result<CPinEntryReply, SimBridgeError>> {
+    const payload: Record<string, unknown> = {
+      virgin: opts?.virgin ?? true,
+      twoPass: opts?.twoPass ?? true,
+    };
+    return this.#rpc("pin_entry_start", payload, CPinEntryStartReplySchema);
+  }
+
+  async cancelPinEntry(): Promise<Result<CPinEntryReply, SimBridgeError>> {
+    return this.#rpc("pin_entry_cancel", {}, CPinEntryCancelReplySchema);
   }
 
   async fault(req: FaultRequest): Promise<Result<CFaultReply, SimBridgeError>> {
@@ -695,6 +766,32 @@ export class CProcessClient {
           pinFailCount: msg.pinFailCount,
         };
         for (const cb of [...this.#pinPromptListeners]) {
+          try {
+            cb(ev);
+          } catch {
+            // Isolate subscriber errors.
+          }
+        }
+      }
+      return;
+    }
+
+    if (evName === "pin_progress") {
+      const parsed = CPinProgressEventSchema.safeParse(msg);
+      if (parsed.success) {
+        const d = parsed.data;
+        const ev: CPinProgressEvent = {
+          state: d.state,
+          entry: d.entry,
+          kept: d.kept,
+          twoPass: d.twoPass,
+          notifyV2: d.notifyV2,
+          ...(d.currentDigit !== undefined ? { currentDigit: d.currentDigit } : {}),
+          ...(d.action !== undefined ? { action: d.action } : {}),
+          ...(d.error !== undefined ? { error: d.error } : {}),
+          ...(d.pin !== undefined ? { pin: d.pin } : {}),
+        };
+        for (const cb of [...this.#pinProgressListeners]) {
           try {
             cb(ev);
           } catch {

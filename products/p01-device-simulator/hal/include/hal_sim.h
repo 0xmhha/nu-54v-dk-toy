@@ -198,6 +198,28 @@ uint8_t hal_panel_pin_locked_state(void); /* 0..3 */
 bool hal_panel_pin_is_locked(void);
 bool hal_panel_pin_is_locked_returned(void);
 
+/* Interactive button-driven PIN entry session backed by real core/src/nu54_pin_entry.c */
+typedef struct {
+	const char *state;   /* "entering" | "done" | "error" */
+	uint8_t entry;       /* 1 or 2 */
+	uint8_t kept;        /* 0..4 */
+	uint8_t current_digit; /* 0..9, current candidate digit for local simulator UI display ONLY */
+	bool two_pass;
+	bool notify_v2;
+	const char *action;  /* "start" | "tap" | "next" | "clear" | "done" | "error" */
+	const char *error;   /* NULL or "PIN_WEAK" | "PIN_MISMATCH" | "PIN_TIMEOUT" */
+	char pin[NU54_PIN_LEN + 1]; /* 4-digit ASCII ONLY when state == "done", otherwise empty */
+} hal_pin_entry_progress_t;
+
+typedef void (*hal_pin_entry_cb_t)(const hal_pin_entry_progress_t *ev, void *ctx);
+
+void hal_panel_set_pin_entry_cb(hal_pin_entry_cb_t cb, void *ctx);
+bool hal_panel_pin_entry_active(void);
+void hal_panel_pin_entry_start(bool virgin, bool two_pass);
+void hal_panel_pin_entry_cancel(void);
+bool hal_panel_pin_entry_handle_button(uint8_t sw1_to_4, hal_gesture_t gesture);
+void hal_panel_pin_entry_poll(void);
+
 /* Telemetry 24B 0x8c snapshot & emission */
 void hal_panel_snapshot(nu54_hw_v2_telemetry *out);
 int hal_panel_encode_telemetry(uint8_t out24[NU54_HW_TELEMETRY_SIZE]);

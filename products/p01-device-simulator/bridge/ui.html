@@ -210,6 +210,21 @@
   .sw-btn span { font-size: 10px; font-weight: 400; color: #94a3b8; }
   .sw-btn:hover { border-color: var(--accent); background: #263447; }
   .sw-btn:active, .sw-btn.pressed { transform: translateY(1px); border-color: var(--green); background: #14532d; }
+  .pin-progress-bar {
+    display: none;
+    margin-top: 10px;
+    padding: 8px 10px;
+    border-radius: 6px;
+    border: 1px solid #0369a1;
+    background: rgba(10, 37, 56, 0.85);
+    color: #e0f2fe;
+    font-family: var(--mono);
+    font-size: 12px;
+    line-height: 1.4;
+  }
+  .pin-progress-bar.show { display: block; }
+  .pin-progress-bar.done { border-color: #166534; background: rgba(12, 38, 24, 0.9); color: #86efac; }
+  .pin-progress-bar.err { border-color: #991b1b; background: rgba(69, 10, 10, 0.9); color: #fca5a5; }
 
   .sw-actions {
     display: flex;
@@ -350,6 +365,7 @@
         <button class="sw-btn" id="btn-sw3" onclick="pressBtn(3,'tap',120)">SW3<span>Next/Pair</span></button>
         <button class="sw-btn" id="btn-sw4" onclick="pressBtn(4,'tap',120)">SW4<span>Pay/Enroll</span></button>
       </div>
+      <div id="pin-progress-box" class="pin-progress-bar" aria-live="polite"></div>
 
       <div class="sw-actions">
         <button class="ctrl primary" onclick="pressBtn(4,'press',1200)">Hold SW4 (1.2s Enroll Window)</button>
@@ -463,6 +479,48 @@ const PIN_STATES = ['OK', 'WAIT', 'LOCKED (0x7fffffff)', 'LOCKED_RETURNED (0x7ff
 
 let ws = null;
 let lastState = null;
+let pinProgressClearTimer = null;
+
+function clearPinProgressView() {
+  if (pinProgressClearTimer) {
+    clearTimeout(pinProgressClearTimer);
+    pinProgressClearTimer = null;
+  }
+  const box = document.getElementById('pin-progress-box');
+  if (box) {
+    box.className = 'pin-progress-bar';
+    box.textContent = '';
+  }
+}
+
+function updatePinProgressView(m) {
+  const box = document.getElementById('pin-progress-box');
+  if (!box) return;
+  if (pinProgressClearTimer) {
+    clearTimeout(pinProgressClearTimer);
+    pinProgressClearTimer = null;
+  }
+  if (m.state === 'entering') {
+    const kept = Math.max(0, Math.min(4, Number(m.kept) || 0));
+    const dots = '●'.repeat(kept) + '○'.repeat(4 - kept);
+    const passLabel = m.twoPass ? ('PIN ' + (m.entry === 2 ? '2차' : '1차') + ' 입력: ') : 'PIN 입력: ';
+    const cur = typeof m.currentDigit === 'number' ? m.currentDigit : 0;
+    box.className = 'pin-progress-bar show';
+    box.textContent = passLabel + dots + ' (현재 자리 숫자: ' + cur + ' · SW1:+1 / SW3:다음 / SW2:지우기)';
+    return;
+  }
+  if (m.state === 'done') {
+    box.className = 'pin-progress-bar show done';
+    box.textContent = 'PIN 입력 완료';
+    pinProgressClearTimer = setTimeout(clearPinProgressView, 2500);
+    return;
+  }
+  if (m.state === 'error') {
+    box.className = 'pin-progress-bar show err';
+    box.textContent = 'PIN 입력 오류: ' + (m.error || 'ERROR');
+    pinProgressClearTimer = setTimeout(clearPinProgressView, 4000);
+  }
+}
 
 function logLine(cls, msg) {
   const el = document.getElementById('console');
@@ -608,6 +666,7 @@ async function pressBtn(button, action, holdMs) {
 async function pressChord(buttons, holdMs) {
   const r = await apiJson('POST', '/v2/sim/button', { button: buttons[0], action: 'chord', buttons, holdMs });
   logLine(r.data.ok ? 'log-op' : 'log-err', 'Chord SW' + buttons.join('+SW') + ' -> ' + (r.data.gesture || r.data.error));
+  if (buttons.includes(2) && buttons.includes(3)) clearPinProgressView();
   await refreshState();
 }
 
@@ -631,6 +690,7 @@ async function triggerFault(fault, clockSkewSec) {
   const body = clockSkewSec !== undefined ? { fault, clockSkewSec } : { fault };
   const r = await apiJson('POST', '/v2/sim/fault', body);
   logLine(r.data.ok ? 'log-op' : 'log-err', 'FAULT ' + fault + ' [' + r.status + '] -> ' + JSON.stringify(r.data));
+  if (fault === 'reboot') clearPinProgressView();
   await refreshState();
 }
 
@@ -685,6 +745,15 @@ function connectWs() {
         logLine('log-adv', 'ADV ' + m.name + ' maker=' + m.makerHex + ' windowOpen=' + m.windowOpen);
       } else if (m.type === 'pinPrompt') {
         logLine('log-err', 'PIN PROMPT required=' + m.required + ' fails=' + m.pinFailCount + ' wait=' + m.pinWait);
+      } else if (m.type === 'pin_progress') {
+        updatePinProgressView(m);
+        logLine(
+          m.state === 'error' ? 'log-err' : 'log-op',
+          'PIN_PROGRESS state=' + m.state + ' entry=' + m.entry + ' kept=' + m.kept +
+            (m.currentDigit !== undefined ? (' digit=' + m.currentDigit) : '') +
+            (m.action ? (' action=' + m.action) : '') +
+            (m.error ? (' error=' + m.error) : '')
+        );
       }
     } catch {
       // Ignore non-JSON frames

@@ -54,6 +54,16 @@ static hal_telemetry_push_cb_t s_push_cb = NULL;
 static void *s_push_ctx = NULL;
 static bool s_suppress_push = false;
 
+/* Interactive PIN entry session state */
+static nu54_pin_entry_t s_pin_entry;
+static bool s_pin_entry_active = false;
+static bool s_pin_entry_virgin = false;
+static bool s_pin_entry_two_pass = false;
+static uint8_t s_pin_entry_num = 1u;
+static char s_pin_first[NU54_PIN_LEN + 1];
+static hal_pin_entry_cb_t s_pin_entry_cb = NULL;
+static void *s_pin_entry_ctx = NULL;
+
 /* ---- board_io.h Hooks Required by app/src/status_led.c ---- */
 
 void board_led_set(uint8_t led, bool on)
@@ -150,6 +160,7 @@ void hal_panel_init(void)
 	s_progress_pct = 0;
 	s_telemetry_subscribed = false;
 
+	hal_panel_pin_entry_cancel();
 	status_led_clear();
 	hal_clock_pump_works();
 	nu54_hw_v2_led_set_telemetry_cb(on_led_or_sw_changed);
@@ -175,6 +186,7 @@ void hal_panel_on_power_cycle(void)
 	s_progress_pct = 0;
 	s_telemetry_subscribed = false;
 
+	hal_panel_pin_entry_cancel();
 	status_led_clear();
 	hal_clock_pump_works();
 	hal_panel_pin_load_from_its();
@@ -695,6 +707,170 @@ bool hal_panel_pin_is_locked(void)
 bool hal_panel_pin_is_locked_returned(void)
 {
 	return s_pin_locked && s_pin_locked_returned;
+}
+
+/* ---- Interactive Button-Driven PIN Entry (core/src/nu54_pin_entry.c) ---- */
+
+static void emit_pin_progress(const char *state, uint8_t entry, uint8_t kept, uint8_t current_digit,
+			      bool two_pass, bool notify_v2, const char *action, const char *error,
+			      const char *pin4)
+{
+	if (!s_pin_entry_cb) return;
+	hal_pin_entry_progress_t ev;
+	memset(&ev, 0, sizeof(ev));
+	ev.state = state;
+	ev.entry = entry;
+	ev.kept = kept;
+	ev.current_digit = current_digit;
+	ev.two_pass = two_pass;
+	ev.notify_v2 = notify_v2;
+	ev.action = action;
+	ev.error = error;
+	if (pin4 && strcmp(state, "done") == 0) {
+		memcpy(ev.pin, pin4, NU54_PIN_LEN);
+		ev.pin[NU54_PIN_LEN] = '\0';
+	}
+	s_pin_entry_cb(&ev, s_pin_entry_ctx);
+	secure_zero(&ev, sizeof(ev));
+}
+
+void hal_panel_set_pin_entry_cb(hal_pin_entry_cb_t cb, void *ctx)
+{
+	s_pin_entry_cb = cb;
+	s_pin_entry_ctx = ctx;
+}
+
+bool hal_panel_pin_entry_active(void)
+{
+	return s_pin_entry_active;
+}
+
+void hal_panel_pin_entry_cancel(void)
+{
+	bool was_active = s_pin_entry_active;
+	nu54_pin_entry_stop(&s_pin_entry);
+	secure_zero(s_pin_first, sizeof(s_pin_first));
+	s_pin_entry_active = false;
+	s_pin_entry_virgin = false;
+	s_pin_entry_two_pass = false;
+	s_pin_entry_num = 1u;
+	if (was_active) {
+		status_led_pin_end();
+		uint8_t pat = hal_panel_led_pattern();
+		if (pat == NU54_LED_PAT_PIN_START || pat == NU54_LED_PAT_PIN_TAP ||
+		    pat == NU54_LED_PAT_PIN_KEEP || pat == NU54_LED_PAT_PIN_CLEAR ||
+		    pat == NU54_LED_PAT_PIN_CHASE) {
+			status_led_new_session();
+		}
+		hal_clock_pump_works();
+		if (!s_suppress_push) hal_panel_emit_telemetry();
+	}
+}
+
+void hal_panel_pin_entry_start(bool virgin, bool two_pass)
+{
+	hal_panel_pin_entry_cancel();
+	s_pin_entry_active = true;
+	s_pin_entry_virgin = virgin;
+	s_pin_entry_two_pass = two_pass;
+	s_pin_entry_num = 1u;
+	nu54_pin_entry_start_paced(&s_pin_entry, (uint32_t)hal_clock_uptime_ms(), NU54_PIN_PRESS_MS,
+				   NU54_PIN_PACED_MS);
+	hal_panel_set_led_pattern(NU54_LED_PAT_PIN_START, 4);
+	emit_pin_progress("entering", 1u, 0u, 0u, two_pass, true, "start", NULL, NULL);
+}
+
+bool hal_panel_pin_entry_handle_button(uint8_t sw1_to_4, hal_gesture_t gesture)
+{
+	if (!s_pin_entry_active || gesture != HAL_GESTURE_CLICK || sw1_to_4 < 1u || sw1_to_4 > 3u) {
+		return false;
+	}
+
+	uint32_t now_ms = (uint32_t)hal_clock_uptime_ms();
+	uint8_t entry_num = s_pin_entry_num;
+	uint8_t prev_kept = (uint8_t)s_pin_entry.kept;
+	bool virgin = s_pin_entry_virgin;
+	bool two_pass = s_pin_entry_two_pass;
+	char digits[NU54_PIN_LEN + 1];
+	memset(digits, 0, sizeof(digits));
+
+	nu54_pin_event_t ev = (sw1_to_4 == 1u) ? NU54_PIN_TAP : (sw1_to_4 == 2u) ? NU54_PIN_CLEAR : NU54_PIN_NEXT;
+	nu54_pin_result_t res = nu54_pin_entry_event(&s_pin_entry, ev, now_ms, digits);
+
+	if (res == NU54_PIN_TIMEOUT) {
+		secure_zero(digits, sizeof(digits));
+		hal_panel_pin_entry_cancel();
+		emit_pin_progress("error", entry_num, prev_kept, 0u, two_pass, false, "error", "PIN_TIMEOUT", NULL);
+		return true;
+	}
+
+	if (sw1_to_4 == 1u) {
+		hal_panel_set_led_pattern(NU54_LED_PAT_PIN_TAP, 4);
+		emit_pin_progress("entering", entry_num, (uint8_t)s_pin_entry.kept, (uint8_t)s_pin_entry.current,
+				  two_pass, false, "tap", NULL, NULL);
+		return true;
+	}
+
+	if (sw1_to_4 == 2u) {
+		hal_panel_set_led_pattern(NU54_LED_PAT_PIN_CLEAR, 4);
+		emit_pin_progress("entering", entry_num, 0u, 0u, two_pass, true, "clear", NULL, NULL);
+		return true;
+	}
+
+	/* sw1_to_4 == 3u (SW3 -> NU54_PIN_NEXT) */
+	hal_panel_set_led_pattern(NU54_LED_PAT_PIN_KEEP, 4);
+	if (res == NU54_PIN_ENTERING) {
+		emit_pin_progress("entering", entry_num, (uint8_t)s_pin_entry.kept, (uint8_t)s_pin_entry.current,
+				  two_pass, true, "next", NULL, NULL);
+		return true;
+	}
+
+	/* res == NU54_PIN_DONE: emit kept=4 first so P02 displays ●●●● matching device_recovery_pin.c:86 */
+	emit_pin_progress("entering", entry_num, NU54_PIN_LEN, 0u, two_pass, true, "next", NULL, NULL);
+
+	if (entry_num == 1u && (virgin || two_pass) && nu54_pin_is_weak(digits, NU54_PIN_LEN)) {
+		secure_zero(digits, sizeof(digits));
+		hal_panel_pin_entry_cancel();
+		emit_pin_progress("error", 1u, NU54_PIN_LEN, 0u, two_pass, false, "error", "PIN_WEAK", NULL);
+		return true;
+	}
+
+	if (two_pass && entry_num == 1u) {
+		memcpy(s_pin_first, digits, NU54_PIN_LEN + 1u);
+		secure_zero(digits, sizeof(digits));
+		s_pin_entry_num = 2u;
+		nu54_pin_entry_start_paced(&s_pin_entry, now_ms, NU54_PIN_PRESS_MS, NU54_PIN_PACED_MS);
+		hal_panel_set_led_pattern(NU54_LED_PAT_PIN_START, 4);
+		emit_pin_progress("entering", 2u, 0u, 0u, true, true, "start", NULL, NULL);
+		return true;
+	}
+
+	if (two_pass && memcmp(s_pin_first, digits, NU54_PIN_LEN) != 0) {
+		secure_zero(digits, sizeof(digits));
+		hal_panel_pin_entry_cancel();
+		emit_pin_progress("error", 2u, NU54_PIN_LEN, 0u, true, false, "error", "PIN_MISMATCH", NULL);
+		return true;
+	}
+
+	char pin_done[NU54_PIN_LEN + 1];
+	memcpy(pin_done, digits, NU54_PIN_LEN + 1u);
+	secure_zero(digits, sizeof(digits));
+	hal_panel_pin_entry_cancel();
+	emit_pin_progress("done", entry_num, NU54_PIN_LEN, 0u, two_pass, false, "done", NULL, pin_done);
+	secure_zero(pin_done, sizeof(pin_done));
+	return true;
+}
+
+void hal_panel_pin_entry_poll(void)
+{
+	if (!s_pin_entry_active) return;
+	uint8_t entry_num = s_pin_entry_num;
+	uint8_t prev_kept = (uint8_t)s_pin_entry.kept;
+	bool two_pass = s_pin_entry_two_pass;
+	if (nu54_pin_entry_poll(&s_pin_entry, (uint32_t)hal_clock_uptime_ms()) == NU54_PIN_TIMEOUT) {
+		hal_panel_pin_entry_cancel();
+		emit_pin_progress("error", entry_num, prev_kept, 0u, two_pass, false, "error", "PIN_TIMEOUT", NULL);
+	}
 }
 
 /* ---- 24B 0x8c Telemetry Snapshot & Push ---- */

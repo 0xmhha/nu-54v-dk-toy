@@ -450,3 +450,109 @@ test('OWNER_BACKUP_ADDRESS_BINDING mismatch during auto-proof propagates as an e
     await Renderer.act(async () => tree?.unmount());
   }
 });
+
+test('clock check spinner clears as soon as onConfirm fires into approve/pin steps', async () => {
+  const gates: (() => void)[] = [];
+  const hold = () => new Promise<void>(resolve => gates.push(resolve));
+  const advance = async () => {
+    await Renderer.act(async () => {
+      gates.shift()!();
+      await Promise.resolve();
+    });
+    await flush();
+  };
+
+  mockDiscoverGate = hold;
+  mockRegisterHook = async (confirm, _onClock, onPinStart, onPinProgress) => {
+    await hold(); // stay in clock stage (working)
+    confirm();
+    await hold(); // stay in approve stage
+    onPinStart?.();
+    await hold(); // stay in pin stage
+    onPinProgress?.({entry: 1, kept: 2});
+  };
+
+  const checkStatusText = (tree: Renderer.ReactTestRenderer) =>
+    tree.root
+      .findAll(node => typeof node.type === 'string' && node.props.testID === 'board-check-status' && typeof node.props.children === 'string')
+      .map(node => node.props.children as string);
+
+  let tree!: Renderer.ReactTestRenderer;
+  try {
+    await Renderer.act(async () => {
+      tree = Renderer.create(app());
+    });
+    await flush();
+    await tap(tree, '하드월렛 기기 찾기');
+    await tap(tree, '기기 등록 시작');
+
+    await advance(); // discover finishes -> onClock active (step: 'working')
+    expect(stepPanelText(tree)).toContain('보드에 보안 연결 중입니다');
+    expect(checkStatusText(tree)).toEqual(['보드 시각 맞추는 중']);
+    expect(tree.root.findAll(node => node.props.testID === 'board-check-busy').length).toBeGreaterThan(0);
+
+    await advance(); // onConfirm fires -> step: 'approve'
+    expect(stepPanelText(tree)).toContain('보드에서 SW1을 짧게 누르세요');
+    expect(treeText(tree)).not.toContain('보드 시각 맞추는 중');
+    expect(tree.root.findAll(node => node.props.testID === 'board-check-busy')).toHaveLength(0);
+
+    await advance(); // pinStarted -> step: 'pin'
+    expect(stepPanelText(tree)).toContain('보드에서 PIN을 정하세요');
+    expect(treeText(tree)).not.toContain('보드 시각 맞추는 중');
+    expect(tree.root.findAll(node => node.props.testID === 'board-check-busy')).toHaveLength(0);
+
+    await advance(); // finish registration
+    expect(tree.root.findAll(node => node.props.testID === 'board-check-busy')).toHaveLength(0);
+    expect(checkStatusText(tree)).toEqual(['등록 완료 · 보드 시각을 휴대전화 시각으로 맞췄습니다']);
+  } finally {
+    await Renderer.act(async () => tree?.unmount());
+  }
+});
+
+test('register rejection during clock stage stops spinner and shows clock failure status', async () => {
+  mockRegisterHook = async () => {
+    throw new Error('OWNER_DISCONNECTED');
+  };
+
+  let tree!: Renderer.ReactTestRenderer;
+  try {
+    await Renderer.act(async () => {
+      tree = Renderer.create(app());
+    });
+    await flush();
+    await tap(tree, '하드월렛 기기 찾기');
+    await tap(tree, '기기 등록 시작');
+
+    expect(tree.root.findAll(node => node.props.testID === 'board-check-busy')).toHaveLength(0);
+    const statuses = tree.root
+      .findAll(node => typeof node.type === 'string' && node.props.testID === 'board-check-status' && typeof node.props.children === 'string')
+      .map(node => node.props.children as string);
+    expect(statuses).toEqual(['실패 · 시각 맞추기: 보드가 시각 맞추기에 응답하지 않음']);
+    expect(treeText(tree)).not.toContain('보드 시각 맞추는 중');
+  } finally {
+    await Renderer.act(async () => tree?.unmount());
+  }
+});
+
+test('register rejection after onConfirm does not leave board-check-busy spinning', async () => {
+  mockRegisterHook = async confirm => {
+    confirm();
+    throw new Error('OWNER_DISCONNECTED');
+  };
+
+  let tree!: Renderer.ReactTestRenderer;
+  try {
+    await Renderer.act(async () => {
+      tree = Renderer.create(app());
+    });
+    await flush();
+    await tap(tree, '하드월렛 기기 찾기');
+    await tap(tree, '기기 등록 시작');
+
+    expect(tree.root.findAll(node => node.props.testID === 'board-check-busy')).toHaveLength(0);
+    expect(treeText(tree)).not.toContain('보드 시각 맞추는 중');
+    expect(treeText(tree)).toContain('기기 확인 결과를 받지 못했습니다. 다시 연결해 등록 상태를 확인하세요.');
+  } finally {
+    await Renderer.act(async () => tree?.unmount());
+  }
+});
